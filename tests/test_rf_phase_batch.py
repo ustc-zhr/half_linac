@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import math
 from copy import deepcopy
+from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,7 +19,12 @@ from half_linac.src.apps.rf_phase_scan.batch import (
 )
 from half_linac.src.apps.rf_phase_scan.executor import RFPhaseScanRequest
 from half_linac.src.apps.rf_phase_scan.history import load_batch_history
-from half_linac.src.apps.rf_phase_scan.phase_energy_scan import PhaseScanSettings
+from half_linac.src.apps.rf_phase_scan.phase_energy_scan import (
+    EnergyMatchResult,
+    PhaseScanPoint,
+    PhaseScanSettings,
+    wrap_phase_deg,
+)
 from half_linac.src.shared.machine_profile import (
     MachineProfileError,
     get_workflow,
@@ -30,8 +37,9 @@ from half_linac.src.shared.machine_profile.loader import _validate_basic_app_sup
 def _scan_result(
     *, crest=0.0, baseline=1000.0, amplitude=10.0, r_squared=0.98,
     points_used=7, rmse=0.2, status="DONE", restored=True,
+    phases=range(-30, 31, 10), measured_crest=None, invalid_phases=(),
 ):
-    phases = (-30.0, -20.0, -10.0, 0.0, 10.0, 20.0, 30.0)
+    measured_crest = crest if measured_crest is None else measured_crest
     return {
         "status": status,
         "message": None,
@@ -40,14 +48,20 @@ def _scan_result(
         "phase_restored": restored,
         "energy_restored": restored,
         "points": [
-            {"index": index, "requested_phase_unwrapped_deg": phase}
+            asdict(PhaseScanPoint(
+                index=index, offset_deg=phase, requested_phase_unwrapped_deg=phase,
+                command_phase_deg=wrap_phase_deg(phase),
+                status="failed" if phase in invalid_phases else "ok", attempts=1,
+                search_low_mev=950.0, search_high_mev=1050.0,
+                matched_energy_mev=baseline + amplitude * math.cos(math.radians(phase - measured_crest)),
+            ))
             for index, phase in enumerate(phases)
         ],
         "fit": {
             "baseline_energy_mev": baseline,
             "amplitude_mev": amplitude,
             "crest_phase_unwrapped_deg": crest,
-            "crest_phase_command_deg": crest,
+            "crest_phase_command_deg": wrap_phase_deg(crest),
             "rmse_mev": rmse,
             "r_squared": r_squared,
             "points_used": points_used,
@@ -194,6 +208,17 @@ def test_rf_batch_profile_rejects_unknown_exclusion_tag():
         _validate_basic_app_support(profile, "rf_phase_scan", "real")
 
 
+def test_rf_batch_extrapolation_profile_limit_is_optional_and_validated():
+    profile = load_profile("half")
+    workflow = deepcopy(get_workflow(profile, "rf_phase_scan"))
+    profile.workflows["rf_phase_scan"] = workflow
+    workflow["batch"]["extrapolation"]["max_extension_deg"] = 0
+    with pytest.raises(MachineProfileError, match="max_extension_deg"):
+        _validate_basic_app_support(profile, "rf_phase_scan", "real")
+    workflow["batch"].pop("extrapolation")
+    _validate_basic_app_support(profile, "rf_phase_scan", "real")
+
+
 def test_batch_dialog_defaults_to_all_and_disables_controls_while_running(
     monkeypatch,
 ):
@@ -208,12 +233,20 @@ def test_batch_dialog_defaults_to_all_and_disables_controls_while_running(
     app = QApplication.instance() or QApplication([])
     window = RFPhaseScanWindow()
     dialog = RFPhaseBatchDialog(window)
+    dialog.show()
 
     assert dialog.table.rowCount() == 20
     assert all(
         dialog.table.item(row, 0).checkState() == Qt.Checked
         for row in range(dialog.table.rowCount())
     )
+    assert not dialog.extrapolate.isChecked()
+    assert not dialog.extension_limit.isEnabled()
+    assert (dialog.extension_limit.minimum(), dialog.extension_limit.maximum()) == (1, 30)
+    assert dialog.extension_limit.value() == 30
+    dialog.extrapolate.setChecked(True)
+    assert dialog.extension_limit.isEnabled()
+    dialog.extension_limit.setValue(25)
     dialog._select(False)
     assert not dialog.start_button.isEnabled()
     dialog._select(True)
@@ -224,10 +257,20 @@ def test_batch_dialog_defaults_to_all_and_disables_controls_while_running(
     assert not dialog.start_button.isEnabled()
     assert not dialog.history_button.isEnabled()
     assert dialog.stop_button.isEnabled()
+    assert not dialog.extrapolate.isEnabled()
+    assert not dialog.extension_limit.isEnabled()
     assert not window.start.isEnabled()
     dialog._set_running(False)
     assert dialog.table.isEnabled()
     assert dialog.history_button.isEnabled()
+    assert dialog.extension_limit.isEnabled()
+    assert dialog.extension_limit.value() == 25
+
+    dialog.hide()
+    dialog.show()
+    assert not dialog.extrapolate.isChecked()
+    assert not dialog.extension_limit.isEnabled()
+    assert dialog.extension_limit.value() == 30
 
     dialog.close()
     window.close()
@@ -312,10 +355,11 @@ class _FakeLock:
         self.releases += 1
 
 
-def _batch_fixture(tmp_path: Path, count=2):
+def _batch_fixture(tmp_path: Path, count=2, *, phase_points=7):
     context = SimpleNamespace(
         machine=SimpleNamespace(id="half"),
         control_backend=SimpleNamespace(name="real"),
+        profile=load_profile("half"),
     )
     state = {"ENERGY": 1000.0}
     devices = []
@@ -323,7 +367,7 @@ def _batch_fixture(tmp_path: Path, count=2):
     settings = PhaseScanSettings(
         low_offset_deg=-30.0,
         high_offset_deg=30.0,
-        points=7,
+        points=phase_points,
         phase_settle_time_s=0.0,
         tracking_half_window_mev=50.0,
         energy_low_mev=0.0,
@@ -374,16 +418,18 @@ def _batch_fixture(tmp_path: Path, count=2):
 
 def _runner(
     monkeypatch, tmp_path, results, *, count=2, on_apply=None, on_run=None,
-    fail_energy_apply=False,
+    fail_energy_apply=False, max_extension_deg=None, phase_points=7, verify=None,
 ):
     import half_linac.src.apps.rf_phase_scan.batch as batch_module
 
     monkeypatch.setattr(
         batch_module, "require_workflow_write_allowed", lambda *_args: None
     )
-    context, state, devices, tasks, directory = _batch_fixture(tmp_path, count)
+    context, state, devices, tasks, directory = _batch_fixture(
+        tmp_path, count, phase_points=phase_points
+    )
     lock = _FakeLock()
-    observations = {"manage_lock": [], "initial_energies": []}
+    observations = {"manage_lock": [], "initial_energies": [], "extensions": []}
     result_map = dict(results)
 
     class FakeExecutor:
@@ -403,7 +449,15 @@ def _runner(
             observations["initial_energies"].append(state["ENERGY"])
             if on_run is not None:
                 on_run(self)
-            result = deepcopy(result_map[self.request.target.element_id])
+            if self.request.extension is None:
+                result = deepcopy(result_map[self.request.target.element_id])
+            else:
+                observations["extensions"].append(self.request.extension)
+                result = verify(self)
+                result.update(
+                    csv_path=str(self.runs_dir / "scan.csv"),
+                    json_path=str(self.runs_dir / "scan.json"),
+                )
             result["initial_phase_deg"] = state[self.request.phase_pv]
             result["initial_energy_mev"] = self.initial_energy
             return result
@@ -433,6 +487,7 @@ def _runner(
         executor_factory=FakeExecutor,
         read=state.get,
         lock_factory=lambda *_args: lock,
+        max_extension_deg=max_extension_deg,
     )
     return runner, state, lock, observations, directory
 
@@ -555,3 +610,213 @@ def test_batch_energy_apply_failure_rolls_back_current_item(monkeypatch, tmp_pat
     assert state["P1"] == pytest.approx(1.0)
     assert state["ENERGY"] == pytest.approx(1000.0)
     assert (lock.acquires, lock.releases) == (1, 1)
+
+
+def test_batch_without_extrapolation_still_skips_outside_crest(monkeypatch, tmp_path):
+    runner, state, _lock, observations, directory = _runner(
+        monkeypatch, tmp_path, {"LLRF01": _scan_result(crest=45.0)}, count=1,
+    )
+
+    result = runner.run()
+
+    assert result.status == "completed_with_skips"
+    assert result.records[0]["status"] == "skipped"
+    assert "interior" in result.records[0]["message"]
+    assert observations["manage_lock"] == [False]
+    assert observations["extensions"] == []
+    assert state["P1"] == 1.0
+    assert state["ENERGY"] == 1000.0
+    saved = json.loads((directory / "batch.json").read_text(encoding="utf-8"))
+    assert "max_extension_deg" not in saved["configuration"]
+    assert "extrapolation" not in saved["items"][0]
+
+
+def test_batch_enforces_profile_extension_limit_at_preflight(monkeypatch, tmp_path):
+    runner, state, lock, observations, _directory = _runner(
+        monkeypatch, tmp_path, {}, count=1, max_extension_deg=31,
+    )
+
+    result = runner.run()
+
+    assert result.status == "failed"
+    assert "between 1 and 30 deg" in result.error
+    assert lock.acquires == 0
+    assert observations["manage_lock"] == []
+    assert (state["P1"], state["ENERGY"]) == (1.0, 1000.0)
+
+
+@pytest.mark.parametrize(("direction", "center", "invalid_endpoint"), [
+    (1, 0, False), (-1, 0, False), (1, 140, False), (1, 0, True),
+])
+def test_batch_verifies_extrapolated_crest_and_applies_refit(
+    monkeypatch, tmp_path, direction, center, invalid_endpoint,
+):
+    predicted = center + direction * 45.0
+    measured = center + direction * 44.0
+    boundary = center + direction * (25 if invalid_endpoint else 30)
+    expected_phases = tuple(range(boundary, center + direction * 56, direction * 5))
+    first = _scan_result(
+        crest=predicted, measured_crest=measured, phases=range(center - 30, center + 31, 5),
+        invalid_phases=(center + 30,) if invalid_endpoint else (),
+    )
+    runner, state, lock, observations, directory = _runner(
+        monkeypatch, tmp_path,
+        {"LLRF01": first, "LLRF02": _scan_result(crest=10.0, baseline=1010.0)},
+        phase_points=13, max_extension_deg=30 if invalid_endpoint else 25,
+        verify=lambda executor: _scan_result(crest=measured, phases=executor.request.extension.phases_deg),
+    )
+
+    result = runner.run()
+
+    assert result.status == "completed"
+    assert [record["status"] for record in result.records] == ["applied", "applied"]
+    assert [extension.phases_deg for extension in observations["extensions"]] == [expected_phases]
+    assert observations["initial_energies"] == pytest.approx([1000.0, 1000.0, 1010.0])
+    assert observations["manage_lock"] == [False, False, False]
+    assert state["P1"] == pytest.approx(wrap_phase_deg(measured))
+    assert state["ENERGY"] == pytest.approx(1020.0)
+    assert (lock.acquires, lock.releases) == (1, 1)
+
+    saved_path = directory / "batch.json"
+    saved = json.loads(saved_path.read_text(encoding="utf-8"))
+    assert saved["configuration"]["max_extension_deg"] == runner.max_extension_deg
+    record = saved["items"][0]["extrapolation"]
+    assert record["predicted_crest_unwrapped_deg"] == pytest.approx(predicted)
+    assert record["final_fit"]["crest_phase_unwrapped_deg"] == pytest.approx(measured)
+    assert record["final_fit"]["points_used"] == len(first["points"]) - 1 - invalid_endpoint + len(expected_phases)
+    history = load_batch_history(saved_path)
+    assert history.items[0].verified
+    assert history.items[0].verification_json_path == directory / "001_LLRF01" / "verification" / "scan.json"
+    assert not history.items[1].verified
+
+
+@pytest.mark.parametrize(("crest", "score", "reason"), [
+    (45.0, 0.98, "limit 24 deg"),
+    (45.0, 0.50, "below"),
+    (27.0, 0.98, "interior"),
+])
+def test_batch_only_extends_eligible_fits_with_room_for_post_crest_points(
+    monkeypatch, tmp_path, crest, score, reason,
+):
+    runner, state, _lock, observations, _directory = _runner(
+        monkeypatch, tmp_path,
+        {"LLRF01": _scan_result(crest=crest, r_squared=score, phases=range(-30, 31, 5))},
+        count=1, phase_points=13, max_extension_deg=24,
+    )
+
+    result = runner.run()
+
+    assert result.status == "completed_with_skips"
+    assert reason in result.records[0]["message"]
+    assert observations["extensions"] == []
+    assert (state["P1"], state["ENERGY"]) == (1.0, 1000.0)
+
+
+@pytest.mark.parametrize(("failure", "reason"), [
+    ("anchor", "boundary exceeds the energy tolerance"),
+    ("signal", "did not measure every planned phase"),
+    ("coverage", "did not measure both sides"),
+])
+def test_batch_skips_unverified_crest_and_continues(monkeypatch, tmp_path, failure, reason):
+    true_crest = 58.0 if failure == "coverage" else 45.0
+
+    def verify(executor):
+        phases = executor.request.extension.phases_deg
+        result = _scan_result(
+            crest=true_crest, phases=phases, invalid_phases=(55.0,) if failure == "signal" else (),
+        )
+        if failure == "anchor":
+            result["points"][0]["matched_energy_mev"] += 2.0
+        return result
+
+    runner, state, _lock, observations, _directory = _runner(
+        monkeypatch, tmp_path,
+        {
+            "LLRF01": _scan_result(crest=45.0, measured_crest=true_crest, phases=range(-30, 31, 5)),
+            "LLRF02": _scan_result(crest=10.0),
+        },
+        phase_points=13, max_extension_deg=30, verify=verify,
+    )
+
+    result = runner.run()
+
+    assert result.status == "completed_with_skips"
+    assert [record["status"] for record in result.records] == ["skipped", "applied"]
+    assert reason in result.records[0]["message"]
+    assert state["P1"] == 1.0
+    assert observations["initial_energies"] == [1000.0, 1000.0, 1000.0]
+
+
+@pytest.mark.parametrize(("scan_status", "restored", "batch_status", "item_status"), [
+    ("CANCELLED", True, "stopped", "stopped"),
+    ("FAILED", True, "failed", "failed"),
+    ("RESTORE_FAILED", False, "failed", "failed"),
+])
+def test_batch_stops_after_verification_fault_or_operator_stop(
+    monkeypatch, tmp_path, scan_status, restored, batch_status, item_status,
+):
+    def verify(_executor):
+        if scan_status == "CANCELLED":
+            runner.stop()
+        return _scan_result(status=scan_status, restored=restored, phases=())
+
+    runner, state, lock, observations, _directory = _runner(
+        monkeypatch, tmp_path, {"LLRF01": _scan_result(crest=45.0, phases=range(-30, 31, 5))},
+        phase_points=13, max_extension_deg=30, verify=verify,
+    )
+
+    result = runner.run()
+
+    assert result.status == batch_status
+    assert [record["status"] for record in result.records] == [item_status, "not_run"]
+    assert result.records[0]["extrapolation"]["scan_status"] == scan_status
+    assert (state["P1"], state["ENERGY"]) == (1.0, 1000.0)
+    assert len(observations["initial_energies"]) == 2
+    assert (lock.acquires, lock.releases) == (1, 1)
+
+
+def test_batch_executor_archives_both_scans_and_follows_verified_crest(monkeypatch, tmp_path):
+    from half_linac.src.apps.rf_phase_scan import batch, executor
+
+    context, state, devices, tasks, directory = _batch_fixture(tmp_path, 1, phase_points=13)
+    request = replace(tasks[0].request, scan={"settle_time_s": 0.0})
+    tasks = (replace(tasks[0], request=request),)
+
+    def write(pv, value, **_kwargs):
+        state[pv] = value
+        if pv == "P1":
+            state["R1"] = value
+        return True
+
+    def match(_executor, _center, _low, _high, _attempt):
+        energy = 1000.0 + 10.0 * math.cos(math.radians(state["P1"] - 46.0))
+        return EnergyMatchResult(True, "DONE", energy_mev=energy)
+
+    monkeypatch.setattr(batch, "require_workflow_write_allowed", lambda *_args: None)
+    monkeypatch.setattr(executor, "require_workflow_write_allowed", lambda *_args: None)
+    monkeypatch.setattr(executor, "caget", state.get)
+    monkeypatch.setattr(executor, "caput", write)
+    monkeypatch.setattr(executor.RFPhaseScanExecutor, "_match", match)
+
+    runner = RFPhaseBatchRunner(
+        context=context, devices=devices, tasks=tasks, quality=CrestQualitySettings(),
+        directory=directory, read=state.get, lock_factory=lambda *_args: _FakeLock(),
+        max_extension_deg=25,
+    )
+
+    result = runner.run()
+
+    assert result.status == "completed", result.error
+    item = result.records[0]
+    verification = item["extrapolation"]
+    assert item["applied_phase_deg"] == pytest.approx(46.0)
+    assert (state["P1"], state["ENERGY"]) == pytest.approx((46.0, 1010.0))
+    primary_path = Path(item["json_path"])
+    verification_path = Path(verification["json_path"])
+    assert primary_path.parent / "verification" == verification_path.parent
+    assert Path(item["csv_path"]).is_file()
+    assert Path(verification["csv_path"]).is_file()
+    supplemental = json.loads(verification_path.read_text(encoding="utf-8"))
+    assert supplemental["extension"]["phases_deg"] == list(range(31, 57, 5))
+    assert len(supplemental["points"]) == 6
+    assert supplemental["phase_restored"] and supplemental["energy_restored"]

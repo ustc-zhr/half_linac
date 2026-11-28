@@ -1551,6 +1551,14 @@ def _validate_basic_app_support(
                         "workflows.rf_phase_scan.batch.quality.crest_edge_margin_steps "
                         "leaves no accepted scan interior."
                     )
+                if "extrapolation" in batch:
+                    location = "workflows.rf_phase_scan.batch.extrapolation"
+                    extrapolation = _expect_mapping(batch["extrapolation"], location)
+                    limit = _expect_int(
+                        extrapolation.get("max_extension_deg"), f"{location}.max_extension_deg"
+                    )
+                    if isinstance(limit, bool) or not 1 <= limit < 360:
+                        raise MachineProfileError(f"{location}.max_extension_deg must be in [1, 359].")
                 apply = _expect_mapping(
                     batch.get("apply"), "workflows.rf_phase_scan.batch.apply"
                 )

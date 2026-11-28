@@ -41,6 +41,8 @@ class BatchHistoryItem:
     accepted: bool | None
     reasons: tuple[str, ...]
     json_path: Path | None
+    verified: bool = False
+    verification_json_path: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -160,6 +162,8 @@ def load_batch_history(path: Path | str) -> BatchHistory:
             raise RFPhaseHistoryError(f"Batch item {index + 1} is invalid.")
         quality = raw_item.get("quality")
         quality = quality if isinstance(quality, Mapping) else {}
+        extrapolation = raw_item.get("extrapolation")
+        extrapolation = extrapolation if isinstance(extrapolation, Mapping) else {}
         raw_json_path = _optional_text(raw_item.get("json_path"))
         json_path = None
         if raw_json_path is not None:
@@ -173,6 +177,7 @@ def load_batch_history(path: Path | str) -> BatchHistory:
             else ()
         )
         accepted = quality.get("accepted")
+        verification_path = _optional_text(extrapolation.get("json_path"))
         items.append(
             BatchHistoryItem(
                 element_id=str(raw_item.get("element_id") or f"item-{index + 1}"),
@@ -195,6 +200,8 @@ def load_batch_history(path: Path | str) -> BatchHistory:
                 accepted=(accepted if isinstance(accepted, bool) else None),
                 reasons=reasons,
                 json_path=json_path,
+                verified=extrapolation.get("verified") is True,
+                verification_json_path=(resolved.parent / verification_path if verification_path else None),
             )
         )
     return BatchHistory(

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -12,6 +12,7 @@ from epics import caget
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -21,6 +22,7 @@ from PyQt5.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSpinBox,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -37,15 +39,24 @@ from half_linac.src.apps.rf_phase_scan.history import (
     latest_batch_history_path,
     load_batch_history,
 )
-from half_linac.src.apps.rf_phase_scan.phase_energy_scan import phase_difference_deg
+from half_linac.src.apps.rf_phase_scan.phase_energy_scan import (
+    PhaseScanExtension,
+    PhaseScanPoint,
+    fit_phase_energy_curve,
+    phase_difference_deg,
+)
 from half_linac.src.shared.machine_profile import (
     EnergyControlLock,
     MachineProfileError,
+    get_workflow,
     list_elements,
     resolve_channel,
     resolve_write_target,
     require_workflow_write_allowed,
 )
+
+
+PHASE_EPSILON_DEG = 1e-9
 
 
 @dataclass(frozen=True)
@@ -81,6 +92,8 @@ def evaluate_crest_quality(
     *,
     energy_low_mev: float,
     energy_high_mev: float,
+    scan_step_deg: float | None = None,
+    check_crest_interior: bool = True,
 ) -> CrestQualityAssessment:
     reasons: list[str] = []
     fit = result.get("fit")
@@ -120,26 +133,33 @@ def evaluate_crest_quality(
             f"Curve R2 {score} is below {settings.min_r_squared:.4f}."
         )
 
-    phases = []
-    for point in result.get("points") or ():
-        try:
-            phase = float(point["requested_phase_unwrapped_deg"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        if math.isfinite(phase):
-            phases.append(phase)
-    phases = sorted(set(phases))
-    crest_unwrapped = values.get("crest_phase_unwrapped_deg")
-    if len(phases) < 2:
-        reasons.append("The executed phase range is unavailable.")
-    elif crest_unwrapped is not None:
-        scan_low, scan_high = phases[0], phases[-1]
-        step = (scan_high - scan_low) / (len(phases) - 1)
-        margin = settings.crest_edge_margin_steps * step
-        if crest_unwrapped < scan_low + margin or crest_unwrapped > scan_high - margin:
-            reasons.append(
-                "Crest is outside the accepted interior of the executed phase range."
-            )
+    if check_crest_interior:
+        phases = []
+        for point in result.get("points") or ():
+            try:
+                phase = float(point["requested_phase_unwrapped_deg"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if math.isfinite(phase):
+                phases.append(phase)
+        phases = sorted(set(phases))
+        crest_unwrapped = values.get("crest_phase_unwrapped_deg")
+        if len(phases) < 2:
+            reasons.append("The executed phase range is unavailable.")
+        elif crest_unwrapped is not None:
+            scan_low, scan_high = phases[0], phases[-1]
+            step = (scan_high - scan_low) / (len(phases) - 1)
+            tolerance = 0.0
+            if scan_step_deg is not None:
+                step = scan_step_deg
+                tolerance = PHASE_EPSILON_DEG
+            margin = settings.crest_edge_margin_steps * step
+            interior_low = scan_low + margin - tolerance
+            interior_high = scan_high - margin + tolerance
+            if crest_unwrapped < interior_low or crest_unwrapped > interior_high:
+                reasons.append(
+                    "Crest is outside the accepted interior of the executed phase range."
+                )
 
     crest_energy = None
     if "baseline_energy_mev" in values and "amplitude_mev" in values:
@@ -158,6 +178,23 @@ def evaluate_crest_quality(
         r_squared=r_squared,
         points_used=points_used,
     )
+
+
+def _valid_scan_points(result: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    points = []
+    for point in result.get("points") or ():
+        phase = point.get("requested_phase_unwrapped_deg")
+        energy = point.get("matched_energy_mev")
+        if (
+            point.get("status") == "ok"
+            and point.get("use_in_fit") is not False
+            and isinstance(phase, (int, float))
+            and math.isfinite(phase)
+            and isinstance(energy, (int, float))
+            and math.isfinite(energy)
+        ):
+            points.append(point)
+    return points
 
 
 @dataclass(frozen=True)
@@ -248,6 +285,7 @@ class RFPhaseBatchRunner:
         executor_factory=RFPhaseScanExecutor,
         read: Callable[[str], Any] = caget,
         lock_factory=EnergyControlLock.for_machine,
+        max_extension_deg: float | None = None,
     ) -> None:
         self.context = context
         self.devices = tuple(devices)
@@ -258,6 +296,7 @@ class RFPhaseBatchRunner:
         self.executor_factory = executor_factory
         self.read = read
         self.lock_factory = lock_factory
+        self.max_extension_deg = max_extension_deg
         self.stopping = False
         self.active_executor = None
         self.status = "pending"
@@ -304,6 +343,11 @@ class RFPhaseBatchRunner:
             return {}
         request = self.tasks[0].request
         return {
+            **(
+                {"max_extension_deg": self.max_extension_deg}
+                if self.max_extension_deg is not None
+                else {}
+            ),
             "selected_elements": [task.device.element_id for task in self.tasks],
             "candidate_elements": [device.element_id for device in self.devices],
             "phase_scan": asdict(request.settings),
@@ -345,6 +389,14 @@ class RFPhaseBatchRunner:
     def _validate_tasks(self) -> None:
         if not self.tasks:
             raise RuntimeError("No RF phase batch tasks were selected.")
+        if self.max_extension_deg is not None:
+            workflow = get_workflow(self.context.profile, "rf_phase_scan")
+            extrapolation = workflow.get("batch", {}).get("extrapolation")
+            if extrapolation is None:
+                raise RuntimeError("Crest verification is unavailable for this machine profile.")
+            maximum = extrapolation["max_extension_deg"]
+            if not 1 <= self.max_extension_deg <= maximum:
+                raise RuntimeError(f"Crest verification extension must be between 1 and {maximum:g} deg.")
         candidate_ids = {device.element_id for device in self.devices}
         selected_ids = [task.device.element_id for task in self.tasks]
         if len(selected_ids) != len(set(selected_ids)):
@@ -494,6 +546,154 @@ class RFPhaseBatchRunner:
             errors.append(f"energy restore failed: {exc}")
         return errors
 
+    def _assess_with_extension(
+        self,
+        index: int,
+        task: RFPhaseBatchTask,
+        result: Mapping[str, Any],
+        archive: Path,
+        *,
+        energy_low_mev: float,
+        energy_high_mev: float,
+    ) -> CrestQualityAssessment:
+        limit = self.max_extension_deg
+        assert limit is not None
+        settings = task.request.settings
+        step = (settings.high_offset_deg - settings.low_offset_deg) / (settings.points - 1)
+        quality_options = {
+            "scan_step_deg": step,
+            "energy_low_mev": energy_low_mev,
+            "energy_high_mev": energy_high_mev,
+        }
+        points = sorted(
+            _valid_scan_points(result), key=lambda point: point["requested_phase_unwrapped_deg"]
+        )
+        fit = result.get("fit")
+        crest = fit.get("crest_phase_unwrapped_deg") if isinstance(fit, Mapping) else None
+        if len(points) < 2 or not isinstance(crest, (int, float)) or not math.isfinite(crest):
+            return evaluate_crest_quality({"fit": fit, "points": points}, self.quality, **quality_options)
+
+        low = points[0]["requested_phase_unwrapped_deg"]
+        high = points[-1]["requested_phase_unwrapped_deg"]
+        center = (low + high) / 2.0
+        crest = center + phase_difference_deg(crest, center)
+        fit = {**fit, "crest_phase_unwrapped_deg": crest}
+        initial = {"fit": fit, "points": points}
+        assessment = evaluate_crest_quality(initial, self.quality, **quality_options)
+        outside = crest < low - PHASE_EPSILON_DEG or crest > high + PHASE_EPSILON_DEG
+        if not outside or self.stopping or low == high:
+            return assessment
+        if not evaluate_crest_quality(
+            initial, self.quality, check_crest_interior=False, **quality_options
+        ).accepted:
+            return assessment
+
+        direction = 1 if crest > high else -1
+        anchor = points[-1] if direction > 0 else points[0]
+        boundary = anchor["requested_phase_unwrapped_deg"]
+        prediction = {
+            "predicted_crest_unwrapped_deg": crest,
+            "predicted_crest_command_deg": assessment.crest_phase_deg,
+            "boundary_phase_deg": boundary,
+        }
+        self.records[index]["extrapolation"] = prediction
+
+        def reject(reason: str) -> CrestQualityAssessment:
+            prediction["reason"] = reason
+            return replace(assessment, accepted=False, reasons=(reason,))
+
+        if math.isclose(abs(crest - center), 180.0, rel_tol=0, abs_tol=PHASE_EPSILON_DEG):
+            return reject("Extrapolated crest is equally far from both scan boundaries.")
+        steps_to_crest = math.ceil((abs(crest - boundary) - PHASE_EPSILON_DEG) / step)
+        steps_past_crest = max(2, self.quality.crest_edge_margin_steps + 1)
+        added_steps = steps_to_crest + steps_past_crest
+        if added_steps * step > limit + PHASE_EPSILON_DEG:
+            return reject(
+                f"Crest verification needs {added_steps * step:g} deg of extension "
+                f"(limit {limit:g} deg)."
+            )
+        if high - low + added_steps * step >= 360.0 - PHASE_EPSILON_DEG:
+            return reject("Crest verification would repeat phases over a full RF period.")
+
+        extension = PhaseScanExtension(
+            phases_deg=tuple(boundary + direction * step * i for i in range(added_steps + 1)),
+            anchor_energy_mev=anchor["matched_energy_mev"],
+        )
+        prediction.update(
+            phases_deg=extension.phases_deg,
+            anchor_energy_mev=extension.anchor_energy_mev,
+            anchor_tolerance_mev=extension.anchor_tolerance_mev,
+        )
+        self._update(index, status="verifying", quality=asdict(assessment))
+        if self.stopping:
+            return reject("Crest verification stopped before the first measurement.")
+
+        executor = self.executor_factory(
+            replace(task.request, extension=extension),
+            cancel_requested=lambda: self.stopping,
+            callbacks=RFPhaseScanCallbacks(
+                diagnostic=self.callbacks.diagnostic,
+                match_state=self.callbacks.match_state,
+                state=lambda state: self.callbacks.scan_state(f"Verifying · {state}"),
+            ),
+            runs_dir=archive / "verification",
+            manage_lock=False,
+        )
+        self.active_executor = executor
+        verification = executor.run()
+        self.active_executor = None
+        status = verification.get("status", "FAILED")
+        prediction.update(
+            scan_status=status,
+            csv_path=verification.get("csv_path"),
+            json_path=verification.get("json_path"),
+        )
+        restored = verification.get("phase_restored") and verification.get("energy_restored")
+        stopped = self.stopping and status == "CANCELLED"
+        if not restored or (status not in {"DONE", "REJECTED"} and not stopped):
+            reason = verification.get("message") or "Crest verification scan or restoration failed."
+            prediction["reason"] = reason
+            raise RuntimeError(reason)
+        self._check_expected_state()
+        if self.stopping:
+            return reject(verification.get("message") or "Crest verification stopped.")
+        if status == "REJECTED":
+            return reject(verification.get("message") or "Crest verification rejected the scan.")
+
+        measured = _valid_scan_points(verification)
+        if len(measured) != len(extension.phases_deg) or any(
+            not math.isclose(
+                point["requested_phase_unwrapped_deg"], phase, rel_tol=0, abs_tol=PHASE_EPSILON_DEG
+            )
+            for point, phase in zip(measured, extension.phases_deg)
+        ):
+            return reject("Crest verification did not measure every planned phase successfully.")
+        measured_anchor = measured[0]["matched_energy_mev"]
+        prediction["repeated_anchor_energy_mev"] = measured_anchor
+        if not extension.anchor_matches(measured_anchor):
+            return reject("Repeat measurement at the scan boundary exceeds the energy tolerance.")
+
+        merged = [point for point in points if point["requested_phase_unwrapped_deg"] != boundary]
+        merged.extend(measured)
+        verified_fit = fit_phase_energy_curve([PhaseScanPoint(**point) for point in merged])
+        if verified_fit is None:
+            return reject("The combined scan did not produce a phase-energy fit.")
+        measured_low, measured_high = sorted((extension.phases_deg[0], extension.phases_deg[-1]))
+        measured_center = (measured_low + measured_high) / 2.0
+        verified_crest = measured_center + phase_difference_deg(
+            verified_fit.crest_phase_unwrapped_deg, measured_center
+        )
+        final_fit = asdict(replace(verified_fit, crest_phase_unwrapped_deg=verified_crest))
+        prediction["final_fit"] = final_fit
+        if not measured_low + PHASE_EPSILON_DEG < verified_crest < measured_high - PHASE_EPSILON_DEG:
+            return reject("Crest verification did not measure both sides of the final crest.")
+        verified = evaluate_crest_quality(
+            {"fit": final_fit, "points": measured}, self.quality, **quality_options
+        )
+        prediction["verified"] = verified.accepted
+        prediction["reason"] = "; ".join(verified.reasons) or None
+        return verified
+
     def run(self) -> RFPhaseBatchResult:
         active_index = 0
         lock = self.lock_factory(
@@ -578,15 +778,22 @@ class RFPhaseBatchRunner:
                     energy_low = task.request.settings.energy_low_mev
                 if energy_high is None:
                     energy_high = task.request.settings.energy_high_mev
-                assessment = evaluate_crest_quality(
-                    result,
-                    self.quality,
-                    energy_low_mev=energy_low,
-                    energy_high_mev=energy_high,
-                )
+                if self.max_extension_deg is None:
+                    assessment = evaluate_crest_quality(
+                        result, self.quality, energy_low_mev=energy_low, energy_high_mev=energy_high
+                    )
+                else:
+                    assessment = self._assess_with_extension(
+                        active_index, task, result, archive,
+                        energy_low_mev=energy_low, energy_high_mev=energy_high,
+                    )
                 quality_payload = asdict(assessment)
                 quality_payload["reasons"] = list(assessment.reasons)
                 self.records[active_index]["quality"] = quality_payload
+                if self.stopping and (assessment.accepted or self.max_extension_deg is not None):
+                    self._update(active_index, status="stopped")
+                    self.status = "stopped"
+                    break
                 if not assessment.accepted:
                     skipped = True
                     self._update(
@@ -595,13 +802,13 @@ class RFPhaseBatchRunner:
                         message="; ".join(assessment.reasons),
                     )
                     continue
-                if self.stopping:
-                    self._update(active_index, status="stopped")
-                    self.status = "stopped"
-                    break
                 assert assessment.crest_phase_deg is not None
                 assert assessment.crest_energy_mev is not None
                 self._update(active_index, status="applying")
+                if self.max_extension_deg is not None and self.stopping:
+                    self._update(active_index, status="stopped")
+                    self.status = "stopped"
+                    break
                 try:
                     executor.set_phase(assessment.crest_phase_deg)
                     executor.set_energy(assessment.crest_energy_mev)
@@ -636,6 +843,7 @@ class RFPhaseBatchRunner:
             if self.records and self.records[active_index]["status"] in {
                 "pending",
                 "scanning",
+                "verifying",
                 "applying",
             }:
                 self.records[active_index].update(status="failed", error=self.error)
@@ -683,6 +891,12 @@ class RFPhaseBatchThread(QThread):
         self.done.emit(asdict(self.runner.run()))
 
 
+def _batch_status_text(status: str, verified: bool) -> str:
+    if status == "applied" and verified:
+        return "Applied (Verified)"
+    return status.replace("_", " ").title()
+
+
 class RFPhaseBatchHistoryDialog(QDialog):
     COLUMNS = ("LLRF", "Fitted Crest", "Applied", "Gain", "R²", "Status")
 
@@ -724,13 +938,15 @@ class RFPhaseBatchHistoryDialog(QDialog):
                 self._number(item.applied_phase_deg, "°"),
                 self._number(item.energy_gain_mev, " MeV"),
                 self._number(item.r_squared, precision=4),
-                item.status.replace("_", " ").title(),
+                _batch_status_text(item.status, item.verified),
             )
             for column, value in enumerate(values):
                 table.setItem(row, column, QTableWidgetItem(value))
             notes = list(item.reasons)
             if item.json_path is not None:
                 notes.append(f"Scan JSON: {item.json_path}")
+            if item.verification_json_path is not None:
+                notes.append(f"Verification JSON: {item.verification_json_path}")
             if item.accepted is False and not item.reasons:
                 notes.append("Fit was not accepted by batch quality checks.")
             tooltip = "\n".join(notes)
@@ -787,6 +1003,24 @@ class RFPhaseBatchDialog(QDialog):
         self.clear_button = QPushButton("Clear", self)
         choices.addWidget(self.all_button)
         choices.addWidget(self.clear_button)
+        self.extrapolate = None
+        self.extension_limit = None
+        extrapolation = self.batch_config.get("extrapolation")
+        if extrapolation is not None:
+            self.extrapolate = QCheckBox("Extrapolate and verify", self)
+            self.extrapolate.setToolTip("Extend the scan to measure both sides of an extrapolated crest.")
+            self.extension_limit = QSpinBox(self)
+            self.extension_limit.setRange(1, extrapolation["max_extension_deg"])
+            self.extension_limit.setValue(self.extension_limit.maximum())
+            self.extension_limit.setPrefix("Max. extension ")
+            self.extension_limit.setSuffix("°")
+            self.extension_limit.setAccessibleName("Maximum verification extension")
+            self.extension_limit.setToolTip("Distance from the last valid point to the farthest verification point.")
+            self.extension_limit.setEnabled(False)
+            self.extrapolate.toggled.connect(self.extension_limit.setEnabled)
+            choices.addSpacing(14)
+            choices.addWidget(self.extrapolate)
+            choices.addWidget(self.extension_limit)
         choices.addStretch(1)
         layout.addLayout(choices)
         self.table = QTableWidget(len(self.devices), len(self.COLUMNS), self)
@@ -884,6 +1118,9 @@ class RFPhaseBatchDialog(QDialog):
         self.table.setEnabled(not running)
         self.all_button.setEnabled(not running)
         self.clear_button.setEnabled(not running)
+        if self.extrapolate is not None:
+            self.extrapolate.setEnabled(not running)
+            self.extension_limit.setEnabled(not running and self.extrapolate.isChecked())
         self.start_button.setEnabled(not running and bool(self._rows()))
         self.history_button.setEnabled(not running)
         self.stop_button.setEnabled(running)
@@ -924,11 +1161,20 @@ class RFPhaseBatchDialog(QDialog):
             return
         if not self.window.preview_current_diagnostic(show_warning=True):
             return
+        max_extension_deg = None
+        confirmation = (
+            f"Scan {len(rows)} selected LLRFs in machine order?\n\n"
+            "Qualified fits will be written to crest and LINAC_ENERGY will follow."
+        )
+        if self.extrapolate is not None and self.extrapolate.isChecked():
+            max_extension_deg = self.extension_limit.value()
+            confirmation += (
+                f"\n\nCrest verification may extend each scan by up to {max_extension_deg}°."
+            )
         if QMessageBox.question(
             self,
             "Start RF Crest Batch",
-            f"Scan {len(rows)} selected LLRFs in machine order?\n\n"
-            "Qualified fits will be written to crest and LINAC_ENERGY will follow.",
+            confirmation,
             QMessageBox.Yes | QMessageBox.Cancel,
             QMessageBox.Cancel,
         ) != QMessageBox.Yes:
@@ -959,6 +1205,7 @@ class RFPhaseBatchDialog(QDialog):
                 quality=quality,
                 directory=directory,
                 callbacks=callbacks,
+                max_extension_deg=max_extension_deg,
             )
 
         self.progress.setRange(0, len(tasks))
@@ -997,6 +1244,8 @@ class RFPhaseBatchDialog(QDialog):
             return
         row = selected_rows[task_index]
         quality = record.get("quality") or {}
+        extrapolation = record.get("extrapolation") or {}
+        status = str(record.get("status", "—"))
         values = {
             2: self._number(record.get("initial_phase_deg"), "°"),
             3: self._number(quality.get("crest_phase_deg"), "°"),
@@ -1004,7 +1253,7 @@ class RFPhaseBatchDialog(QDialog):
             5: self._number(quality.get("energy_gain_mev"), " MeV"),
             6: self._number(quality.get("r_squared"), precision=4),
             7: self._number(record.get("applied_phase_deg"), "°"),
-            8: str(record.get("status", "—")).replace("_", " ").title(),
+            8: _batch_status_text(status, extrapolation.get("verified") is True),
         }
         for column, value in values.items():
             self.table.item(row, column).setText(value)
@@ -1012,11 +1261,11 @@ class RFPhaseBatchDialog(QDialog):
         self.table.item(row, 8).setToolTip(str(tooltip))
         completed = sum(
             self.table.item(selected_row, 8).text()
-            not in {"—", "Pending", "Scanning", "Applying"}
+            not in {"—", "Pending", "Scanning", "Verifying", "Applying"}
             for selected_row in selected_rows
         )
         self.progress.setValue(completed)
-        if record.get("status") == "scanning":
+        if status == "scanning":
             self.window._begin_batch_item(record.get("element_id", ""))
 
     def _done(self, result):
@@ -1033,6 +1282,12 @@ class RFPhaseBatchDialog(QDialog):
         if self.close_when_done:
             self.close_when_done = False
             self.close()
+
+    def showEvent(self, event):
+        if not event.spontaneous() and self.worker is None and self.extrapolate is not None:
+            self.extrapolate.setChecked(False)
+            self.extension_limit.setValue(self.extension_limit.maximum())
+        super().showEvent(event)
 
     def closeEvent(self, event):
         if self.worker is not None and self.worker.isRunning():

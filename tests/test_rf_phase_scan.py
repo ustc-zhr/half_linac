@@ -3,6 +3,7 @@ import json
 from half_linac.src.apps.rf_phase_scan.phase_energy_scan import (
     EnergyMatchResult,
     PhaseEnergyScanner,
+    PhaseScanExtension,
     PhaseScanPoint,
     PhaseScanSettings,
     aggregate_frame_energies,
@@ -174,6 +175,44 @@ def test_absolute_phase_scan_preserves_continuous_targets():
     assert [point.command_phase_deg for point in result.points] == [170.0, -180.0, -170.0]
     assert [point.offset_deg for point in result.points] == [150.0, 160.0, 170.0]
     assert commands[-1] == 20.0
+
+
+@pytest.mark.parametrize(("energies", "status", "commands"), [
+    ((2200.0,) * 5, "DONE", [-175.0, -180.0, 175.0, 170.0, 165.0, 175.0]),
+    ((2202.0,), "REJECTED", [-175.0, 175.0]),
+    ((2200.0, None), "REJECTED", [-175.0, -180.0, 175.0]),
+])
+def test_phase_extension_preserves_direction_and_restores_after_rejection(
+    energies, status, commands,
+):
+    scan_commands = []
+    energy_commands = []
+    centers = []
+    readings = iter(energies)
+
+    def match(center, _low, _high, _attempt):
+        centers.append(center)
+        energy = next(readings)
+        return EnergyMatchResult(energy is not None, "MATCH", energy_mev=energy)
+
+    scanner = PhaseEnergyScanner(
+        settings=_settings(),
+        read_phase=lambda: 175.0,
+        set_phase=scan_commands.append,
+        read_energy=lambda: 2190.0,
+        set_energy=energy_commands.append,
+        match_energy=match,
+        extension=PhaseScanExtension((185.0, 180.0, 175.0, 170.0, 165.0), 2200.0),
+    )
+
+    result = scanner.run()
+
+    assert result.status == status
+    assert len(result.points) == len(energies)
+    assert scan_commands == commands
+    assert centers == [2200.0] * len(energies)
+    assert energy_commands == [2190.0]
+    assert result.phase_restored and result.energy_restored
 
 
 def test_point_measurement_failure_does_not_retry_fallback_window():

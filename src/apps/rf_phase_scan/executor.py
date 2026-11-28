@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -10,6 +10,7 @@ from epics import caget, caput
 from half_linac.src.apps.rf_phase_scan.phase_energy_scan import (
     EnergyMatchResult,
     PhaseEnergyScanner,
+    PhaseScanExtension,
     PhaseScanSettings,
     wait_for_phase_readback,
 )
@@ -49,6 +50,7 @@ class RFPhaseScanRequest:
     roi: Any = None
     energy_machine_low_mev: float | None = None
     energy_machine_high_mev: float | None = None
+    extension: PhaseScanExtension | None = None
 
 
 @dataclass(frozen=True)
@@ -126,6 +128,7 @@ class RFPhaseScanExecutor:
             else:
                 runs_dir = self.runs_dir
             metadata = dict(request.background_metadata or {})
+            extension = request.extension
             log = PhaseEnergyScanLog.create(
                 runs_dir,
                 {
@@ -147,7 +150,7 @@ class RFPhaseScanExecutor:
                         if self.acquisition.roi is not None
                         else None
                     ),
-                    "phase_mode": request.settings.phase_mode,
+                    "phase_mode": "absolute" if extension else request.settings.phase_mode,
                     "point_measurement": dict(self.point_measurement),
                     "measurement_samples": self.point_measurement["samples"],
                     "measurement_interval_s": self.point_measurement["interval_s"],
@@ -155,6 +158,7 @@ class RFPhaseScanExecutor:
                         "min_valid_samples"
                     ],
                     "energy_match_settings": dict(self.scan),
+                    **({"extension": asdict(extension)} if extension else {}),
                 },
             )
             scanner = PhaseEnergyScanner(
@@ -168,6 +172,7 @@ class RFPhaseScanExecutor:
                 center_return_settle_time_s=2.0 * self.energy_settle_time_s(),
                 cancel_requested=self.cancel_requested,
                 progress_callback=lambda payload: self._progress(payload, log),
+                extension=extension,
             )
             result = scanner.run().to_mapping()
             result["csv_path"] = str(log.csv_path)
@@ -423,7 +428,8 @@ class RFPhaseScanExecutor:
             point = dict(payload.get("point") or {})
             log.record_point(point)
             self.callbacks.point(point)
+            extension = self.request.extension
             self.callbacks.progress(
                 int(point.get("acquisition_index", point.get("index", 0))) + 1,
-                int(self.request.settings.points),
+                len(extension.phases_deg) if extension else int(self.request.settings.points),
             )

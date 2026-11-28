@@ -114,6 +114,9 @@
       "min_r_squared": 0.90,
       "crest_edge_margin_steps": 1
     },
+    "extrapolation": {
+      "max_extension_deg": 30
+    },
     "apply": {
       "phase": "crest",
       "follow_energy": true

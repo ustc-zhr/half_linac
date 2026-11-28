@@ -54,6 +54,16 @@ class PhaseScanSettings:
 
 
 @dataclass(frozen=True)
+class PhaseScanExtension:
+    phases_deg: tuple[float, ...]
+    anchor_energy_mev: float
+    anchor_tolerance_mev: float = 1.0
+
+    def anchor_matches(self, energy_mev: float) -> bool:
+        return abs(energy_mev - self.anchor_energy_mev) <= self.anchor_tolerance_mev
+
+
+@dataclass(frozen=True)
 class EnergyMatchResult:
     ok: bool
     status: str
@@ -320,6 +330,7 @@ class PhaseEnergyScanner:
         center_return_settle_time_s: float = 0.0,
         cancel_requested: Callable[[], bool] | None = None,
         progress_callback: Callable[[Mapping[str, Any]], None] | None = None,
+        extension: PhaseScanExtension | None = None,
     ) -> None:
         self.settings = settings
         self.read_phase = read_phase
@@ -333,6 +344,7 @@ class PhaseEnergyScanner:
         )
         self.cancel_requested = cancel_requested or (lambda: False)
         self.progress_callback = progress_callback
+        self.extension = extension
 
     @staticmethod
     def _finite_snapshot(value: float | None, name: str) -> float:
@@ -369,6 +381,11 @@ class PhaseEnergyScanner:
         return low, high
 
     def _scan_targets(self, initial_phase: float) -> list[tuple[int, float, float]]:
+        if self.extension is not None:
+            return [
+                (index, phase - initial_phase, phase)
+                for index, phase in enumerate(self.extension.phases_deg)
+            ]
         values = np.linspace(
             self.settings.low_offset_deg,
             self.settings.high_offset_deg,
@@ -451,13 +468,15 @@ class PhaseEnergyScanner:
             center_energy = initial_energy
             positive_branch_started = False
             center_returned = False
+            extension = self.extension
 
             for acquisition_index, (index, offset, requested_phase) in enumerate(scan_targets):
                 self._raise_if_cancelled()
-                if requested_phase > initial_phase + 1e-9:
+                if extension is None and requested_phase > initial_phase + 1e-9:
                     positive_branch_started = True
                 elif (
-                    requested_phase < initial_phase - 1e-9
+                    extension is None
+                    and requested_phase < initial_phase - 1e-9
                     and positive_branch_started
                     and not center_returned
                 ):
@@ -483,6 +502,11 @@ class PhaseEnergyScanner:
                         valid_matches,
                         key=lambda item: abs(item[0] - requested_phase),
                     )[1]
+                elif extension is not None:
+                    search_center = min(
+                        self.settings.energy_high_mev,
+                        max(self.settings.energy_low_mev, extension.anchor_energy_mev),
+                    )
                 else:
                     search_center = initial_energy
                 attempt = 1
@@ -598,9 +622,21 @@ class PhaseEnergyScanner:
                 )
                 points.append(point)
                 self._emit("point", point=asdict(point))
-
-
-            status = "DONE"
+                if extension is not None:
+                    energy = point.matched_energy_mev
+                    if point.status != "ok" or energy is None or not math.isfinite(energy):
+                        message = f"Invalid measurement at {requested_phase:g} deg."
+                    elif acquisition_index == 0 and not extension.anchor_matches(energy):
+                        difference = abs(energy - extension.anchor_energy_mev)
+                        message = (
+                            f"Repeat measurement at {requested_phase:g} deg differs by "
+                            f"{difference:g} MeV (limit {extension.anchor_tolerance_mev:g} MeV)."
+                        )
+                    if message is not None:
+                        status = "REJECTED"
+                        break
+            else:
+                status = "DONE"
         except PhaseEnergyScanCancelled as exc:
             status = "CANCELLED"
             message = str(exc)
