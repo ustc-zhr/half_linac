@@ -33,8 +33,9 @@ class HvRuntime:
     unit: str
 
 
-def load_hv_runtime() -> HvRuntime:
-    context = load_app_context("hv_control")
+def load_hv_runtime(context: AppContext | None = None) -> HvRuntime:
+    if context is None:
+        context = load_app_context("hv_control")
     workflow = context.profile.workflows.get("hv_control")
     if not isinstance(workflow, Mapping):
         raise MachineProfileError("Missing hv_control workflow configuration.")

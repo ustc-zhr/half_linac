@@ -63,6 +63,7 @@ SUPPORTED_APP_NAMES = {
     "machine_snapshot",
     "symmetric_quad_adjust",
     "magnet_cycle",
+    "startup_shutdown",
 }
 MODEL_APP_NAMES = {
     "bba",
@@ -93,6 +94,7 @@ APP_WORKFLOW_FILES = {
     "hv_control": "hv_control.json",
     "symmetric_quad_adjust": "symmetric_quad_adjust.json",
     "magnet_cycle": "magnet_cycle.json",
+    "startup_shutdown": "startup_shutdown.json",
 }
 APP_WORKFLOW_NAMES_BY_APP = {
     "orbit_correct": ("orbit",),
@@ -114,6 +116,7 @@ APP_WORKFLOW_NAMES_BY_APP = {
     "machine_snapshot": ("control_points",),
     "symmetric_quad_adjust": ("symmetric_quad_adjust",),
     "magnet_cycle": ("magnet_cycle",),
+    "startup_shutdown": ("startup_shutdown", "hv_control", "magnet_cycle"),
 }
 PATHLIKE_MODEL_CONFIG_KEYS = (
     "_json",

@@ -3047,7 +3047,19 @@
       "limits": {},
       "logical_channels": [
         "trigger_delay_set",
-        "fine_delay_set"
+        "fine_delay_set",
+        "trigger_enable_set"
+      ]
+    },
+    {
+      "id": "EGUN_HV",
+      "kind": "electron_gun",
+      "display_name": "Electron gun HV",
+      "order": 399,
+      "tags": [],
+      "limits": {},
+      "logical_channels": [
+        "voltage_set", "voltage_readback", "hv_enable_set", "hv_enable_readback"
       ]
     },
     {

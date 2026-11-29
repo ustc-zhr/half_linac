@@ -955,6 +955,16 @@ APP_ACCESS_LABELS = {
 
 
 APP_DEFINITIONS = {
+    "startup_shutdown": {
+        "button_name": "startup_shutdown_button",
+        "category": "tools",
+        "access": "write",
+        "button_text": "Machine Start/Stop",
+        "label": "Machine Start/Stop",
+        "description": "Run the daily equipment startup and shutdown workflows.",
+        "machine_ids": ("half",),
+        "workflow_name": "startup_shutdown",
+    },
     "magnet_cycle": {
         "button_name": "magnet_cycle_button",
         "category": "tools",
@@ -1255,6 +1265,7 @@ APP_DEFINITIONS = {
 }
 
 PROFILE_MANAGED_APP_KEYS = {
+    "startup_shutdown": "startup_shutdown",
     "magnet_cycle": "magnet_cycle",
     "orbitdisplay": "orbit_display",
     "beammonitor": "beam_monitor",
@@ -1290,6 +1301,7 @@ class myWindow(QMainWindow, Ui_MainWindow):
         self.process_manager.install_signal_handlers()
 
         self.current_theme = "dark"
+        self.startup_shutdown_window = None
         self.managed_buttons = {}
         self.app_support_status = {}
         self.app_real_status = {}
@@ -1714,6 +1726,8 @@ class myWindow(QMainWindow, Ui_MainWindow):
             button.apply_palette(palette)
         for button in getattr(self, "category_buttons", {}).values():
             button.apply_palette(palette)
+        if self.startup_shutdown_window is not None:
+            self.startup_shutdown_window.apply_theme(palette)
         self._update_theme_toggle_button()
 
     def _update_theme_toggle_button(self):
@@ -1785,6 +1799,9 @@ class myWindow(QMainWindow, Ui_MainWindow):
             self._notify(message)
             QMessageBox.warning(self, spec["label"], message)
             self._refresh_process_state()
+            return
+        if key == "startup_shutdown":
+            self._open_startup_shutdown()
             return
         if self.process_manager.is_running(key):
             self._handle_running_app(key)
@@ -1862,7 +1879,30 @@ class myWindow(QMainWindow, Ui_MainWindow):
         else:
             self._notify(f"{spec['label']} was not running.")
 
+    def _open_startup_shutdown(self):
+        if self.machine_profile.machine.id != "half":
+            return
+        if self.startup_shutdown_window is None:
+            from half_linac.src.apps.startup_shutdown.profile_runtime import load_runtime
+            from half_linac.src.apps.startup_shutdown.window import StartupShutdownWindow
+
+            try:
+                runtime = load_runtime(self.machine_profile.machine.id, self.control_backend)
+            except (ValueError, TypeError) as exc:
+                QMessageBox.warning(self, "Machine Start/Stop", str(exc))
+                return
+            palette = DARK_THEME if self.current_theme == "dark" else LIGHT_THEME
+            self.startup_shutdown_window = StartupShutdownWindow(runtime, palette, self)
+            self.startup_shutdown_window.busy_changed.connect(self.runtime_selector.setDisabled)
+        self.startup_shutdown_window.show()
+        self.startup_shutdown_window.raise_()
+        self.startup_shutdown_window.activateWindow()
+
     def _apply_runtime_selection(self, machine_id, control_backend):
+        if self.startup_shutdown_window is not None and self.startup_shutdown_window.busy:
+            self._notify("Wait for the active Machine Start/Stop workflow before switching runtime.")
+            return
+
         self.process_manager.prune_finished_processes()
         if self.process_manager.processes:
             message = "Stop all managed subprocesses before switching machine or backend."
@@ -1898,6 +1938,10 @@ class myWindow(QMainWindow, Ui_MainWindow):
         os.environ[LEGACY_CONTROL_BACKEND_ENV] = normalized_backend
         self.machine_profile = next_profile
         self.control_backend = normalized_backend
+        if self.startup_shutdown_window is not None:
+            self.startup_shutdown_window.close()
+            self.startup_shutdown_window.deleteLater()
+            self.startup_shutdown_window = None
 
         self._refresh_window_identity()
         self._refresh_machine_capabilities()
@@ -2027,7 +2071,7 @@ class myWindow(QMainWindow, Ui_MainWindow):
         for column in range(5):
             layout.setColumnStretch(column, 0)
 
-        if self.width() < 1000:
+        if self.width() < 1240:
             for label in self.runtime_selector.findChildren(QLabel):
                 if label.property("role") == "field":
                     label.hide()
@@ -2051,6 +2095,11 @@ class myWindow(QMainWindow, Ui_MainWindow):
         layout.addWidget(self.theme_toggle_button, 0, 4)
 
     def closeEvent(self, event):
+        if self.startup_shutdown_window is not None and self.startup_shutdown_window.busy:
+            self._open_startup_shutdown()
+            self._notify("Cancel or finish the Machine Start/Stop workflow before closing Control Room.")
+            event.ignore()
+            return
         self.process_manager.shutdown()
         event.accept()
 

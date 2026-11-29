@@ -1,0 +1,11 @@
+{
+  "control_backends": ["vm", "real"],
+  "write_control": {
+    "vm": "blocked",
+    "real": "blocked"
+  },
+  "real": {
+    "startup_enabled": false,
+    "shutdown_enabled": false
+  }
+}

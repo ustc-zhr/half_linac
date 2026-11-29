@@ -174,6 +174,124 @@ def _load_entrypoint(app_name: str, spec: GuiSmokeSpec):
     return module
 
 
+def _check_startup_shutdown(window) -> None:
+    from PyQt5.QtGui import QPalette
+    from PyQt5.QtTest import QTest
+    from PyQt5.QtWidgets import QApplication, QLabel
+    from unittest.mock import patch
+
+    from half_linac.src.apps.startup_shutdown.window import SHUTDOWN, STARTUP
+
+    def wait_until(test, description):
+        deadline = time.monotonic() + 10
+        while not test():
+            if time.monotonic() > deadline:
+                raise AssertionError(f"Machine Start/Stop did not reach {description}.")
+            QTest.qWait(20)
+
+    action_button = window.startup_shutdown_button
+
+    def check_card_order(category):
+        window.category_buttons[category].click()
+        cards = [window.app_grid.itemAt(index).widget() for index in range(window.app_grid.count())]
+        if cards[:2] != [action_button, window.magnet_cycle_button]:
+            raise AssertionError(f"Machine Start/Stop should be the first card before Magnet Cycle in {category}.")
+
+    check_card_order("all")
+    check_card_order("tools")
+    window.category_buttons["rf"].click()
+    if action_button.isVisible():
+        raise AssertionError("Machine Start/Stop is visible in the RF category.")
+    check_card_order("all")
+    window.app_search.setText("machine start/stop")
+    if window.app_grid.count() != 1 or window.app_grid.itemAt(0).widget() is not action_button:
+        raise AssertionError("Launcher search did not find the Machine Start/Stop card.")
+    window.app_search.clear()
+
+    original_size = window.size()
+    for width in (800, 1000, 1170, 1239, 1240, 1400):
+        window.resize(width, original_size.height())
+        QTest.qWait(20)
+        if window.app_grid.itemAtPosition(0, 0).widget() is not action_button:
+            raise AssertionError(f"Machine Start/Stop is not the first card at {width}px.")
+        controls = [window.runtime_selector.layout().itemAt(index).widget()
+                    for index in range(window.runtime_selector.layout().count())]
+        visible = [control.geometry() for control in controls if control.isVisible()]
+        if any(first.right() >= second.left() for first, second in zip(visible, visible[1:])):
+            raise AssertionError(f"Runtime selector controls overlap at {width}px.")
+    window.resize(original_size)
+    QTest.qWait(20)
+
+    action_button.click()
+    dialog = window.startup_shutdown_window
+    if dialog is None or dialog.isModal() or not dialog.isVisible():
+        raise AssertionError("Machine Start/Stop card did not open its non-modal window.")
+    if window.process_manager.is_running("startup_shutdown"):
+        raise AssertionError("Machine Start/Stop should open inside the launcher process.")
+    window.startup_shutdown_button.click()
+    if window.startup_shutdown_window is not dialog:
+        raise AssertionError("Launcher opened a duplicate Machine Start/Stop window.")
+
+    step_label = dialog.step_rows["hv_on"][0].findChild(QLabel, "startStopStepTitle")
+    if step_label.font().pixelSize() != 12:
+        raise AssertionError("Workflow steps inherited the launcher label style on first open.")
+    dark_text = step_label.palette().color(QPalette.WindowText)
+    window._toggle_theme()
+    if step_label.palette().color(QPalette.WindowText) == dark_text:
+        raise AssertionError("Workflow steps did not follow the Control Room theme.")
+    window._toggle_theme()
+
+    with tempfile.TemporaryDirectory() as temporary:
+        with patch(
+            "half_linac.src.apps.startup_shutdown.window.new_app_run_dir",
+            side_effect=lambda _directory, _context, *, kind, suffix: Path(temporary) / f"{kind}_{suffix}",
+        ):
+            try:
+                for action, gates in (
+                    (STARTUP, ("valve_open", "timing_on")),
+                    (SHUTDOWN, ("fct", "valve_close")),
+                ):
+                    dialog.workflow_buttons[action].click()
+                    if dialog.busy or dialog.fct_panel.isVisible() != (action == SHUTDOWN):
+                        raise AssertionError("Selecting a workflow should preview its steps and signals.")
+                    dialog.run_button.click()
+                    if (window.runtime_selector.isEnabled() or dialog.run_button.isVisible()
+                            or any(button.isEnabled() for button in dialog.workflow_buttons.values())):
+                        raise AssertionError("Machine Start/Stop should lock workflow and runtime selection while busy.")
+                    for gate in gates:
+                        wait_until(lambda: dialog.pending_gate == gate, gate)
+                        row, _, _ = dialog.step_rows[dialog.pending_step]
+                        if not dialog.confirm_button.isVisible() or row.property("tone") != "warning":
+                            raise AssertionError(f"Missing confirmation button for {gate}.")
+                        dialog.confirm_button.click()
+                    wait_until(lambda: not dialog.busy, "run completion")
+                    if not dialog.message.text().startswith("Workflow complete."):
+                        raise AssertionError(dialog.message.text())
+                    if not dialog.log_button.isVisible() or not Path(dialog.log_button.toolTip()).is_file():
+                        raise AssertionError("The completed workflow did not expose its log file.")
+                    dialog.log_button.click()
+                    if QApplication.clipboard().text() != dialog.log_button.toolTip():
+                        raise AssertionError("Copy Log Path did not copy the completed workflow's log path.")
+            finally:
+                if dialog.busy:
+                    dialog.cancel_button.click()
+                    wait_until(lambda: not dialog.busy, "cancellation")
+    dialog.close()
+
+    window._apply_runtime_selection("half", "real")
+    window.startup_shutdown_button.click()
+    real_dialog = window.startup_shutdown_window
+    if real_dialog is None:
+        raise AssertionError("HALF real launcher did not show workflow previews.")
+    for action in (STARTUP, SHUTDOWN):
+        real_dialog.workflow_buttons[action].click()
+        if (real_dialog.run_button.isEnabled() or real_dialog.busy
+                or real_dialog.step_stack.currentWidget() is not real_dialog.step_pages[action]
+                or "disabled pending commissioning" not in real_dialog.message.text()):
+            raise AssertionError(f"The real {action} preview did not keep writes disabled.")
+    real_dialog.close()
+
+
 def _run_child(app_name: str) -> None:
     _require_offscreen_plugin()
 
@@ -713,6 +831,7 @@ def _run_child(app_name: str) -> None:
             raise AssertionError("HV feedback did not clear trend history for a new session.")
 
     if app_name == "launcher":
+        _check_startup_shutdown(window)
         # App cards render their title in a child label, not QPushButton.text().
         if window.rf_phase_scan_button.title_label.text() != "RF Tuning":
             raise AssertionError("Launcher did not expose the RF Tuning label.")
@@ -723,6 +842,8 @@ def _run_child(app_name: str) -> None:
                 raise AssertionError(f"Launcher search did not find RF Tuning for {search_term!r}.")
         window.app_search.clear()
         window._apply_runtime_selection("irfel", "real")
+        if window.startup_shutdown_button.isEnabled():
+            raise AssertionError("Machine Start/Stop should be disabled outside HALF.")
         switched_log = window.textEdit.toPlainText()
         if "Runtime: machine=irfel, backend=real." not in switched_log:
             raise AssertionError("Launcher did not refresh the log for IRFEL real mode.")

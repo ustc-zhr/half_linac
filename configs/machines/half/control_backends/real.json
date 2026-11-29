@@ -3,7 +3,14 @@
   "channels": {
     "TM_EGUN": {
       "trigger_delay_set": "IN:TM:EGun:delay:ao",
-      "fine_delay_set": "IN:TM:ioc11:EVR01:OutFPSFPFineDelay-SP"
+      "fine_delay_set": "IN:TM:ioc11:EVR01:OutFPSFPFineDelay-SP",
+      "trigger_enable_set": "IN:TM:EGun:enable:bo"
+    },
+    "EGUN_HV": {
+      "voltage_set": "HALF:EG:HV:voltage:ao",
+      "voltage_readback": "HALF:EG:HV:voltage:ai",
+      "hv_enable_set": "HALF:EG:HV:SW:bo",
+      "hv_enable_readback": "HALF:EG:HV:SW:bi"
     },
     "TM_BPM01": {
       "trigger_delay_set": "IN:TM:BPM-1:delay:ao"
