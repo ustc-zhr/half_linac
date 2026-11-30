@@ -1724,6 +1724,10 @@ class myWindow(QMainWindow, Ui_MainWindow):
             if visible:
                 visible_keys.append(key)
 
+        if self.current_app_category == "rf":
+            rf_app_priority = {"hv_control": -2, "llrf_control": -1, "rf_phase_scan": 1}
+            visible_keys.sort(key=lambda key: rf_app_priority.get(key, 0))
+
         while self.app_grid.count():
             self.app_grid.takeAt(0)
 
