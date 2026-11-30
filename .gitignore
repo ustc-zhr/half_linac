@@ -111,6 +111,9 @@ scripts/export_env.sh
 # Local delivery packages
 packages/
 
+# Local digital twin materials
+/docs/DT/
+
 # VM workbench observations
 src/virtual_machine/*_elegant/.vm-workbench/
 src/virtual_machine/*_elegant/elegant/*.sig
