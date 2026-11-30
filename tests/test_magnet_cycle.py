@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from repo_bootstrap import ensure_repo_import_path
 ensure_repo_import_path(__file__)
-from half_linac.src.apps.magnet_cycle.model import Cycle, Parameters
+from half_linac.src.apps.magnet_cycle.model import DIRECT_SETPOINT, Cycle, Parameters
 from half_linac.src.apps.magnet_cycle.profile_runtime import Magnet, group_magnets, load_magnets
 from half_linac.src.apps.magnet_cycle.runner import Simulator, Stopped, run_cycles
 from half_linac.src.shared.machine_profile import load_app_context
@@ -32,6 +32,33 @@ class CycleTests(unittest.TestCase):
         self.assertTrue(cycle.done)
         self.assertEqual(visited, [-1, 1, -1, 1, -1, .3])
         self.assertAlmostEqual(cycle.command, .3)
+
+    def test_direct_cycle_writes_each_target_once_and_restores_initial(self):
+        parameters = self.parameters(mode=DIRECT_SETPOINT, rate=None)
+        cycle = Cycle(-59, 59, .3, .3, parameters, 0)
+        writes = []
+        for i in range(40):
+            value = cycle.tick(i * .1, cycle.command, cycle.command)
+            if value is not None:
+                writes.append(value)
+            if cycle.done:
+                break
+        self.assertTrue(cycle.done)
+        self.assertEqual(writes, [-59, 59, -59, 59, -59, .3])
+
+    def test_direct_cycle_waits_for_continuous_readback_and_times_out_from_write(self):
+        parameters = self.parameters(mode=DIRECT_SETPOINT, rate=None, stable=.125, hold=.125)
+        cycle = Cycle(-59, 59, 0, 0, parameters, 0)
+        self.assertEqual(cycle.tick(0, 0, 0), -59)
+        for now, readback in ((.125, -30), (.25, -59), (.375, -59), (.4375, -30),
+                              (.5, -59), (.625, -59)):
+            self.assertIsNone(cycle.tick(now, -59, readback))
+            self.assertEqual(cycle.index, 0)
+        self.assertIsNone(cycle.tick(.75, -59, -59))
+        self.assertEqual(cycle.index, 1)
+        self.assertEqual(cycle.tick(.875, -59, -59), 59)
+        with self.assertRaises(TimeoutError):
+            cycle.tick(1.8751, 59, -59)
 
     def test_stall_holds_and_times_out(self):
         cycle = Cycle(0, 2, 1, 1, self.parameters(), 0)

@@ -14,19 +14,23 @@ from repo_bootstrap import ensure_repo_import_path
 ensure_repo_import_path(__file__)
 
 from PyQt5.QtCore import QSignalBlocker, Qt, QThread, pyqtSignal
-from PyQt5.QtGui import QColor, QFontDatabase, QPalette
+from PyQt5.QtGui import QColor, QPalette
 from PyQt5.QtWidgets import (
     QApplication, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFrame,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox,
-    QPlainTextEdit, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget,
+    QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
+    QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QTableWidget,
+    QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 from half_linac.src.shared.app_theme import resolve_initial_theme
-from half_linac.src.shared.machine_profile import load_app_context, require_workflow_write_allowed
+from half_linac.src.shared.machine_profile import (
+    RuntimeContextWidget, load_app_context, require_workflow_write_allowed,
+)
 from half_linac.src.shared.machine_profile.control_lock import EnergyControlLock
 from half_linac.src.shared.machine_profile.app_runtime import new_app_run_dir
 from half_linac.src.shared.window_activation import install_qt_window_raise_handler
-from half_linac.src.apps.magnet_cycle.model import COMPLETE, READY, Parameters
+from half_linac.src.apps.magnet_cycle.model import (
+    COMPLETE, DIRECT_SETPOINT, READY, STEP_RAMP, Parameters,
+)
 from half_linac.src.apps.magnet_cycle.profile_runtime import KINDS, group_magnets, load_magnets
 from half_linac.src.apps.magnet_cycle.runner import Simulator, EpicsIO, Stopped, run_cycles
 
@@ -36,17 +40,29 @@ UPPER_COLUMN = 3
 STATUS_COLUMN = 7
 ENDPOINT_COLUMNS = {LOWER_COLUMN: 'lower', UPPER_COLUMN: 'upper'}
 EMPTY = '—'
+HEADER_ACTION_HEIGHT = 32
+CURRENT_MODES = {STEP_RAMP: 'Step Ramp', DIRECT_SETPOINT: 'Direct Setpoint'}
 
 THEMES = {
     'dark': {
-        'window': '#0f1519', 'panel': '#172027', 'base': '#121b21',
-        'border': '#31434e', 'text': '#e6edf2', 'muted': '#9eafbb',
-        'accent': '#45d0bc', 'action': '#1a5851', 'warning': '#e4b86f',
+        'window': '#0f1519', 'panel': '#172027', 'base': '#10171c',
+        'border': '#24333d', 'text': '#e6edf2', 'title': '#f3efe3', 'muted': '#90a1ad',
+        'summary': '#1b262d', 'summary_border': '#2b3a45',
+        'status_bar': '#4f6270',
+        'button': '#11191f', 'button_border': '#2b3d48', 'button_hover': '#18242c',
+        'input_border': '#31424d', 'disabled': '#6f7f89',
+        'accent': '#45d0bc', 'action_hover': '#7be3d4', 'action_text': '#10171c',
+        'selection': '#23504b', 'warning': '#e4b86f',
     },
     'light': {
-        'window': '#f2ede5', 'panel': '#f5f0e8', 'base': '#fffdf9',
-        'border': '#d5cbbd', 'text': '#2c3942', 'muted': '#5d686b',
-        'accent': '#216b5c', 'action': '#275e52', 'warning': '#875513',
+        'window': '#f2ede5', 'panel': '#fffdf9', 'base': '#fffdf9',
+        'border': '#d7cec1', 'text': '#2c3942', 'title': '#2d3940', 'muted': '#7c7368',
+        'summary': '#fcf9f3', 'summary_border': '#ddd4c8',
+        'status_bar': '#c8bfb3',
+        'button': '#f8f3eb', 'button_border': '#d9d0c3', 'button_hover': '#efe6d9',
+        'input_border': '#d9d0c3', 'disabled': '#91897e',
+        'accent': '#246957', 'action_hover': '#1b5143', 'action_text': '#fffdf9',
+        'selection': '#d5e9e1', 'warning': '#875513',
     },
 }
 
@@ -112,33 +128,98 @@ class CycleWindow(QMainWindow):
         self.worker = None
         self.magnets = load_magnets(context, simulate=simulate)
         self.rows = {m.name: i for i, m in enumerate(self.magnets)}
-        self.live = not simulate and context.control_backend.name == 'real'
-        self.mode = 'Offline simulation' if simulate else ('Real machine · EPICS' if self.live else 'VM · EPICS')
+        live = context.control_backend.name == 'real'
+        self.mode = 'Offline Simulation' if simulate else ('Real Machine · EPICS' if live else 'VM · EPICS')
+        self.current_theme = resolve_initial_theme()
         self.setWindowTitle('Magnet Cycle')
         self.resize(1120, 720)
         root = QWidget()
         root.setObjectName('cycleRoot')
         self.setCentralWidget(root)
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(18, 16, 18, 14)
-        layout.setSpacing(10)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(12)
+        layout.addWidget(self.build_summary())
+        layout.addWidget(self.build_magnet_panel(), 1)
+        layout.addWidget(self.build_settings())
 
+        self.search.textChanged.connect(self.filter_rows)
+        self.filter.currentIndexChanged.connect(self.filter_rows)
+        self.table.itemChanged.connect(self.selection_changed)
+        self.refresh_selection()
+        self.apply_appearance()
+
+    def build_summary(self):
+        panel = QFrame()
+        panel.setObjectName('summaryPanel')
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(6)
         header = QHBoxLayout()
+        header.setSpacing(12)
         title = QLabel('Magnet Cycle')
-        title.setObjectName('title')
+        title.setObjectName('summaryTitle')
         header.addWidget(title)
-        header.addStretch()
-        header.addWidget(QLabel(context.machine.display_name))
-        mode = QLabel(self.mode)
-        mode.setObjectName('modeLabel')
-        mode.setProperty('live', self.live)
-        header.addWidget(mode)
+        header.addStretch(1)
+        machine = self.context.machine
+        if self.simulate:
+            machine_label = QLabel(f'Machine: {machine.display_name}')
+            machine_label.setProperty('role', 'field')
+            machine_label.setToolTip(f'Machine profile: {machine.id}')
+            header.addWidget(machine_label)
+            mode_label = QLabel(self.mode)
+            mode_label.setObjectName('simulationLabel')
+            header.addWidget(mode_label)
+        else:
+            header.addWidget(RuntimeContextWidget(
+                machine_id=machine.id, machine_display_name=machine.display_name,
+                control_backend=self.context.control_backend.name,
+            ))
+        self.theme_toggle_button = QToolButton()
+        self.theme_toggle_button.setObjectName('themeToggleButton')
+        self.theme_toggle_button.setFixedSize(HEADER_ACTION_HEIGHT, HEADER_ACTION_HEIGHT)
+        self.theme_toggle_button.clicked.connect(self.toggle_theme)
+        header.addWidget(self.theme_toggle_button)
         layout.addLayout(header)
-        sequence = QLabel('Lower → [Upper → Lower] × cycles → Initial setpoint')
-        sequence.setProperty('muted', True)
-        layout.addWidget(sequence)
 
+        status_layout = QHBoxLayout()
+        status_layout.setContentsMargins(8, 4, 8, 4)
+        status_layout.setSpacing(12)
+        self.selection_label = QLabel()
+        status_layout.addWidget(self.status_item('Selection', self.selection_label))
+        status = READY if any(not m.error for m in self.magnets) else (
+            'No magnets are available in this mode. Hover over a Status cell for details.'
+        )
+        self.status = QLabel(status)
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.PlainText)
+        self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        status_layout.addWidget(self.status_item('Cycle', self.status), 1)
+        layout.addLayout(status_layout)
+        return panel
+
+    @staticmethod
+    def status_item(title, value):
+        item = QFrame()
+        item.setObjectName('statusItem')
+        layout = QVBoxLayout(item)
+        layout.setContentsMargins(8, 1, 4, 1)
+        layout.setSpacing(1)
+        label = QLabel(title)
+        label.setProperty('role', 'statusTitle')
+        value.setProperty('role', 'statusValue')
+        layout.addWidget(label)
+        layout.addWidget(value)
+        return item
+
+    def build_magnet_panel(self):
+        panel = QFrame()
+        panel.setObjectName('magnetPanel')
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
         controls = QHBoxLayout()
+        controls.setSpacing(8)
         self.search = QLineEdit()
         self.search.setPlaceholderText('Search magnets by name')
         self.search.setAccessibleName('Search magnets by name')
@@ -156,70 +237,41 @@ class CycleWindow(QMainWindow):
         self.clear = QPushButton('Clear Selection')
         self.clear.clicked.connect(lambda: self.select_visible(False, all_rows=True))
         controls.addWidget(self.clear)
-        controls.addStretch()
-        self.selection_label = QLabel()
-        self.selection_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        controls.addWidget(self.selection_label)
         layout.addLayout(controls)
 
         self.build_table()
         layout.addWidget(self.table, 1)
-        layout.addWidget(self.build_settings())
-
-        actions = QHBoxLayout()
-        status = READY
-        if not any(not m.error for m in self.magnets):
-            status = 'No magnets are available in this mode. Hover over a Status cell for details.'
-        self.status = QLabel(status)
-        self.status.setWordWrap(True)
-        self.status.setTextFormat(Qt.PlainText)
-        actions.addWidget(self.status, 1)
-        self.start = QPushButton('Start Simulation' if simulate else 'Start Cycle')
-        self.start.setObjectName('startButton')
-        self.start.clicked.connect(self.start_cycle)
-        self.stop = QPushButton('Stop')
-        self.stop.setObjectName('stopButton')
-        self.stop.setEnabled(False)
-        self.stop.clicked.connect(self.stop_cycle)
-        actions.addWidget(self.start)
-        actions.addWidget(self.stop)
-        layout.addLayout(actions)
-        if not self.simulate:
-            stop_note = QLabel(
-                'Stop halts further writes and leaves the last commanded setpoints in place. '
-                'Supplies may still move toward those setpoints.'
-            )
-            stop_note.setProperty('muted', True)
-            stop_note.setWordWrap(True)
-            layout.addWidget(stop_note)
-
-        self.search.textChanged.connect(self.filter_rows)
-        self.filter.currentIndexChanged.connect(self.filter_rows)
-        self.table.itemChanged.connect(self.selection_changed)
-        self.refresh_selection()
-        self.apply_appearance()
+        return panel
 
     def build_table(self):
         self.table = QTableWidget(len(self.magnets), 8)
         self.table.setHorizontalHeaderLabels(
             ['Magnet', 'Type', 'Lower (A)', 'Upper (A)', 'Initial (A)', 'Setpoint (A)', 'Readback (A)', 'Status']
         )
-        self.table.horizontalHeaderItem(STATUS_COLUMN).setToolTip('Hover over a status to read the full message.')
+        status_header = self.table.horizontalHeaderItem(STATUS_COLUMN)
+        status_header.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        status_header.setToolTip('Hover over a status to read the full message.')
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setAlternatingRowColors(True)
         self.table.setShowGrid(False)
         self.table.verticalHeader().hide()
-        self.table.verticalHeader().setDefaultSectionSize(32)
+        self.table.verticalHeader().setDefaultSectionSize(34)
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(QHeaderView.ResizeToContents)
         header.setSectionResizeMode(STATUS_COLUMN, QHeaderView.Stretch)
         for col, endpoint in ENDPOINT_COLUMNS.items():
             header.setSectionResizeMode(col, QHeaderView.Interactive)
-            self.table.setColumnWidth(col, 112)
+            self.table.setColumnWidth(col, 94)
             self.table.horizontalHeaderItem(col).setToolTip(f'Edit the {endpoint} endpoint for each magnet.')
+        workflow = self.context.profile.workflows.get('magnet_cycle', {})
+        amplitudes = workflow.get('default_amplitudes_a', {})
         for row, m in enumerate(self.magnets):
             status = 'Unavailable' if m.error else READY
-            values = [m.name, KINDS[m.kind], m.low, m.high, None, None, None, status]
+            lower, upper = m.low, m.high
+            if not m.error and m.name in amplitudes:
+                upper = amplitudes[m.name]
+                lower = -upper
+            values = [m.name, KINDS[m.kind], lower, upper, None, None, None, status]
             for col, value in enumerate(values):
                 if col in ENDPOINT_COLUMNS and not m.error:
                     editor = QLineEdit(str(value))
@@ -247,97 +299,187 @@ class CycleWindow(QMainWindow):
 
     def build_settings(self):
         panel = QFrame()
-        panel.setObjectName('settingsPanel')
+        panel.setObjectName('controlCard')
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
-        basic = QWidget()
-        self.parameters = basic
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        title = QLabel('Cycle Settings')
+        title.setObjectName('panelTitle')
+        header.addWidget(title)
+        sequence = QLabel('Lower → [Upper → Lower] × cycles → Initial setpoint')
+        sequence.setProperty('role', 'field')
+        sequence.setWordWrap(True)
+        header.addWidget(sequence, 1)
+        self.toggle = QPushButton('Advanced Settings')
+        self.toggle.setCheckable(True)
+        header.addWidget(self.toggle)
+        layout.addLayout(header)
+
+        self.parameters = QWidget()
+        self.current_mode = QComboBox()
+        for mode, label in CURRENT_MODES.items():
+            self.current_mode.addItem(label, mode)
         self.cycles = QSpinBox()
         self.cycles.setRange(1, 100)
         self.cycles.setValue(3)
         self.rate = self.spin(1, 0.001, 10000)
+        self.rate.setToolTip('Used in Step Ramp mode.')
+        self.current_mode.currentIndexChanged.connect(
+            lambda: self.rate.setEnabled(self.current_mode.currentData() == STEP_RAMP)
+        )
         self.hold = self.spin(2, 0.01, 3600)
-        self.toggle = QPushButton('Advanced Settings')
-        self.toggle.setCheckable(True)
-        basic_fields = self.settings_row(basic, [
-            ('Cycles', self.cycles), ('Ramp rate (A/s)', self.rate), ('Endpoint hold (s)', self.hold),
+        self.build_parameter_fields(self.parameters, [
+            ('Current mode', self.current_mode), ('Cycles', self.cycles),
+            ('Ramp rate (A/s)', self.rate), ('Endpoint hold (s)', self.hold),
         ])
-        basic_fields.addWidget(self.toggle)
-        layout.addWidget(basic)
+        actions = QHBoxLayout()
+        actions.addWidget(self.parameters)
+        actions.addStretch(1)
+        self.start = QPushButton('Start Simulation' if self.simulate else 'Start Cycle')
+        self.start.setProperty('role', 'primary')
+        self.start.clicked.connect(self.start_cycle)
+        self.stop = QPushButton('Stop')
+        self.stop.setProperty('role', 'danger')
+        self.stop.setEnabled(False)
+        self.stop.clicked.connect(self.stop_cycle)
+        actions.addWidget(self.start, 0, Qt.AlignBottom)
+        actions.addWidget(self.stop, 0, Qt.AlignBottom)
+        layout.addLayout(actions)
+
         self.advanced = QWidget()
         self.tolerance = self.spin(0.05, 0.000001, 100, 6)
         self.stable = self.spin(1, 0.01, 3600)
         self.timeout = self.spin(30, 0.1, 10000)
-        self.settings_row(self.advanced, [
+        self.build_parameter_fields(self.advanced, [
             ('Readback tolerance (A)', self.tolerance), ('Stable time (s)', self.stable), ('Timeout (s)', self.timeout),
         ])
-        self.advanced.setVisible(False)
+        self.advanced.hide()
         self.toggle.toggled.connect(self.advanced.setVisible)
-        layout.addWidget(self.advanced)
+        layout.addWidget(self.advanced, 0, Qt.AlignLeft)
+        if not self.simulate:
+            stop_note = QLabel(
+                'Stop halts further writes and leaves the last commanded setpoints in place. '
+                'Supplies may still move toward those setpoints.'
+            )
+            stop_note.setProperty('role', 'field')
+            stop_note.setWordWrap(True)
+            layout.addWidget(stop_note)
         return panel
 
     @staticmethod
-    def settings_row(parent, fields):
-        layout = QHBoxLayout(parent)
+    def build_parameter_fields(parent, fields):
+        layout = QGridLayout(parent)
         layout.setContentsMargins(0, 0, 0, 0)
-        for name, widget in fields:
+        layout.setHorizontalSpacing(12)
+        layout.setVerticalSpacing(4)
+        for col, (name, widget) in enumerate(fields):
             label = QLabel(name)
+            label.setProperty('role', 'field')
             label.setBuddy(widget)
             widget.setAccessibleName(name)
-            layout.addWidget(label)
-            layout.addWidget(widget)
-            layout.addSpacing(12)
-        layout.addStretch()
-        return layout
+            layout.addWidget(label, 0, col)
+            layout.addWidget(widget, 1, col)
+
+    def toggle_theme(self):
+        self.current_theme = 'light' if self.current_theme == 'dark' else 'dark'
+        self.apply_appearance()
 
     def apply_appearance(self):
-        colors = THEMES[resolve_initial_theme()]
+        colors = THEMES[self.current_theme]
+        dark = self.current_theme == 'dark'
+        self.theme_toggle_button.setText('☀' if dark else '☽')
+        theme_action = 'Switch to light theme' if dark else 'Switch to dark theme'
+        self.theme_toggle_button.setToolTip(theme_action)
+        self.theme_toggle_button.setAccessibleName(theme_action)
         palette = QPalette(self.palette())
         for role, name in (
             (QPalette.Window, 'window'), (QPalette.Base, 'base'), (QPalette.AlternateBase, 'panel'),
-            (QPalette.Button, 'panel'), (QPalette.WindowText, 'text'), (QPalette.Text, 'text'),
+            (QPalette.Button, 'button'), (QPalette.WindowText, 'text'), (QPalette.Text, 'text'),
             (QPalette.ButtonText, 'text'), (QPalette.PlaceholderText, 'muted'),
-            (QPalette.Highlight, 'action'), (QPalette.ToolTipBase, 'panel'), (QPalette.ToolTipText, 'text'),
+            (QPalette.Highlight, 'selection'), (QPalette.HighlightedText, 'text'),
+            (QPalette.ToolTipBase, 'panel'), (QPalette.ToolTipText, 'text'),
         ):
             palette.setColor(role, QColor(colors[name]))
-        palette.setColor(QPalette.HighlightedText, QColor('#ffffff'))
         for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
-            palette.setColor(QPalette.Disabled, role, QColor(colors['muted']))
+            palette.setColor(QPalette.Disabled, role, QColor(colors['disabled']))
         self.setPalette(palette)
         self.setStyleSheet(f"""
+            QWidget {{ font-family: "IBM Plex Sans", "Source Han Sans SC", "Segoe UI", sans-serif; }}
             QWidget#cycleRoot, QDialog#cycleConfirmation {{ background: {colors['window']}; }}
-            QLabel#title {{ font-size: 23px; font-weight: 700; }}
-            QLabel[muted="true"] {{ color: {colors['muted']}; }}
-            QLabel#modeLabel {{ color: {colors['accent']}; border: 1px solid {colors['border']};
-                                border-radius: 6px; padding: 4px 9px; font-weight: 700; }}
-            QLabel#modeLabel[live="true"] {{ color: {colors['warning']}; border-color: {colors['warning']}; }}
-            QFrame#settingsPanel {{ background: {colors['panel']}; border: 1px solid {colors['border']};
-                                     border-radius: 7px; }}
-            QTableWidget {{ border: 1px solid {colors['border']}; font-size: 14px; }}
+            QFrame#summaryPanel {{
+                background: {colors['summary']}; border: 1px solid {colors['summary_border']};
+                border-radius: 14px;
+            }}
+            QFrame#magnetPanel, QFrame#controlCard {{
+                background: {colors['panel']}; border: 1px solid {colors['border']};
+                border-radius: 14px;
+            }}
+            QFrame#statusItem {{ background: transparent; border-left: 4px solid {colors['status_bar']}; }}
+            QLabel {{ font-size: 12px; font-weight: 600; }}
+            QLabel#summaryTitle {{ color: {colors['title']}; font-size: 22px; font-weight: 700; }}
+            QLabel#panelTitle {{ color: {colors['title']}; font-size: 15px; font-weight: 700; }}
+            QLabel[role="field"] {{ color: {colors['muted']}; font-size: 11px; }}
+            QLabel[role="statusTitle"] {{
+                color: {colors['muted']}; font-size: 10px; font-weight: 700; letter-spacing: 0.4px;
+            }}
+            QLabel[role="statusValue"] {{ font-size: 13px; font-weight: 700; }}
+            QLabel#simulationLabel {{
+                color: {colors['accent']}; border: 1px solid {colors['accent']};
+                border-radius: 6px; padding: 3px 8px; font-weight: 700;
+            }}
+            QTableWidget {{
+                background: {colors['base']}; alternate-background-color: {colors['summary']};
+                border: 1px solid {colors['border']}; font-size: 13px;
+            }}
+            QTableWidget::item {{ padding: 0 4px; }}
             QTableWidget::indicator:unchecked {{
-                width: 13px; height: 13px; border: 1px solid {colors['muted']};
-                border-radius: 3px; background: {colors['base']};
+                width: 12px; height: 12px; border: 1px solid {colors['muted']};
+                border-radius: 3px; background: {colors['base']}; margin-left: 3px;
             }}
-            QHeaderView::section {{ background: {colors['panel']}; color: {colors['text']};
-                                    border: none; border-bottom: 1px solid {colors['border']};
-                                    padding: 7px; font-size: 14px; font-weight: 600; }}
-            QLineEdit#cycleEndpoint {{ background: {colors['base']}; color: {colors['accent']};
-                                       border: 1px solid {colors['border']}; border-radius: 4px;
-                                       margin: 3px 7px; padding: 1px 6px; font-size: 14px; }}
-            QLineEdit#cycleEndpoint:focus {{ border-color: {colors['accent']}; }}
+            QHeaderView::section {{
+                background: {colors['summary']}; color: {colors['title']};
+                border: none; border-bottom: 1px solid {colors['border']};
+                padding: 7px; font-size: 12px; font-weight: 700;
+            }}
+            QLineEdit, QPlainTextEdit {{
+                background: {colors['base']}; color: {colors['text']};
+                border: 1px solid {colors['input_border']}; border-radius: 10px;
+                min-height: 18px; padding: 5px 9px; font-size: 12px;
+            }}
+            QLineEdit:focus, QPlainTextEdit:focus {{
+                border-color: {colors['accent']};
+            }}
+            QPlainTextEdit {{ font-family: monospace; }}
+            QComboBox, QSpinBox, QDoubleSpinBox {{ min-height: 28px; font-size: 12px; }}
+            QComboBox QAbstractItemView {{
+                background: {colors['base']}; color: {colors['text']};
+                border: 1px solid {colors['input_border']};
+                selection-background-color: {colors['selection']}; selection-color: {colors['text']};
+            }}
+            QLineEdit#cycleEndpoint {{
+                border-radius: 6px; margin: 3px 6px; padding: 1px 6px; font-size: 13px;
+            }}
             QLineEdit#cycleEndpoint:read-only {{ color: {colors['muted']}; border-color: transparent; }}
-            QPushButton {{ min-height: 27px; padding: 1px 10px; }}
-            QPushButton#startButton:disabled {{ background: {colors['panel']}; color: {colors['muted']};
-                                               border: 1px solid {colors['border']}; border-radius: 5px;
-                                               font-weight: 700; }}
-            QPushButton#startButton:enabled {{ background: {colors['action']}; color: #fff;
-                                              border: 1px solid {colors['accent']}; border-radius: 5px;
-                                              font-weight: 700; }}
-            QPushButton#startButton:enabled:hover, QPushButton#startButton:enabled:focus {{
-                border: 2px solid {colors['accent']}; padding: 0 9px;
+            QPushButton, QToolButton#themeToggleButton {{
+                background: {colors['button']}; color: {colors['text']};
+                border: 1px solid {colors['button_border']}; border-radius: 10px;
+                font-size: 12px; font-weight: 700;
             }}
-            QPushButton#stopButton:enabled {{ color: {colors['warning']}; font-weight: 700; }}
+            QPushButton {{ min-height: 20px; padding: 5px 12px; }}
+            QToolButton#themeToggleButton {{ font-size: 14px; }}
+            QPushButton:hover, QPushButton:checked, QToolButton#themeToggleButton:hover {{
+                background: {colors['button_hover']};
+            }}
+            QPushButton:focus, QToolButton#themeToggleButton:focus {{ border-color: {colors['accent']}; }}
+            QPushButton[role="primary"]:enabled {{
+                background: {colors['accent']}; border-color: {colors['accent']}; color: {colors['action_text']};
+            }}
+            QPushButton[role="primary"]:enabled:hover {{ background: {colors['action_hover']}; }}
+            QPushButton[role="primary"]:enabled:focus {{ border-color: {colors['title']}; }}
+            QPushButton[role="danger"]:enabled {{ color: {colors['warning']}; border-color: {colors['warning']}; }}
+            QPushButton:disabled {{ background: {colors['panel']}; color: {colors['disabled']}; }}
         """)
 
     @staticmethod
@@ -418,25 +560,32 @@ class CycleWindow(QMainWindow):
         layout = QVBoxLayout(dialog)
         layout.addWidget(QLabel(f'{self.context.machine.display_name} · {self.mode}'))
         p = parameters
+        mode = CURRENT_MODES[p.mode]
+        if p.mode == STEP_RAMP:
+            mode += f' · Ramp rate {p.rate:g} A/s'
         settings = QLabel(
-            f'{p.cycles} cycles · Ramp rate {p.rate:g} A/s · Endpoint hold {p.hold:g} s\n'
+            f'{mode}\n'
+            f'{p.cycles} cycles · Endpoint hold {p.hold:g} s\n'
             f'Tolerance {p.tolerance:g} A · Stable time {p.stable:g} s · Timeout {p.timeout:g} s'
         )
         settings.setWordWrap(True)
         layout.addWidget(settings)
         endpoints = QPlainTextEdit()
         endpoints.setReadOnly(True)
-        endpoints.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
         endpoints.setLineWrapMode(QPlainTextEdit.NoWrap)
         endpoints.setAccessibleName('Selected magnets and cycle endpoints')
         endpoints.setPlainText('\n'.join(f'{m.name}: {m.low} → {m.high} A' for m in magnets))
         layout.addWidget(endpoints, 1)
-        note = QLabel('Check the rate and tolerance for these supplies. A complete cycle restores the initial setpoints.')
+        mode_note = (
+            'Each target is sent once. The supply controls how the current moves.'
+            if p.mode == DIRECT_SETPOINT else 'Check the rate and tolerance for these supplies.'
+        )
+        note = QLabel(f'{mode_note} A complete cycle restores the initial setpoints.')
         note.setWordWrap(True)
         layout.addWidget(note)
         buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
         begin = buttons.addButton('Start Cycle', QDialogButtonBox.AcceptRole)
-        begin.setObjectName('startButton')
+        begin.setProperty('role', 'primary')
         begin.setAutoDefault(False)
         cancel = buttons.button(QDialogButtonBox.Cancel)
         cancel.setDefault(True)
@@ -456,9 +605,11 @@ class CycleWindow(QMainWindow):
             group_magnets(selected)
             selected = [self.with_cycle_endpoints(m) for m in selected]
             group_magnets(selected)
+            mode = self.current_mode.currentData()
             p = Parameters(
-                self.cycles.value(), self.rate.value(), self.hold.value(),
-                self.tolerance.value(), self.stable.value(), self.timeout.value(),
+                cycles=self.cycles.value(), rate=self.rate.value() if mode == STEP_RAMP else None,
+                hold=self.hold.value(), tolerance=self.tolerance.value(),
+                stable=self.stable.value(), timeout=self.timeout.value(), mode=mode,
             )
             if not self.simulate:
                 require_workflow_write_allowed(self.context, 'magnet_cycle', 'Magnet Cycle')
@@ -484,6 +635,7 @@ class CycleWindow(QMainWindow):
     def set_running(self, running):
         self.parameters.setEnabled(not running)
         self.advanced.setEnabled(not running)
+        self.toggle.setEnabled(not running)
         with QSignalBlocker(self.table):
             for row, magnet in enumerate(self.magnets):
                 if magnet.error:

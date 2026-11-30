@@ -5,22 +5,29 @@ import math
 
 READY = 'Ready'
 COMPLETE = 'Complete'
+STEP_RAMP = 'step_ramp'
+DIRECT_SETPOINT = 'direct_setpoint'
 
 
 @dataclass(frozen=True)
 class Parameters:
     cycles: int = 3
-    rate: float = 1.0
+    rate: float | None = 1.0
     hold: float = 2.0
     tolerance: float = 0.05
     stable: float = 1.0
     timeout: float = 30.0
     period: float = 0.2
+    mode: str = STEP_RAMP
 
     def __post_init__(self):
         if isinstance(self.cycles, bool) or not isinstance(self.cycles, int) or self.cycles < 1:
             raise ValueError("Cycles must be a positive integer.")
-        _validate_positive(self, ('rate', 'hold', 'tolerance', 'stable', 'timeout', 'period'))
+        if self.mode not in (STEP_RAMP, DIRECT_SETPOINT):
+            raise ValueError(f"Unknown current mode {self.mode!r}.")
+        if self.mode == STEP_RAMP or self.rate is not None:
+            _validate_positive(self, ('rate',))
+        _validate_positive(self, ('hold', 'tolerance', 'stable', 'timeout', 'period'))
         if self.timeout <= self.stable + self.hold:
             raise ValueError("Timeout must exceed the sum of stable time and endpoint hold.")
 
@@ -42,7 +49,7 @@ class RampParameters:
 def _validate_positive(parameters, names):
     for name in names:
         value = getattr(parameters, name)
-        if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
+        if value is None or isinstance(value, bool) or not math.isfinite(value) or value <= 0:
             raise ValueError(f"{name.capitalize()} must be finite and greater than zero.")
 
 
@@ -56,9 +63,10 @@ def finite(value):
 
 
 class CurrentRamp:
-    def __init__(self, low, high, initial, readback, parameters, now, stages):
+    def __init__(self, low, high, initial, readback, parameters, now, stages, *, direct=False):
         self.low, self.high, self.initial = map(finite, (low, high, initial))
         self.p = parameters
+        self.direct = direct
         if not self.low < self.high:
             raise ValueError("The cycle upper endpoint must exceed the lower endpoint.")
         if not self.low <= self.initial <= self.high:
@@ -97,7 +105,13 @@ class CurrentRamp:
             self._check_wait(now)
             return None
         if self.command != target:
-            self.wait_since = self.stable_since = None
+            self.stable_since = None
+            if self.direct:
+                self.command = target
+                self.wait_since = now
+                self.status = label + ' · Waiting for readback'
+                return self.command
+            self.wait_since = None
             step = self.p.rate * dt
             if not step:
                 return None
@@ -136,4 +150,7 @@ class Cycle(CurrentRamp):
                 (low, f'Cycle {index}/{parameters.cycles} · Lower', parameters.hold),
             ))
         stages.append((initial, 'Restore initial', 0))
-        super().__init__(low, high, initial, readback, parameters, now, stages)
+        super().__init__(
+            low, high, initial, readback, parameters, now, stages,
+            direct=parameters.mode == DIRECT_SETPOINT,
+        )
