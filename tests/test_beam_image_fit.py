@@ -110,6 +110,32 @@ class BeamImageFitTests(unittest.TestCase):
                 self.assertAlmostEqual(result.sigx_mm / scale, 0.3, places=4)
                 self.assertAlmostEqual(result.sigy_mm / scale, 0.5, places=4)
 
+    def test_gaussian_fit_finds_narrow_peak_in_roi_with_background_dip(self):
+        x = np.linspace(-3.0, 3.0, 61)
+        y = np.linspace(-9.75, 9.75, 900)
+        vertical_beam = np.exp(-0.5 * ((y + 0.35) / 0.085) ** 2)
+        vertical_background = 0.4 - 0.15 * np.exp(-0.5 * ((y + 4.5) / 0.8) ** 2)
+        horizontal_profile = np.exp(-0.5 * (x / 0.4) ** 2)
+        image = np.outer(vertical_beam + vertical_background, horizontal_profile)
+
+        result = fit_beam_image(image, extent=(x[0], x[-1], y[0], y[-1]))
+
+        self.assertTrue(result.valid, result.message)
+        self.assertAlmostEqual(result.sigx_mm, 0.4, delta=0.001)
+        self.assertAlmostEqual(result.y_projection.center, -0.35, delta=0.001)
+        self.assertAlmostEqual(result.sigy_mm, 0.085, delta=0.005)
+
+    def test_gaussian_fit_uses_moments_when_peak_is_at_the_roi_edge(self):
+        axis = np.linspace(-1, 1, 101)
+        clipped = np.exp(-0.5 * ((axis + 1.1) / 0.35) ** 2)
+        full = np.exp(-0.5 * (axis / 0.3) ** 2)
+
+        result = fit_beam_image(np.outer(full, clipped), extent=(-1, 1, -1, 1))
+
+        self.assertTrue(result.valid, result.message)
+        self.assertAlmostEqual(result.x_projection.center, -1.1, places=4)
+        self.assertAlmostEqual(result.sigx_mm, 0.35, places=4)
+
     def test_flat_background_is_not_a_valid_beam(self):
         result = fit_beam_image(np.ones((20, 20)), extent=(-1, 1, -1, 1))
         self.assertFalse(result.valid)

@@ -5,6 +5,7 @@ from typing import Sequence
 
 import numpy as np
 from scipy.optimize import curve_fit
+from scipy.signal import peak_widths
 
 from .background_store import subtract_background
 
@@ -439,6 +440,25 @@ def _robust_moment_projection(
     )
 
 
+def _gaussian_peak_guess(axis, normalized, pixel_step):
+    peak = int(np.argmax(normalized))
+    peak_height = normalized[peak]
+    if peak_height <= max(normalized[0], normalized[-1]):
+        return None
+
+    # Measure the width at half the peak height above its prominence baseline.
+    _, half_heights, left_edges, right_edges = peak_widths(normalized, [peak], rel_height=0.5)
+    left, right = left_edges[0], right_edges[0]
+    if not 0 < left < peak < right < axis.size - 1:
+        return None
+
+    left_position, right_position = np.interp([left, right], np.arange(axis.size), axis)
+    fwhm = abs(right_position - left_position)
+    sigma = fwhm / (2 * np.sqrt(2 * np.log(2)))
+    offset = 2 * half_heights[0] - peak_height
+    return [float(peak_height - offset), float(axis[peak]), max(sigma, pixel_step), float(offset)]
+
+
 def _fit_projection(axis: np.ndarray, projection: np.ndarray) -> GaussianProjectionFit:
     if axis.size == 0 or projection.size == 0:
         return GaussianProjectionFit(
@@ -474,27 +494,28 @@ def _fit_projection(axis: np.ndarray, projection: np.ndarray) -> GaussianProject
             normalized_projection=normalized,
             error="projection does not contain finite beam contrast",
         )
-    # Seed in the camera's physical scale, including narrow beams and ROIs.
     center = float(np.sum(axis * signal) / total)
     sigma = float(np.sqrt(np.sum(signal * (axis - center) ** 2) / total))
     pixel_step = float(np.min(np.abs(np.diff(axis))))
-    initial_guess = [
-        float(np.max(signal)),
-        center,
-        max(sigma, pixel_step),
-        offset,
-    ]
+    moment_guess = [float(np.max(signal)), center, max(sigma, pixel_step), offset]
+    peak_guess = _gaussian_peak_guess(axis, normalized, pixel_step)
+    initial_guesses = [moment_guess] if peak_guess is None else [peak_guess, moment_guess]
 
-    try:
-        popt, _pcov = curve_fit(gaussian, axis, normalized, p0=initial_guess, maxfev=5000)
-        if not np.all(np.isfinite(popt)) or popt[0] <= 0 or abs(popt[2]) <= 0:
-            raise ValueError("Gaussian fit returned invalid beam parameters")
-    except (RuntimeError, ValueError, ZeroDivisionError, FloatingPointError) as exc:
+    for initial_guess in initial_guesses:
+        try:
+            popt, _pcov = curve_fit(gaussian, axis, normalized, p0=initial_guess, maxfev=5000)
+            if not np.all(np.isfinite(popt)) or popt[0] <= 0 or abs(popt[2]) <= 0:
+                raise ValueError("Gaussian fit returned invalid beam parameters")
+        except (RuntimeError, ValueError, ZeroDivisionError, FloatingPointError) as exc:
+            error = str(exc)
+        else:
+            break
+    else:
         return GaussianProjectionFit(
             axis=axis,
             projection=projection,
             normalized_projection=normalized,
-            error=str(exc),
+            error=error,
         )
 
     fitted = gaussian(axis, popt[0], popt[1], popt[2], popt[3])
