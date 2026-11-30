@@ -28,6 +28,11 @@ from half_linac.src.shared.machine_profile import RuntimeContextWidget
 
 DARK = {"window":"#0f1519", "panel":"#172027", "input":"#10171c", "border":"#2a3943", "text":"#e6edf2", "muted":"#91a2ad", "accent":"#45d0bc", "warning":"#e4b86f", "danger":"#e37878"}
 LIGHT = {"window":"#f2ede5", "panel":"#fffdf9", "input":"#fffdf9", "border":"#d7cec1", "text":"#2c3942", "muted":"#746c62", "accent":"#2d7f6d", "warning":"#a97118", "danger":"#b44141"}
+BATCH_ENABLE_GROUPS = {
+    ("enable_1",): ("Modulators", "modulator enables"),
+    ("enable_2",): ("HV", "high voltage enables"),
+    ("enable_1", "enable_2"): ("All", "modulator and HV enables"),
+}
 
 
 def stylesheet(p):
@@ -103,14 +108,14 @@ class HvControlWindow(QMainWindow):
         self.read_button = QPushButton("Refresh", controls); self.read_button.setObjectName("toolbarAction"); self.read_button.clicked.connect(self._read_back); row.addWidget(self.read_button)
         divider = QFrame(controls); divider.setFrameShape(QFrame.VLine); divider.setStyleSheet("color:#2a3943;"); row.addWidget(divider)
         enable_label = QLabel("ENABLE", controls); enable_label.setObjectName("sectionLabel"); enable_label.setStyleSheet("font-weight:700;font-size:10px;"); row.addWidget(enable_label)
-        for field, title in (("enable_1", "Modulators"), ("enable_2", "HV")):
+        for fields, (title, _) in BATCH_ENABLE_GROUPS.items():
             for value, action in ((1, "ON"), (0, "OFF")):
                 button = QPushButton(f"{title} {action}", controls)
                 button.setObjectName("toolbarAction")
                 button.setEnabled(False)
-                button.clicked.connect(lambda _=False, f=field, v=value: self._set_all_enable(f, v))
+                button.clicked.connect(lambda _=False, f=fields, v=value: self._set_all_enable(f, v))
                 row.addWidget(button)
-                self.batch_enable_buttons[(field, value)] = button
+                self.batch_enable_buttons[(fields, value)] = button
         row.addStretch(1); outer.addWidget(controls)
 
         self.table = QTableWidget(len(self.runtime.modulators), 7, root)
@@ -154,8 +159,7 @@ class HvControlWindow(QMainWindow):
             self.select_all_box.blockSignals(True)
             self.select_all_box.setCheckState(Qt.Checked if len(selected) == len(self.runtime.modulators) else Qt.PartiallyChecked if selected else Qt.Unchecked)
             self.select_all_box.blockSignals(False)
-        for field in ("enable_1", "enable_2"):
-            self._refresh_batch_enable(field)
+        self._refresh_batch_enable()
         self.apply_button.setEnabled(bool(selected) and self.worker is None)
         self.fill_button.setEnabled(bool(selected) and self.worker is None)
 
@@ -188,7 +192,7 @@ class HvControlWindow(QMainWindow):
             command = field.removesuffix("_state")
             self._refresh_enable(name, command, value)
             self._refresh_enable_button(name, command)
-            self._refresh_batch_enable(command)
+            self._refresh_batch_enable()
         self._refresh_connection(name)
 
     def _on_connection(self, name, field, connected):
@@ -203,7 +207,7 @@ class HvControlWindow(QMainWindow):
         if field in ("enable_1", "enable_2", "enable_1_state", "enable_2_state"):
             command = field.removesuffix("_state")
             self._refresh_enable_button(name, command)
-            self._refresh_batch_enable(command)
+            self._refresh_batch_enable()
         if field == "voltage_set": self._refresh_voltage_controls(name)
 
     def _refresh_connection(self, name):
@@ -222,13 +226,16 @@ class HvControlWindow(QMainWindow):
         label.setStyleSheet("color:#45d0bc;font-weight:700;" if enabled else "color:#e37878;font-weight:700;")
         self.enable_buttons[(name, field)].setText("OFF" if enabled else "ON")
 
-    def _refresh_enable_button(self, name, field):
-        state = self.values.get((name, f"{field}_state"))
-        self.enable_buttons[(name, field)].setEnabled(
+    def _enable_ready(self, name, field):
+        return (
             self.connected.get((name, field), False)
             and self.connected.get((name, f"{field}_state"), False)
-            and state in (0.0, 1.0)
-            and self._can_write()
+            and self.values.get((name, f"{field}_state")) in (0.0, 1.0)
+        )
+
+    def _refresh_enable_button(self, name, field):
+        self.enable_buttons[(name, field)].setEnabled(
+            self._enable_ready(name, field) and self._can_write()
         )
 
     def _refresh_voltage_controls(self, name):
@@ -237,21 +244,23 @@ class HvControlWindow(QMainWindow):
         can_apply = self.connected.get((name, "voltage_set"), False) and self._can_write()
         widget.setToolTip("Press Enter to apply this row's HV setpoint" if can_apply else "You can edit this value, but applying requires a connected PV on a writable backend")
 
-    def _refresh_batch_enable(self, field):
+    def _refresh_batch_enable(self):
         names = self._selected_names()
-        states = [self.values.get((name, f"{field}_state")) for name in names]
-        ready = all(
-            self.connected.get((name, field), False)
-            and self.connected.get((name, f"{field}_state"), False)
-            and state in (0.0, 1.0)
-            for name, state in zip(names, states)
-        )
-        title = "Modulators" if field == "enable_1" else "HV"
-        status = f"{sum(state == 1.0 for state in states)} of {len(names)} selected currently ON" if ready else "Select connected modulators with valid status PVs"
-        for value, action in ((1, "ON"), (0, "OFF")):
-            button = self.batch_enable_buttons[(field, value)]
-            button.setEnabled(bool(names) and ready and self._can_write())
-            button.setToolTip(f"Turn selected {title.lower()} {action}. {status}")
+        for fields, (_, group) in BATCH_ENABLE_GROUPS.items():
+            ready = bool(names) and all(
+                self._enable_ready(name, field) for name in names for field in fields
+            )
+            if ready:
+                on_count = sum(
+                    self.values[(name, f"{field}_state")] == 1.0 for name in names for field in fields
+                )
+                status = f"{on_count} of {len(names) * len(fields)} selected enables currently ON"
+            else:
+                status = "Select connected modulators with valid status PVs"
+            for value, action in ((1, "ON"), (0, "OFF")):
+                button = self.batch_enable_buttons[(fields, value)]
+                button.setEnabled(ready and self._can_write())
+                button.setToolTip(f"Turn selected {group} {action}. {status}")
 
     def _row(self, name): return next(i for i, mod in enumerate(self.runtime.modulators) if mod.name == name)
     def _can_write(self): return self.runtime.context.control_backend.name == "real" and self.worker is None
@@ -292,25 +301,36 @@ class HvControlWindow(QMainWindow):
             label.setText("--")
         self.monitor.bind(); self.statusBar().showMessage("Refreshing HV readbacks")
 
-    def _set_all_enable(self, field, target):
-        if not self.batch_enable_buttons[(field, target)].isEnabled(): return
+    def _set_all_enable(self, fields, target):
+        if not self.batch_enable_buttons[(fields, target)].isEnabled():
+            return
         names = self._selected_names()
-        states = [self.values[(name, f"{field}_state")] for name in names]
-        group = "modulator" if field == "enable_1" else "high voltage"
+        states = [self.values[(name, f"{field}_state")] for name in names for field in fields]
+        _, group = BATCH_ENABLE_GROUPS[fields]
         current = "all ON" if all(state == 1.0 for state in states) else "mixed" if any(state == 1.0 for state in states) else "all OFF"
-        self._batch_enable(field, target, f"Turn selected {group} enables {'ON' if target else 'OFF'} (currently {current})", names=names)
+        action = "ON" if target else "OFF"
+        # Switch the modulator on before HV, and switch HV off first.
+        write_fields = fields if target else fields[::-1]
+        self._batch_enable(write_fields, target, f"Turn selected {group} {action} (currently {current})", names)
 
     def _toggle_enable(self, name, field):
         current = self.values.get((name, f"{field}_state"))
         if current not in (0.0, 1.0): return
-        self._batch_enable(field, 0 if current == 1.0 else 1, f"{name} {field}", names=[name])
+        self._batch_enable((field,), 0 if current == 1.0 else 1, f"{name} {field}", [name])
 
-    def _batch_enable(self, field, value, label, names=None):
-        names = self._selected_names() if names is None else names
+    def _batch_enable(self, fields, value, label, names):
         if len(names) > 1 and QMessageBox.question(self, "Confirm enable operation", f"{label} for {len(names)} selected modulators?", QMessageBox.Yes|QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return
+        if not all(self._enable_ready(name, field) for name in names for field in fields):
+            self.statusBar().showMessage("Selected enables require connected PVs and valid readbacks")
+            return
         mods = {m.name:m for m in self.runtime.modulators}
-        self._start_worker([(name, field, getattr(mods[name], field), value) for name in names], "write")
+        operations = [
+            (name, field, getattr(mods[name], field), value)
+            for name in names
+            for field in fields
+        ]
+        self._start_worker(operations, "write")
 
     def _start_worker(self, operations, mode, path=None):
         if self.worker is not None: return
@@ -358,8 +378,6 @@ class HvControlWindow(QMainWindow):
             for mod in self.runtime.modulators:
                 self.values[(mod.name, "target_widget")].setEnabled(False)
         else:
-            for field in ("enable_1", "enable_2"):
-                self._refresh_batch_enable(field)
             for name, field in self.enable_buttons:
                 self._refresh_enable_button(name, field)
             for mod in self.runtime.modulators:
