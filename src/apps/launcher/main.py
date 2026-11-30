@@ -13,7 +13,7 @@ from repo_bootstrap import ensure_repo_import_path
 
 ensure_repo_import_path(__file__)
 
-from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtCore import QSettings, Qt, QTimer
 from PyQt5.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap
 from PyQt5.QtWidgets import (
     QApplication,
@@ -67,6 +67,7 @@ from gui import Ui_MainWindow
 
 ROOT = _REPO_BOOTSTRAP_ROOT
 HEADER_ACTION_HEIGHT = 32
+RUNTIME_SELECTION_KEY = "runtime/selection"
 
 
 def build_launcher_icon() -> QIcon:
@@ -1290,13 +1291,11 @@ class myWindow(QMainWindow, Ui_MainWindow):
     def __init__(self):
         super().__init__()
         self.setupUi(self)
-        self.machine_profile = load_profile()
-        self.control_backend = normalize_mode(
-            os.environ.get(CONTROL_BACKEND_ENV, "")
-            or os.environ.get(LEGACY_CONTROL_BACKEND_ENV, "")
-            or self.machine_profile.machine.default_mode,
-            "control_backend",
+        self._settings = QSettings(
+            QSettings.IniFormat, QSettings.UserScope, "HALF Linac", "Control Room"
         )
+        self._settings.setFallbacksEnabled(False)
+        self._set_runtime(*self._load_initial_runtime())
         self.process_manager = ManagedProcessGroup(notify=self._notify)
         self.process_manager.install_signal_handlers()
 
@@ -1321,6 +1320,48 @@ class myWindow(QMainWindow, Ui_MainWindow):
         self.refresh_timer.timeout.connect(self._refresh_process_state)
         self.refresh_timer.start(1000)
         self._refresh_process_state()
+
+    def _load_initial_runtime(self):
+        machine_id = os.environ.get(MACHINE_ID_ENV) or os.environ.get(LEGACY_MACHINE_ID_ENV)
+        backend = os.environ.get(CONTROL_BACKEND_ENV) or os.environ.get(LEGACY_CONTROL_BACKEND_ENV)
+        if not machine_id and not backend:
+            saved_runtime = self._load_saved_runtime()
+            if saved_runtime is not None:
+                return saved_runtime
+
+        profile = load_profile(machine_id)
+        return profile, normalize_mode(backend or profile.machine.default_mode, "control_backend")
+
+    def _load_saved_runtime(self):
+        selection = self._settings.value(RUNTIME_SELECTION_KEY)
+        if not isinstance(selection, list) or len(selection) != 2:
+            return None
+        machine_id, backend = selection
+        if not isinstance(machine_id, str) or not machine_id.strip() or backend not in ("vm", "real"):
+            return None
+        try:
+            profile = load_profile(machine_id)
+        except MachineProfileError:
+            return None
+        if backend in profile.control_backends:
+            return profile, backend
+        return None
+
+    def _set_runtime(self, profile, control_backend):
+        self.machine_profile = profile
+        self.control_backend = control_backend
+        os.environ[MACHINE_ID_ENV] = profile.machine.id
+        os.environ[LEGACY_MACHINE_ID_ENV] = profile.machine.id
+        os.environ[CONTROL_BACKEND_ENV] = control_backend
+        os.environ[LEGACY_CONTROL_BACKEND_ENV] = control_backend
+
+    def _save_runtime_selection(self):
+        self._settings.setValue(
+            RUNTIME_SELECTION_KEY, [self.machine_profile.machine.id, self.control_backend]
+        )
+        self._settings.sync()
+        if self._settings.status() != QSettings.NoError:
+            self._notify("Could not save the runtime selection.")
 
     def _configure_window(self):
         self.setWindowTitle(f"{self.machine_profile.machine.display_name} Control Room")
@@ -1913,6 +1954,7 @@ class myWindow(QMainWindow, Ui_MainWindow):
         normalized_backend = normalize_mode(control_backend, "control_backend")
         if machine_id == self.machine_profile.machine.id and normalized_backend == self.control_backend:
             self._notify("Runtime selection is already active.")
+            self._save_runtime_selection()
             return
 
         try:
@@ -1932,12 +1974,7 @@ class myWindow(QMainWindow, Ui_MainWindow):
             QMessageBox.warning(self, "Control Room", message)
             return
 
-        os.environ[MACHINE_ID_ENV] = next_profile.machine.id
-        os.environ[CONTROL_BACKEND_ENV] = normalized_backend
-        os.environ[LEGACY_MACHINE_ID_ENV] = next_profile.machine.id
-        os.environ[LEGACY_CONTROL_BACKEND_ENV] = normalized_backend
-        self.machine_profile = next_profile
-        self.control_backend = normalized_backend
+        self._set_runtime(next_profile, normalized_backend)
         if self.startup_shutdown_window is not None:
             self.startup_shutdown_window.close()
             self.startup_shutdown_window.deleteLater()
@@ -1951,6 +1988,7 @@ class myWindow(QMainWindow, Ui_MainWindow):
             f"Runtime switched to machine={self.machine_profile.machine.id}, "
             f"backend={self.control_backend}."
         )
+        self._save_runtime_selection()
 
     def _shutdown_all(self):
         self.process_manager.prune_finished_processes()

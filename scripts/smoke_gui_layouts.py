@@ -299,6 +299,10 @@ def _run_child(app_name: str) -> None:
 
     from half_linac.src.shared.app_theme import resolve_initial_theme
     from half_linac.src.shared.machine_profile import (
+        CONTROL_BACKEND_ENV,
+        LEGACY_CONTROL_BACKEND_ENV,
+        LEGACY_MACHINE_ID_ENV,
+        MACHINE_ID_ENV,
         RuntimeContextWidget,
         RuntimeSelectorWidget,
     )
@@ -855,6 +859,22 @@ def _run_child(app_name: str) -> None:
         if "Virtual Accelerator should be started before VM applications." in switched_log:
             raise AssertionError("Launcher retained VM guidance after switching to real mode.")
 
+        selector = window.runtime_selector
+        selector.machine_combo.setCurrentIndex(selector.machine_combo.findData("irfel"))
+        selector.backend_combo.setCurrentIndex(selector.backend_combo.findData("vm"))
+        selector.apply_button.click()
+        selector.machine_combo.setCurrentIndex(selector.machine_combo.findData("half"))
+        window.close()
+
+        for name in (MACHINE_ID_ENV, LEGACY_MACHINE_ID_ENV, CONTROL_BACKEND_ENV, LEGACY_CONTROL_BACKEND_ENV):
+            os.environ.pop(name, None)
+        window = window_type()
+        selector = window.runtime_selector
+        if (selector.current_machine_id(), selector.current_control_backend()) != ("irfel", "vm"):
+            raise AssertionError("Launcher did not restore the last applied runtime in the selector.")
+        if (window.machine_profile.machine.id, window.control_backend) != ("irfel", "vm"):
+            raise AssertionError("Launcher did not activate the restored runtime.")
+
     window.close()
     qt_app.processEvents()
     print(f"PASS {app_name}")
@@ -938,7 +958,11 @@ def main() -> int:
     args = parser.parse_args()
 
     if args.app:
-        _run_child(args.app)
+        from PyQt5.QtCore import QSettings
+
+        with tempfile.TemporaryDirectory(prefix="half_linac_gui_settings_") as settings_dir:
+            QSettings.setPath(QSettings.IniFormat, QSettings.UserScope, settings_dir)
+            _run_child(args.app)
         return 0
 
     unknown_apps = sorted(set(args.apps) - set(GUI_SMOKE_SPECS))
