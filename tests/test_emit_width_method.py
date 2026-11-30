@@ -1,8 +1,10 @@
 """Width-method selection and archive semantics; all PV access is mocked."""
+import json
 import os
 import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -102,6 +104,47 @@ class WidthMethodTests(unittest.TestCase):
         expected = dict(metadata, beam_width_method='RMS moments')
         with self.assertRaisesRegex(RuntimeError, 'cannot be converted'):
             w._validate_scan_metadata(metadata, expected, 'legacy archive')
+
+    def test_save_raw_frames_retains_the_frame_that_aborts_a_grid_scan(self):
+        w = self.window
+        self.assertFalse(w.save_raw_frames_checkbox.isChecked())
+        w.save_raw_frames_checkbox.setChecked(True)
+        raw = np.full(np.prod(w.get_setting().flag_pixel_shape), 7, dtype=np.int16)
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (
+                patch.object(w, '_scan_archive_dir', return_value=root / 'runs'),
+                patch.object(w, '_scan_latest_dir', return_value=root / 'latest'),
+                patch.object(w, '_require_model_backend_available', return_value=True),
+                patch.object(w, '_prepare_emit_model_snapshot'),
+                patch.object(w, 'refresh_current_beam_image_fit', return_value=True),
+                patch.object(w, '_warn') as warn,
+                patch.object(main.scanThread, 'start'),
+            ):
+                w.startScan()
+                worker = w.scan
+                worker.settle_time = 0
+                self.pv.side_effect = lambda pv, **kwargs: {
+                    worker.quadPV: 0.0,
+                    worker.flagImagePV: raw,
+                }.get(pv)
+                worker.run()
+                w._on_scan_finished()
+
+            self.assertIn('Flag image fit failed', warn.call_args.args[0])
+            self.assertTrue(worker.terminal_result['restored'])
+            self.assertFalse((root / 'latest' / 'scanResults.txt').exists())
+            run_dir, = (root / 'runs').iterdir()
+            metadata = json.loads((run_dir / 'metadata.json').read_text())
+            index = run_dir / metadata['raw_frame_index']
+            record = json.loads(index.read_text())
+            self.assertEqual((record['k1'], record['sample'], record['attempt']), (worker.k1_from, 1, 1))
+            self.assertEqual(record['fit_status'], 'fit_failed')
+            self.assertIn('beam contrast', record['fit_error_x'])
+            with np.load(index.parent / record['file'], allow_pickle=False) as saved:
+                np.testing.assert_array_equal(saved['raw'], raw, strict=True)
+            self.assertIn(str(index.parent), w.scan_progress.toolTip())
 
     def test_published_sizes_feed_scan_even_when_the_image_is_unavailable(self):
         w = self.window
@@ -273,11 +316,13 @@ class WidthMethodTests(unittest.TestCase):
         w._update_scan_run_controls()
         self.assertFalse(w.beam_width_method_combo.isEnabled())
         self.assertFalse(w.beam_size_source_combo.isEnabled())
+        self.assertFalse(w.save_raw_frames_checkbox.isEnabled())
         w.scan = None
         w.scan_mode = None
         w._update_scan_run_controls()
         self.assertTrue(w.beam_width_method_combo.isEnabled())
         self.assertTrue(w.beam_size_source_combo.isEnabled())
+        self.assertTrue(w.save_raw_frames_checkbox.isEnabled())
 
     def test_quad_scan_diagnostics_buttons_show_key_existing_information(self):
         w = self.window

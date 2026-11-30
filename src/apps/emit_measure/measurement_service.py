@@ -353,6 +353,7 @@ def acquire_scan_point(self, k1, *, adaptive=False, read_image_fit, read_sizes, 
     ict1_window_id = before_images(float(k1)) if before_images is not None else None
     check_image_quality = self.scan_strategy == "adaptive_quality" or getattr(self, "require_point_quality", False)
     published = getattr(self, "beam_size_source", LOCAL_FIT) == PUBLISHED_SIZE
+    raw_frame_index = getattr(self, "raw_frame_index", None)
     frame_results = []
     sigx_values = []
     sigy_values = []
@@ -379,6 +380,21 @@ def acquire_scan_point(self, k1, *, adaptive=False, read_image_fit, read_sizes, 
             error = scan_sample_error(
                 point, check_image_quality=check_image_quality, format_status=format_status,
             )
+            if raw_frame_index is not None and "raw_path" in frame:
+                fit = point["beam_fit"]
+                record = {
+                    "file": Path(frame["raw_path"]).name,
+                    "k1": float(k1),
+                    "sample": sample_index + 1,
+                    "attempt": retry + 1,
+                    "fit_status": fit.status if fit is not None else "unavailable",
+                    "fit_message": fit.message if fit is not None else point["image_error"],
+                    "fit_error_x": fit.x_projection.error if fit is not None else None,
+                    "fit_error_y": fit.y_projection.error if fit is not None else None,
+                    "sample_error": error,
+                }
+                with raw_frame_index.open("a", encoding="utf-8") as handle:
+                    handle.write(json.dumps(record) + "\n")
             if error is None:
                 break
             self.trigger.emit(point)

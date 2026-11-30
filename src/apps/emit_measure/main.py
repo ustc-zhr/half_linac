@@ -1947,6 +1947,12 @@ class myWindow(QWidget,Ui_Form):
             button.setMinimumWidth(88)
             button.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
             actions.addWidget(button)
+        self.save_raw_frames_checkbox = QCheckBox("Save raw frames", self.widget_4)
+        self.save_raw_frames_checkbox.setToolTip(
+            "Save the original camera frames sampled during the scan, including failed fits, "
+            "in the scan archive."
+        )
+        actions.addWidget(self.save_raw_frames_checkbox)
         actions.addStretch(1)
         self.pushButton_3.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         actions.addWidget(self.pushButton_3)
@@ -3830,6 +3836,7 @@ class myWindow(QWidget,Ui_Form):
         can_select_source = not running and not getattr(self, "_optimization_locked", False)
         self.load_points_button.setEnabled(can_select_source)
         self.beam_size_source_combo.setEnabled(can_select_source)
+        self.save_raw_frames_checkbox.setEnabled(can_select_source)
         self.beam_width_method_combo.setEnabled(not running)
         self.fit_intensity_checkbox.setEnabled(not running)
         self.beam_image_background_checkbox.setEnabled(not running)
@@ -3932,6 +3939,9 @@ class myWindow(QWidget,Ui_Form):
                 self._finish_scan_progress("complete")
         elif completed_mode == "stopping":
             self._finish_scan_progress("stopped")
+        raw_frame_index = getattr(self.scan, "raw_frame_index", None)
+        if raw_frame_index is not None:
+            self.scan_progress.setToolTip(f"Raw frames saved in {raw_frame_index.parent}")
         self.scan = None
         self.scan_mode = None
         self.pending_scan_metadata = None
@@ -5529,12 +5539,14 @@ class myWindow(QWidget,Ui_Form):
         self.display({"clear": True, "preserve_beam_image": True})
         self.paras.recal = False
         self.paras.clear = False 
+        self.paras.save_raw_frames = self.save_raw_frames_checkbox.isChecked()
         self.paras.scan_metadata = self._scan_metadata_from_paras(self.paras)
         self.paras.scan_latest_dir = self._scan_latest_dir()
         self.paras.scan_archive_dir = self._scan_archive_dir()
         self.pending_scan_metadata = dict(self.paras.scan_metadata)
         self.scan_mode = "scan"
         self._begin_scan_progress(self.paras)
+        self.scan_progress.setToolTip("Grid shows exact K₁ progress. Adaptive shows consumed point budget.")
         self.scan_strategy_combo.setEnabled(False)
         scan_start_label = (
             "Starting adaptive scan"
@@ -6209,7 +6221,10 @@ class scanThread(QThread):
         self.explicit_k1_values = getattr(paras, "explicit_k1_values", None)
         self.previous_point_results = deepcopy(getattr(paras, "previous_point_results", []))
         self.point_results = []
+        self.save_raw_frames = getattr(paras, "save_raw_frames", False)
         self.raw_archive_dir = getattr(paras, "raw_archive_dir", None)
+        self.raw_frame_index = None
+        self.scan_run_dir = None
         self.on_point_result = getattr(paras, "on_point_result", None)
         self.measurement_check = getattr(paras, "measurement_check", None)
         self.require_point_quality = getattr(paras, "require_point_quality", False)
@@ -6623,6 +6638,8 @@ class scanThread(QThread):
                 assert scan_limit.low is not None and scan_limit.high is not None
                 self.k1_from, self.k1_end = scan_limit.low, scan_limit.high
                 self.effective_k1_limit = scan_limit
+                if self.save_raw_frames:
+                    self._prepare_raw_frame_archive()
                 if self.scan_strategy in ADAPTIVE_SCAN_STRATEGIES:
                     adaptive_limit = effective_k1_scan_limit(
                         self.app_context,
@@ -6822,11 +6839,31 @@ class scanThread(QThread):
 
     # Method-1, least squares method
     # --------------------
-    def _scan_archive_stem(self):
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    def _scan_archive_stem(self, *, with_microseconds=False):
+        time_format = "%Y%m%d_%H%M%S_%f" if with_microseconds else "%Y%m%d_%H%M%S"
+        timestamp = datetime.now().strftime(time_format)
         quad = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in self.quad_name)
         flag = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in self.flag_name)
         return f"scan_{timestamp}_{quad}_{flag}"
+
+    def _prepare_raw_frame_archive(self):
+        archive_dir = self.scan_archive_dir / self._scan_archive_stem(with_microseconds=True)
+        frames_dir = archive_dir / "frames"
+        frames_dir.mkdir(parents=True)
+        index_path = frames_dir / "index.jsonl"
+        index_path.touch(exist_ok=False)
+        metadata = dict(
+            self.scan_metadata or {},
+            created_at=datetime.now().isoformat(timespec="seconds"),
+            raw_frame_index=index_path.relative_to(archive_dir).as_posix(),
+        )
+        (archive_dir / METADATA_FILENAME).write_text(
+            json.dumps(metadata, indent=2, sort_keys=True), encoding="utf-8"
+        )
+        self.scan_run_dir = archive_dir
+        self.raw_archive_dir = frames_dir
+        self.raw_frame_index = index_path
+        print(f"Saving raw scan frames to {frames_dir}")
 
     def _write_scan_results(self, data):
         data = np.asarray(data, dtype=float)
@@ -6846,11 +6883,14 @@ class scanThread(QThread):
         self.scan_results_meta_path.write_text(metadata_text, encoding="utf-8")
 
         self.scan_archive_dir.mkdir(parents=True, exist_ok=True)
-        archive_dir = self.scan_archive_dir / self._scan_archive_stem()
+        archive_dir = self.scan_run_dir or self.scan_archive_dir / self._scan_archive_stem()
         archive_dir.mkdir(parents=True, exist_ok=True)
         archive_path = archive_dir / SCAN_RESULTS_FILENAME
         archive_meta_path = archive_dir / METADATA_FILENAME
         np.savetxt(archive_path, data, fmt="%.17e")
+        if self.raw_frame_index is not None:
+            metadata["raw_frame_index"] = self.raw_frame_index.relative_to(archive_dir).as_posix()
+            metadata_text = json.dumps(metadata, indent=2, sort_keys=True)
         archive_meta_path.write_text(metadata_text, encoding="utf-8")
         self.scan_metadata_paths = [
             self.scan_results_meta_path,
