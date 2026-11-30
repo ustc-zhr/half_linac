@@ -274,7 +274,7 @@ class ScanChargeMonitor:
         return summary
 
 
-def read_scan_sample(settings, *, read_image_fit, read_sizes, on_raw=None):
+def read_scan_sample(settings, *, read_image_fit, read_sizes, on_raw=None, read_published=False):
     source = getattr(settings, "beam_size_source", LOCAL_FIT)
     archive_dir = getattr(settings, "raw_archive_dir", None)
     archive = {"raw_archive_dir": archive_dir, "on_raw": on_raw} if archive_dir else {}
@@ -295,7 +295,7 @@ def read_scan_sample(settings, *, read_image_fit, read_sizes, on_raw=None):
     except RuntimeError as exc:
         image, fit, image_error = None, None, str(exc)
     size_pv = (None, None)
-    if fit is not None or source == PUBLISHED_SIZE:
+    if fit is not None or source == PUBLISHED_SIZE or read_published:
         size_pv = read_sizes(settings.flagSigxPV, settings.flagSigyPV)
     return {
         "method": None,
@@ -328,7 +328,7 @@ def scan_sample_error(sample, *, check_image_quality, format_status):
 
 
 def acquire_scan_point(self, k1, *, adaptive=False, read_image_fit, read_sizes, quality,
-                       format_status, read_charge_samples=None, before_images=None):
+                       format_status, read_charge_samples=None, before_images=None, on_sample=None):
     checkpoint = getattr(self, "measurement_check", None)
     if checkpoint is not None:
         checkpoint()
@@ -374,7 +374,7 @@ def acquire_scan_point(self, k1, *, adaptive=False, read_image_fit, read_sizes, 
             frame_results.append(frame)
             point = read_scan_sample(
                 self, read_image_fit=read_image_fit, read_sizes=read_sizes,
-                on_raw=frame.update,
+                on_raw=frame.update, read_published=on_sample is not None,
             )
             point["k1"] = k1
             error = scan_sample_error(
@@ -395,6 +395,8 @@ def acquire_scan_point(self, k1, *, adaptive=False, read_image_fit, read_sizes, 
                 }
                 with raw_frame_index.open("a", encoding="utf-8") as handle:
                     handle.write(json.dumps(record) + "\n")
+            if on_sample is not None:
+                on_sample(point, sample_index + 1, retry + 1)
             if error is None:
                 break
             self.trigger.emit(point)

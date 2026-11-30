@@ -1,5 +1,6 @@
 
 import sys
+import csv
 import epics
 import time
 import json
@@ -124,6 +125,7 @@ nest_dict    = lambda: defaultdict(nest_dict)
 
 ELECTRON_MASS_EV = 0.51099895000e6
 SCAN_RESULTS_FILENAME = "scanResults.txt"
+BEAM_SIZES_FILENAME = "beam_sizes.csv"
 TWISS_RESULTS_FILENAME = "twissResults.jsonl"
 APP_DIR = Path(__file__).resolve().parent
 SCAN_DATA_SCHEMA_VERSION = "emit_scan_v2"
@@ -5539,6 +5541,7 @@ class myWindow(QWidget,Ui_Form):
         self.display({"clear": True, "preserve_beam_image": True})
         self.paras.recal = False
         self.paras.clear = False 
+        self.paras.archive_beam_sizes = True
         self.paras.save_raw_frames = self.save_raw_frames_checkbox.isChecked()
         self.paras.scan_metadata = self._scan_metadata_from_paras(self.paras)
         self.paras.scan_latest_dir = self._scan_latest_dir()
@@ -6221,6 +6224,8 @@ class scanThread(QThread):
         self.explicit_k1_values = getattr(paras, "explicit_k1_values", None)
         self.previous_point_results = deepcopy(getattr(paras, "previous_point_results", []))
         self.point_results = []
+        self.archive_beam_sizes = getattr(paras, "archive_beam_sizes", False)
+        self.beam_sizes_path = None
         self.save_raw_frames = getattr(paras, "save_raw_frames", False)
         self.raw_archive_dir = getattr(paras, "raw_archive_dir", None)
         self.raw_frame_index = None
@@ -6344,7 +6349,9 @@ class scanThread(QThread):
             read_sizes=read_sizes, quality=_projection_measurement_quality,
             format_status=_display_fit_status,
             read_charge_samples=self._read_charge_samples if self.charge_monitors else None,
-            before_images=self.before_point_images)
+            before_images=self.before_point_images,
+            on_sample=self._record_beam_sizes if self.beam_sizes_path is not None else None,
+        )
 
     def _run_grid_scan(self):
         self._emit_scan_progress(stage="grid")
@@ -6638,8 +6645,8 @@ class scanThread(QThread):
                 assert scan_limit.low is not None and scan_limit.high is not None
                 self.k1_from, self.k1_end = scan_limit.low, scan_limit.high
                 self.effective_k1_limit = scan_limit
-                if self.save_raw_frames:
-                    self._prepare_raw_frame_archive()
+                if self.archive_beam_sizes or self.save_raw_frames:
+                    self._prepare_scan_archive()
                 if self.scan_strategy in ADAPTIVE_SCAN_STRATEGIES:
                     adaptive_limit = effective_k1_scan_limit(
                         self.app_context,
@@ -6846,24 +6853,53 @@ class scanThread(QThread):
         flag = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in self.flag_name)
         return f"scan_{timestamp}_{quad}_{flag}"
 
-    def _prepare_raw_frame_archive(self):
+    def _prepare_scan_archive(self):
         archive_dir = self.scan_archive_dir / self._scan_archive_stem(with_microseconds=True)
-        frames_dir = archive_dir / "frames"
-        frames_dir.mkdir(parents=True)
-        index_path = frames_dir / "index.jsonl"
-        index_path.touch(exist_ok=False)
+        archive_dir.mkdir(parents=True)
+        if self.archive_beam_sizes:
+            self.beam_sizes_path = archive_dir / BEAM_SIZES_FILENAME
+            with self.beam_sizes_path.open("x", encoding="utf-8", newline="") as handle:
+                csv.writer(handle).writerow((
+                    "k1", "sample", "attempt", "sample_time",
+                    "local_sigx_mm", "local_sigy_mm", "published_sigx_mm", "published_sigy_mm",
+                ))
+        if self.save_raw_frames:
+            self.raw_archive_dir = archive_dir / "frames"
+            self.raw_archive_dir.mkdir()
+            self.raw_frame_index = self.raw_archive_dir / "index.jsonl"
+            self.raw_frame_index.touch(exist_ok=False)
+            print(f"Saving raw scan frames to {self.raw_archive_dir}")
         metadata = dict(
             self.scan_metadata or {},
             created_at=datetime.now().isoformat(timespec="seconds"),
-            raw_frame_index=index_path.relative_to(archive_dir).as_posix(),
         )
+        self._write_archive_metadata(archive_dir, metadata)
+        self.scan_run_dir = archive_dir
+
+    def _record_beam_sizes(self, point, sample_number, attempt):
+        sample_time = datetime.now().astimezone().isoformat(timespec="milliseconds")
+        fit = point["beam_fit"]
+        local_sizes = (None, None)
+        if fit is not None:
+            local_sizes = tuple(
+                _finite_float_or_none(projection.sigma_abs) if projection.valid else None
+                for projection in (fit.x_projection, fit.y_projection)
+            )
+        with self.beam_sizes_path.open("a", encoding="utf-8", newline="") as handle:
+            csv.writer(handle).writerow((
+                float(point["k1"]), sample_number, attempt, sample_time,
+                *local_sizes, *point["size_pv"],
+            ))
+
+    def _write_archive_metadata(self, archive_dir, metadata):
+        metadata = dict(metadata)
+        if self.beam_sizes_path is not None:
+            metadata["beam_sizes_file"] = self.beam_sizes_path.name
+        if self.raw_frame_index is not None:
+            metadata["raw_frame_index"] = self.raw_frame_index.relative_to(archive_dir).as_posix()
         (archive_dir / METADATA_FILENAME).write_text(
             json.dumps(metadata, indent=2, sort_keys=True), encoding="utf-8"
         )
-        self.scan_run_dir = archive_dir
-        self.raw_archive_dir = frames_dir
-        self.raw_frame_index = index_path
-        print(f"Saving raw scan frames to {frames_dir}")
 
     def _write_scan_results(self, data):
         data = np.asarray(data, dtype=float)
@@ -6888,10 +6924,7 @@ class scanThread(QThread):
         archive_path = archive_dir / SCAN_RESULTS_FILENAME
         archive_meta_path = archive_dir / METADATA_FILENAME
         np.savetxt(archive_path, data, fmt="%.17e")
-        if self.raw_frame_index is not None:
-            metadata["raw_frame_index"] = self.raw_frame_index.relative_to(archive_dir).as_posix()
-            metadata_text = json.dumps(metadata, indent=2, sort_keys=True)
-        archive_meta_path.write_text(metadata_text, encoding="utf-8")
+        self._write_archive_metadata(archive_dir, metadata)
         self.scan_metadata_paths = [
             self.scan_results_meta_path,
             archive_meta_path,

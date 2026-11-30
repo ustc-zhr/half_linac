@@ -1,4 +1,5 @@
 """Width-method selection and archive semantics; all PV access is mocked."""
+import csv
 import json
 import os
 import sys
@@ -144,7 +145,72 @@ class WidthMethodTests(unittest.TestCase):
             self.assertIn('beam contrast', record['fit_error_x'])
             with np.load(index.parent / record['file'], allow_pickle=False) as saved:
                 np.testing.assert_array_equal(saved['raw'], raw, strict=True)
+            with (run_dir / metadata['beam_sizes_file']).open(newline='') as handle:
+                row, = csv.DictReader(handle)
+            self.assertEqual(row['sample'], '1')
+            self.assertEqual(row['local_sigx_mm'], '')
             self.assertIn(str(index.parent), w.scan_progress.toolTip())
+
+    def test_scan_archives_both_size_sources_with_optional_pvs(self):
+        plane = SimpleNamespace(status='valid', ex=0.1, exn=1.0, beta=1.0, alpha=0.0, gamma=1.0)
+        for source in ('local_fit', 'published_size'):
+            with self.subTest(source=source), TemporaryDirectory() as directory:
+                root = Path(directory)
+                paras = self.window.get_setting()
+                paras.recal = False
+                paras.beam_size_source = source
+                paras.scan_strategy = 'grid'
+                paras.k1_steps, paras.samples = 2, 2
+                paras.settle_time = paras.sample_interval = 0
+                paras.archive_beam_sizes = True
+                paras.flagSigxPV = 'TEST:SIGX'
+                paras.flagSigyPV = 'TEST:SIGY' if source == 'published_size' else None
+                paras.scan_metadata = self.window._scan_metadata_from_paras(paras)
+                paras.scan_archive_dir = root / 'runs'
+                paras.scan_latest_dir = root / 'latest'
+                raw = self.image(paras).ravel()
+                x_values = iter(
+                    (1.25, TimeoutError(), np.nan, 1.5) if source == 'local_fit' else (1.25,) * 4
+                )
+
+                def read(pv, **kwargs):
+                    if pv == paras.flagSigxPV:
+                        value = next(x_values)
+                        if isinstance(value, TimeoutError):
+                            raise value
+                        return value
+                    return {paras.quadPV: 0.0, paras.flagImagePV: raw, 'TEST:SIGY': 2.5}.get(pv)
+
+                self.pv.side_effect = read
+                worker = main.scanThread(paras)
+                worker.skip_parabolic = True
+                with patch.object(worker, 'leastSquare', return_value=(plane, plane)):
+                    worker.run()
+                self.assertNotIn('error', worker.terminal_result)
+
+                run_dir, = (root / 'runs').iterdir()
+                self.assertFalse((run_dir / 'frames').exists())
+                metadata = json.loads((run_dir / 'metadata.json').read_text())
+                self.assertEqual(metadata['beam_sizes_file'], 'beam_sizes.csv')
+                self.assertEqual(metadata['beam_size_source'], source)
+                with (run_dir / 'beam_sizes.csv').open(newline='') as handle:
+                    rows = list(csv.DictReader(handle))
+                self.assertEqual([row['sample'] for row in rows], ['1', '2', '1', '2'])
+                if source == 'local_fit':
+                    self.assertEqual([row['published_sigx_mm'] for row in rows], ['1.25', '', '', '1.5'])
+                    self.assertEqual([row['published_sigy_mm'] for row in rows], [''] * 4)
+                else:
+                    self.assertEqual([row['published_sigx_mm'] for row in rows], ['1.25'] * 4)
+                    self.assertEqual([row['published_sigy_mm'] for row in rows], ['2.5'] * 4)
+                self.assertTrue(all(float(row['local_sigx_mm']) > 0 for row in rows))
+                results = np.loadtxt(run_dir / 'scanResults.txt')
+                self.assertEqual(results.shape, (4, 3))
+                np.testing.assert_array_equal(results, np.loadtxt(root / 'latest' / 'scanResults.txt'))
+                prefix = 'local' if source == 'local_fit' else 'published'
+                columns = ('k1', f'{prefix}_sigx_mm', f'{prefix}_sigy_mm')
+                np.testing.assert_array_equal(results, [
+                    [float(row[column]) for column in columns] for row in rows
+                ])
 
     def test_published_sizes_feed_scan_even_when_the_image_is_unavailable(self):
         w = self.window
