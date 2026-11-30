@@ -1,0 +1,149 @@
+{
+  "schema": "half_wp2_01_protocol_v1",
+  "protocol_version": "1.0.0-draft",
+  "protocol_sha256": "3da4194181a76b3343bd277aacec233a2f17a7f9f8347ab7562e31d9119feb88",
+  "status": "offline_draft",
+  "model": {
+    "engine": "elegant",
+    "line": "EMIT_QT02_PRF06",
+    "reference_element": "QT02",
+    "reference_edge": "entrance",
+    "target_element": "PRF06"
+  },
+  "observable": {
+    "screen": "PRF06",
+    "source": "raw_image",
+    "width_definition": "image_roi_projection_rms",
+    "planes": [
+      "x",
+      "y"
+    ],
+    "unit": "mm",
+    "target_frames_per_point": 10,
+    "minimum_valid_frames_per_point": 8
+  },
+  "scan": {
+    "element": "QT02",
+    "strength_readback": "K1_total",
+    "strength_unit": "1/m^2",
+    "context_quadrupoles": [
+      "QT01",
+      "QT03",
+      "QT04"
+    ],
+    "center_k1_m2": null,
+    "half_width_k1_m2": null,
+    "execution_order": null,
+    "points": [
+      {
+        "point_id": "C01",
+        "group": "calibration",
+        "u": {
+          "numerator": -1,
+          "denominator": 1
+        }
+      },
+      {
+        "point_id": "V01",
+        "group": "validation",
+        "u": {
+          "numerator": -5,
+          "denominator": 6
+        }
+      },
+      {
+        "point_id": "C02",
+        "group": "calibration",
+        "u": {
+          "numerator": -2,
+          "denominator": 3
+        }
+      },
+      {
+        "point_id": "V02",
+        "group": "validation",
+        "u": {
+          "numerator": -1,
+          "denominator": 2
+        }
+      },
+      {
+        "point_id": "C03",
+        "group": "calibration",
+        "u": {
+          "numerator": -1,
+          "denominator": 3
+        }
+      },
+      {
+        "point_id": "V03",
+        "group": "validation",
+        "u": {
+          "numerator": -1,
+          "denominator": 6
+        }
+      },
+      {
+        "point_id": "C04",
+        "group": "calibration",
+        "u": {
+          "numerator": 0,
+          "denominator": 1
+        }
+      },
+      {
+        "point_id": "V04",
+        "group": "validation",
+        "u": {
+          "numerator": 1,
+          "denominator": 6
+        }
+      },
+      {
+        "point_id": "C05",
+        "group": "calibration",
+        "u": {
+          "numerator": 1,
+          "denominator": 3
+        }
+      },
+      {
+        "point_id": "V05",
+        "group": "validation",
+        "u": {
+          "numerator": 1,
+          "denominator": 2
+        }
+      },
+      {
+        "point_id": "C06",
+        "group": "calibration",
+        "u": {
+          "numerator": 2,
+          "denominator": 3
+        }
+      },
+      {
+        "point_id": "V06",
+        "group": "validation",
+        "u": {
+          "numerator": 5,
+          "denominator": 6
+        }
+      },
+      {
+        "point_id": "C07",
+        "group": "calibration",
+        "u": {
+          "numerator": 1,
+          "denominator": 1
+        }
+      }
+    ]
+  },
+  "confirmations": {
+    "energy_source": null,
+    "entrance_moments_basis": null,
+    "site_thresholds": null
+  }
+}

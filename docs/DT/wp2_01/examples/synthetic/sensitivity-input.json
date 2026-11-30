@@ -1,0 +1,12 @@
+{
+  "schema": "half_wp2_01_sensitivity_input_v1",
+  "data_origin": "synthetic",
+  "protocol_version": "1.0.0-draft",
+  "protocol_sha256": "3da4194181a76b3343bd277aacec233a2f17a7f9f8347ab7562e31d9119feb88",
+  "energy_mev": 100.0,
+  "entrance_moments_si": {"x": [1.1e-6, -0.7e-6, 2.6e-6], "y": [0.9e-6, 0.2e-6, 1.9e-6]},
+  "center_k1_m2": 1.0,
+  "half_width_k1_m2": 0.4,
+  "fov_n_sigma": 4.0,
+  "centroid_offset_mm": {"x": 0.0, "y": 0.0}
+}

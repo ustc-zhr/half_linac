@@ -1,0 +1,33 @@
+{
+  "schema": "half_wp2_01_sample_manifest_v1",
+  "protocol_version": "1.0.0-draft",
+  "protocol_sha256": "3da4194181a76b3343bd277aacec233a2f17a7f9f8347ab7562e31d9119feb88",
+  "session_id": "wp2-01-synthetic-example",
+  "data_origin": "synthetic",
+  "camera_evidence": null,
+  "entrance_beam": null,
+  "samples": [
+    {
+      "sample_id": "synthetic-C04",
+      "point_id": "C04",
+      "group": "calibration",
+      "target_k1_m2": 1.0,
+      "readback_k1_m2": 1.002,
+      "machine_snapshot": null,
+      "model_snapshot": null,
+      "model_result": null,
+      "frames": []
+    },
+    {
+      "sample_id": "synthetic-V03",
+      "point_id": "V03",
+      "group": "validation",
+      "target_k1_m2": 0.95,
+      "readback_k1_m2": 0.951,
+      "machine_snapshot": null,
+      "model_snapshot": null,
+      "model_result": null,
+      "frames": []
+    }
+  ]
+}

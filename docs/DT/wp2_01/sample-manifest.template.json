@@ -1,0 +1,10 @@
+{
+  "schema": "half_wp2_01_sample_manifest_v1",
+  "protocol_version": "1.0.0-draft",
+  "protocol_sha256": "3da4194181a76b3343bd277aacec233a2f17a7f9f8347ab7562e31d9119feb88",
+  "session_id": "replace-with-session-id",
+  "data_origin": "archived",
+  "camera_evidence": null,
+  "entrance_beam": null,
+  "samples": []
+}

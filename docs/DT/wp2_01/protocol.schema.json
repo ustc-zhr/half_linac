@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HALF WP2-01 offline protocol",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "protocol_version", "protocol_sha256", "status", "model", "observable", "scan", "confirmations"],
+  "properties": {
+    "schema": {"const": "half_wp2_01_protocol_v1"},
+    "protocol_version": {"type": "string", "pattern": "^1\\.[0-9]+\\.[0-9]+-draft$"},
+    "protocol_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$", "minLength": 64, "maxLength": 64},
+    "status": {"const": "offline_draft"},
+    "model": {
+      "const": {"engine": "elegant", "line": "EMIT_QT02_PRF06", "reference_element": "QT02", "reference_edge": "entrance", "target_element": "PRF06"}
+    },
+    "observable": {
+      "const": {"screen": "PRF06", "source": "raw_image", "width_definition": "image_roi_projection_rms", "planes": ["x", "y"], "unit": "mm", "target_frames_per_point": 10, "minimum_valid_frames_per_point": 8}
+    },
+    "scan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["element", "strength_readback", "strength_unit", "context_quadrupoles", "center_k1_m2", "half_width_k1_m2", "execution_order", "points"],
+      "properties": {
+        "element": {"const": "QT02"},
+        "strength_readback": {"const": "K1_total"},
+        "strength_unit": {"const": "1/m^2"},
+        "context_quadrupoles": {"const": ["QT01", "QT03", "QT04"]},
+        "center_k1_m2": {"type": ["number", "null"], "description": "Null until the nominal setting is confirmed."},
+        "half_width_k1_m2": {"type": ["number", "null"], "exclusiveMinimum": 0, "description": "Null until the scan half-width is confirmed."},
+        "execution_order": {
+          "type": ["array", "null"],
+          "description": "Ordered point IDs, or null until the execution order is confirmed.",
+          "minItems": 13,
+          "maxItems": 13,
+          "uniqueItems": true,
+          "items": {"type": "string"}
+        },
+        "points": {
+          "type": "array",
+          "minItems": 13,
+          "maxItems": 13,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["point_id", "group", "u"],
+            "properties": {
+              "point_id": {"type": "string", "pattern": "^[A-Z][A-Z0-9_-]*$"},
+              "group": {"enum": ["calibration", "validation"]},
+              "u": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["numerator", "denominator"],
+                "properties": {
+                  "numerator": {"type": "integer", "minimum": -6, "maximum": 6},
+                  "denominator": {"type": "integer", "minimum": 1, "maximum": 6}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "confirmations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["energy_source", "entrance_moments_basis", "site_thresholds"],
+      "properties": {
+        "energy_source": {"type": ["string", "null"], "minLength": 1, "description": "Null until the source of kinetic energy at the QT02 entrance is confirmed."},
+        "entrance_moments_basis": {"enum": [null, "independent_measurement", "calibration_derived"], "description": "Null until the entrance covariance source is confirmed."},
+        "site_thresholds": {"type": ["object", "null"], "minProperties": 1, "description": "Null until site thresholds have been confirmed."}
+      }
+    }
+  }
+}

@@ -1,0 +1,89 @@
+{
+  "schema": "half_wp2_01_context_contract_v1",
+  "status": "pending_site_confirmation",
+  "machine": "half",
+  "control_backend": "real",
+  "reference": {"element": "QT02", "edge": "entrance", "screen": "PRF06"},
+  "archive": {
+    "machine_snapshot_schema_version": "1",
+    "machine_snapshot": "machine_snapshot.json",
+    "real_capture_evidence": "real_capture_evidence.json",
+    "image_index": "image_index.json",
+    "scalar_fields": ["key", "element_id", "logical_channel", "pv_name", "value", "value_type", "unit", "source_timestamp", "received_at", "alarm_status", "alarm_severity", "native_count", "quality", "detail"],
+    "source_timestamp_unit": "unix_seconds",
+    "same_bunch_confirmed": false
+  },
+  "groups": {
+    "image_exposure": {
+      "channels": ["PRF06/exposure_time"],
+      "analysis_unit": "s",
+      "source_unit_confirmation": null,
+      "use": "Pair the native exposure readback with the original image."
+    },
+    "scanned_readback": {
+      "channels": ["QT02/K1_total"],
+      "analysis_unit": "1/m^2",
+      "source_unit_confirmation": null,
+      "use": "Pair the frame with the actual QT02 normalized strength."
+    },
+    "quad_settings": {
+      "channels": ["QT01/K1", "QT02/K1", "QT03/K1", "QT04/K1"],
+      "analysis_unit": "1/m^2",
+      "source_unit_confirmation": null,
+      "use": "Archive the requested settings as context."
+    },
+    "other_quad_readbacks": {
+      "channels": ["QT01/K1_total", "QT03/K1_total", "QT04/K1_total"],
+      "analysis_unit": "1/m^2",
+      "source_unit_confirmation": null,
+      "use": "Check stability of quadrupoles outside the scan."
+    },
+    "energy_settings": {
+      "channels": ["LINAC_ENERGY/setpoint", "PREINJECTOR_ENERGY/setpoint"],
+      "analysis_unit": null,
+      "source_unit_confirmation": null,
+      "use": "Record configured settings separately from the authoritative entrance energy."
+    },
+    "segment_energy_references": {
+      "by_kind": {"kind": "energy_reference", "logical_channel": "energy"},
+      "analysis_unit": null,
+      "source_unit_confirmation": null,
+      "use": "Record candidate references for site review."
+    },
+    "bpm_orbit": {
+      "channels": ["BPM20/x", "BPM20/y", "BPM21/x", "BPM21/y"],
+      "analysis_unit": null,
+      "source_unit_confirmation": null,
+      "use": "Check orbit stability."
+    },
+    "bpm_signal": {
+      "channels": ["BPM20/sum", "BPM21/sum"],
+      "analysis_unit": null,
+      "source_unit_confirmation": null,
+      "use": "Record BPM signal context."
+    },
+    "bunch_charge": {
+      "channels": ["ICT01/charge", "ICT02/charge"],
+      "analysis_unit": null,
+      "source_unit_confirmation": null,
+      "use": "Compare charge and transmission stability once the channel semantics are confirmed."
+    },
+    "corrector_readbacks": {
+      "channels": ["XC21/current_readback", "YC21/current_readback"],
+      "analysis_unit": "A",
+      "source_unit_confirmation": null,
+      "use": "Check corrector current stability."
+    }
+  },
+  "unmapped": {
+    "screen_state": {"element_id": "PRF06", "logical_channel": null, "pv_name": null, "inserted_state": null}
+  },
+  "site_confirmations": {
+    "qt02_entrance_kinetic_energy_source": null,
+    "qt02_entrance_kinetic_energy_uncertainty": null,
+    "source_timestamp_semantics": null,
+    "max_image_state_offset_s": null,
+    "qt02_readback_tolerance_m2": null,
+    "stability_thresholds": null
+  }
+}
