@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from PyQt5.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QSplitter,
     QTabWidget,
@@ -56,6 +58,14 @@ from .scan_executor import (
     TimingEnergyScanExecutor,
     TimingEnergyScanRequest,
     run_timing_energy_batch,
+)
+from .scan_review import (
+    ScanHistoryDialog,
+    append_point_row,
+    create_points_table,
+    draw_energy_curve,
+    format_number,
+    set_plot_theme,
 )
 
 
@@ -117,7 +127,6 @@ class TimingScanWorker(QThread):
         super().__init__(parent)
         self.request = request
         self.batch_groups = batch_groups
-        self.executor: TimingEnergyScanExecutor | None = None
 
     def run(self) -> None:
         callbacks = TimingEnergyScanCallbacks(
@@ -138,33 +147,37 @@ class TimingScanWorker(QThread):
             )
             self.batch_done.emit(status, message)
             return
-        self.executor = TimingEnergyScanExecutor(
+        executor = TimingEnergyScanExecutor(
             self.request,
             cancel_requested=self.isInterruptionRequested,
             callbacks=callbacks,
         )
-        self.done.emit(self.executor.run())
+        self.done.emit(executor.run())
 
 
-class ApplyBestWorker(QThread):
-    done = pyqtSignal(object)
-
+class TimingWriteWorker(QThread):
     def __init__(
         self,
-        executor: TimingEnergyScanExecutor,
+        request: TimingEnergyScanRequest,
         result: TimingEnergyScanResult,
+        *,
+        restore: bool,
         parent=None,
     ):
         super().__init__(parent)
-        self.executor = executor
+        self.request = request
         self.result = result
+        self.restore = restore
+        self.payload: dict[str, Any] = {}
 
     def run(self) -> None:
         try:
-            payload = self.executor.apply_best(self.result)
+            epics.ca.use_initial_context()
+            executor = TimingEnergyScanExecutor(self.request)
+            operation = executor.restore_initial if self.restore else executor.apply_best
+            self.payload = operation(self.result)
         except Exception as exc:
-            payload = {"status": "APPLY_FAILED", "message": str(exc)}
-        self.done.emit(payload)
+            self.payload = {"status": "BLOCKED", "message": str(exc)}
 
 
 class EnergyMatchSettingsDialog(QDialog):
@@ -308,11 +321,14 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self.theme = theme
         self.points_data: list[dict[str, Any]] = []
         self.result: TimingEnergyScanResult | None = None
+        self.batch_results: dict[str, TimingEnergyScanResult] = {}
+        self.scan_request: TimingEnergyScanRequest | None = None
         self.worker: TimingScanWorker | None = None
-        self.last_executor: TimingEnergyScanExecutor | None = None
-        self.apply_worker: ApplyBestWorker | None = None
+        self.write_worker: TimingWriteWorker | None = None
         self.image_worker: ImageReadWorker | None = None
         self._image_action = "preview"
+        self._image_group_id: str | None = None
+        self._latest_image: np.ndarray | None = None
         self._close_requested = False
         self.background_image = None
         self._latest_fit_center_mm: float | None = None
@@ -373,12 +389,20 @@ class LinkedTimingEnergyScanDialog(QDialog):
         heading.addWidget(self.machine_state)
         root.addLayout(heading)
 
-        splitter = QSplitter(Qt.Horizontal, self)
+        results_splitter = QSplitter(Qt.Vertical, self)
+        results_splitter.setChildrenCollapsible(False)
+        results_splitter.setHandleWidth(8)
+        splitter = QSplitter(Qt.Horizontal, results_splitter)
         splitter.setChildrenCollapsible(False)
-        left = QWidget(splitter)
+        scroll = QScrollArea(splitter)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        left = QWidget(scroll)
+        scroll.setWidget(left)
         left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(0, 0, 6, 0)
-        left_layout.setSpacing(8)
+        left_layout.setContentsMargins(0, 0, 4, 0)
+        left_layout.setSpacing(6)
 
         scan_box = QGroupBox("Linked timing scan", left)
         scan_form = QFormLayout(scan_box)
@@ -475,55 +499,40 @@ class LinkedTimingEnergyScanDialog(QDialog):
         left_layout.addWidget(energy_box)
         left_layout.addStretch(1)
         self._update_energy_summary()
+        scroll.setMinimumWidth(
+            left.minimumSizeHint().width() + scroll.verticalScrollBar().sizeHint().width()
+        )
 
-        right = QWidget(splitter)
-        right_layout = QVBoxLayout(right)
-        right_layout.setContentsMargins(6, 0, 0, 0)
-        right_layout.setSpacing(8)
+        right = QSplitter(Qt.Vertical, splitter)
+        right.setChildrenCollapsible(False)
+        right.setHandleWidth(8)
         self.energy_plot = MplWidget(right)
-        self.energy_plot.setMinimumHeight(280)
+        self.energy_plot.setMinimumHeight(145)
         self.image_plot = MplWidget(right)
-        self.image_plot.setMinimumHeight(260)
-        right_layout.addWidget(self.energy_plot, 1)
-        right_layout.addWidget(self.image_plot, 1)
-        splitter.addWidget(left)
+        self.image_plot.setMinimumHeight(145)
+        right.addWidget(self.energy_plot)
+        right.addWidget(self.image_plot)
+        right.setSizes([290, 290])
+        splitter.addWidget(scroll)
         splitter.addWidget(right)
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([360, 1000])
-        root.addWidget(splitter, 1)
+        splitter.setSizes([380, 980])
+        results_splitter.addWidget(splitter)
 
-        self.table = QTableWidget(0, 12, self)
-        self.table.setHorizontalHeaderLabels(
-            [
-                "#",
-                "Offset μs",
-                "HV RB",
-                "LLRF RB",
-                "SSA RB",
-                "KLY RB",
-                "Energy MeV",
-                "SEM",
-                "Energy Set",
-                "Brightness",
-                "Status",
-                "Error",
-            ]
-        )
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setMaximumHeight(235)
+        self.table = create_points_table(self)
         if self.batch_groups:
             self.batch_tabs = QTabWidget(self)
-            self.batch_tabs.setMaximumHeight(235)
             self.batch_panel = self._build_batch_panel()
             self.batch_tabs.addTab(self.batch_panel, "Groups")
             self.batch_tabs.addTab(self.table, "Scan Points")
-            root.addWidget(self.batch_tabs)
+            results_splitter.addWidget(self.batch_tabs)
         else:
-            root.addWidget(self.table)
+            results_splitter.addWidget(self.table)
+        results_splitter.setStretchFactor(0, 1)
+        results_splitter.setStretchFactor(1, 0)
+        results_splitter.setSizes([600, 212])
+        root.addWidget(results_splitter, 1)
 
         bottom = QHBoxLayout()
         self.status = QLabel("Ready", self)
@@ -533,20 +542,24 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self.progress.setMinimumWidth(260)
         self.start = QPushButton("Start", self)
         self.stop = QPushButton("Stop", self)
-        self.apply_best = QPushButton("Apply Best", self)
+        self.apply_best = QPushButton("Write Best", self)
+        self.restore = QPushButton("Restore", self)
+        self.history = QPushButton("Load History…", self)
         self.close_button = QPushButton("Close", self)
         self.stop.setEnabled(False)
-        self.apply_best.setEnabled(False)
-        self.apply_best.setVisible(not self.batch_groups)
         self.start.clicked.connect(self._start_scan)
         self.stop.clicked.connect(self._stop_scan)
-        self.apply_best.clicked.connect(self._apply_best)
+        self.apply_best.clicked.connect(lambda: self._write_result(restore=False))
+        self.restore.clicked.connect(lambda: self._write_result(restore=True))
+        self.history.clicked.connect(self._load_history)
         self.close_button.clicked.connect(self.close)
         bottom.addWidget(self.status, 1)
         bottom.addWidget(self.progress)
         bottom.addWidget(self.start)
         bottom.addWidget(self.stop)
         bottom.addWidget(self.apply_best)
+        bottom.addWidget(self.restore)
+        bottom.addWidget(self.history)
         bottom.addWidget(self.close_button)
         root.addLayout(bottom)
 
@@ -554,7 +567,7 @@ class LinkedTimingEnergyScanDialog(QDialog):
             lambda: self._read_image("background")
         )
         self.preview.clicked.connect(lambda: self._read_image("preview"))
-        self._refresh_start_button()
+        self._refresh_actions()
         self._redraw_energy_plot()
         self._draw_image(None)
 
@@ -578,6 +591,8 @@ class LinkedTimingEnergyScanDialog(QDialog):
             ("Group", "Status", "Best Offset (μs)", "Measured Energy (MeV)")
         )
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SingleSelection)
         table.verticalHeader().hide()
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         table.horizontalHeader().setStretchLastSection(True)
@@ -588,7 +603,8 @@ class LinkedTimingEnergyScanDialog(QDialog):
             for column in range(1, table.columnCount()):
                 table.setItem(row, column, QTableWidgetItem("—"))
         self.batch_table = table
-        table.itemChanged.connect(self._refresh_start_button)
+        table.itemChanged.connect(self._refresh_actions)
+        table.currentCellChanged.connect(self._show_batch_result)
         layout.addWidget(table)
         return panel
 
@@ -596,7 +612,7 @@ class LinkedTimingEnergyScanDialog(QDialog):
         with QSignalBlocker(self.batch_table):
             for row in range(self.batch_table.rowCount()):
                 self.batch_table.item(row, 0).setCheckState(state)
-        self._refresh_start_button()
+        self._refresh_actions()
 
     def _selected_batch_groups(self) -> tuple[TimingGroup, ...]:
         return tuple(
@@ -757,12 +773,12 @@ class LinkedTimingEnergyScanDialog(QDialog):
         if answer != QMessageBox.Yes:
             return
         self.result = None
-        self.last_executor = None
+        self.batch_results.clear()
+        self.scan_request = request
         self.status.setStyleSheet("")
         self._show_status("Starting scan")
         self.machine_state.setText("Machine state will be restored after scanning")
         self.progress.setFormat("%p%")
-        self.apply_best.setEnabled(False)
         self._reset_scan_points(len(request.settings.offsets()))
         self.worker = TimingScanWorker(request, self, batch_groups=groups)
         self.worker.point.connect(self._point_received)
@@ -813,15 +829,15 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self.progress.setFormat(f"Group {index + 1}/{total_groups} · %v/%m points")
         self._reset_scan_points(self.progress.maximum())
         self._latest_image = None
+        self._image_group_id = group_id
         self._draw_image(None)
         self._set_batch_row(group_id, "Scanning")
-        self.batch_table.scrollToItem(
-            self.batch_table.item(self.batch_rows[group_id], 0)
-        )
+        self.batch_table.setCurrentCell(self.batch_rows[group_id], 0)
 
     def _batch_group_finished(
         self, group_id: str, result: TimingEnergyScanResult
     ) -> None:
+        self.batch_results[group_id] = result
         best = result.best_point if result.status == "DONE" else None
         status = result.status.replace("_", " ").capitalize()
         if result.status == "DONE":
@@ -839,7 +855,7 @@ class LinkedTimingEnergyScanDialog(QDialog):
             group_id,
             status,
             f"{best.offset_us:+.3f}" if best is not None else "—",
-            self._number(best.matched_energy_mev, 3) if best is not None else "—",
+            format_number(best.matched_energy_mev, 3) if best is not None else "—",
             tooltip,
         )
 
@@ -854,8 +870,35 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self.worker = None
         self.batch_tabs.setCurrentWidget(self.batch_panel)
         self._set_running(False)
+        self._show_batch_result()
         self._show_status(message)
+        if status == "DONE":
+            self.machine_state.setText("Initial timing and energy restored after each group")
         self._finish_scan_close(status)
+
+    def _selected_result(self) -> tuple[TimingGroup | None, TimingEnergyScanResult | None]:
+        if not self.batch_groups:
+            return self.group, self.result
+        row = self.batch_table.currentRow()
+        if row < 0:
+            return None, None
+        group = self.batch_groups[row]
+        return group, self.batch_results.get(group.element_id)
+
+    def _show_batch_result(self) -> None:
+        if self.worker is not None:
+            return
+        group, result = self._selected_result()
+        if result is None:
+            self.scan_title.setText("Batch Scan")
+            self.points_data.clear()
+            self.table.setRowCount(0)
+            self._redraw_energy_plot()
+        else:
+            self.scan_title.setText(f"{group.element_id} · HV / LLRF / SSA / KLY")
+            self._show_result(result)
+        self._redraw_latest_image()
+        self._refresh_actions()
 
     def _stop_scan(self) -> None:
         if self.worker is not None and self.worker.isRunning():
@@ -865,21 +908,11 @@ class LinkedTimingEnergyScanDialog(QDialog):
 
     def _scan_done(self, result: TimingEnergyScanResult) -> None:
         self.result = result
-        worker = self.worker
-        self.last_executor = worker.executor if worker is not None else None
         self.worker = None
         self._set_running(False)
-        if result.best_point is not None:
-            self._redraw_energy_plot(result.best_point.to_mapping())
-        can_apply = bool(
-            result.status == "DONE"
-            and result.best_point is not None
-            and result.best_point.energy_setpoint_mev is not None
-            and result.timing_restored
-            and result.energy_restored
-        )
-        self.apply_best.setEnabled(can_apply)
+        self._show_result(result)
         if result.status == "DONE":
+            self.machine_state.setText("Initial timing and energy restored")
             text = "Scan complete · initial timing and energy restored"
             if result.best_point is not None:
                 text += (
@@ -904,99 +937,97 @@ class LinkedTimingEnergyScanDialog(QDialog):
             if status != "RESTORE_FAILED":
                 self.accept()
 
-    def _apply_best(self) -> None:
-        if (
-            self.result is None
-            or self.result.best_point is None
-            or self.last_executor is None
-        ):
+    def _write_result(self, *, restore: bool) -> None:
+        button = self.restore if restore else self.apply_best
+        if not button.isEnabled() or self.scan_request is None:
             return
-        best = self.result.best_point
-        warning = (
-            "\n\nThe best point is on the scan boundary."
-            if self.result.best_at_boundary
-            else ""
-        )
+        group, result = self._selected_result()
+        if group is None or result is None:
+            return
+        title = "Restore Scan-Start Values" if restore else "Write Best Timing and Energy"
+        if restore:
+            targets = result.initial_delays_us
+            energy = result.initial_energy_mev
+            description = f"Restore {group.element_id} to its scan-start values?"
+        else:
+            best = result.best_point
+            targets = best.targets_us
+            energy = best.energy_setpoint_mev
+            description = f"Write the best point for {group.element_id} ({best.offset_us:+g} μs)?"
+            if result.best_at_boundary:
+                description += "\nThe best point is on the scan boundary."
+        delays = "\n".join(f"{device.upper()}  {targets[device]:.6f} μs" for device in DEVICES)
         answer = QMessageBox.question(
-            self,
-            "Apply Best Timing and Energy",
-            f"Apply {best.offset_us:+g} μs to all four timing channels and "
-            f"set coordinated energy to {best.energy_setpoint_mev:.3f} MeV?"
-            f"{warning}",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
+            self, title,
+            f"{description}\n\n{delays}\nShared energy setpoint  {energy:.3f} MeV",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         )
         if answer != QMessageBox.Yes:
             return
-        self.apply_best.setEnabled(False)
-        self.start.setEnabled(False)
-        self.close_button.setEnabled(False)
-        self.apply_worker = ApplyBestWorker(
-            self.last_executor,
-            self.result,
-            self,
-        )
-        self.apply_worker.done.connect(self._apply_done)
-        self._show_status("Applying best timing and energy")
-        self.apply_worker.start()
 
-    def _apply_done(self, payload: dict[str, Any]) -> None:
-        self.close_button.setEnabled(True)
-        status = str(payload.get("status", "APPLY_FAILED"))
-        if status == "APPLIED":
-            message = (
-                f"Best point applied · {float(payload['offset_us']):+g} μs · "
-                f"{float(payload['energy_setpoint_mev']):.3f} MeV"
-            )
-            if payload.get("log_warning"):
-                message += f" · {payload['log_warning']}"
-            self._show_status(message)
-            self.machine_state.setText("Best timing and energy are applied")
+        self.write_worker = TimingWriteWorker(
+            replace(self.scan_request, group=group), result, restore=restore, parent=self
+        )
+        self.write_worker.finished.connect(self._write_done)
+        self._set_running(True)
+        self._show_status(f"{group.element_id} · {title}")
+        self.write_worker.start()
+
+    def _write_done(self) -> None:
+        worker = self.write_worker
+        self.write_worker = None
+        group_id = worker.request.group.element_id
+        payload = worker.payload
+        status = payload.get("status")
+        success = status in {"APPLIED", "RESTORED"}
+        unverified = status == "RESTORE_FAILED" or bool(payload.get("rollback_errors"))
+        if success:
+            action = "Best timing and energy written" if status == "APPLIED" else "Scan-start timing and energy restored"
+            message = f"{group_id} · {action}"
+            self.machine_state.setText(message)
+            self.status.setStyleSheet("")
         else:
-            message = str(payload.get("message", "Apply Best failed"))
+            title = "Restore Failed" if worker.restore else "Write Best Failed"
+            message = f"{group_id} · {payload.get('message') or title}"
             rollback = payload.get("rollback_errors") or {}
             if rollback:
-                message += f" · rollback errors: {rollback}"
-            self._show_status(message)
-            QMessageBox.warning(self, "Apply Best Failed", message)
-        if self.apply_worker is not None:
-            self.apply_worker.deleteLater()
-            self.apply_worker = None
-        self._refresh_start_button()
+                message += " · Rollback failed · " + " · ".join(
+                    f"{name}: {error}" for name, error in rollback.items()
+                )
+            if unverified:
+                self.machine_state.setText(f"{group_id} · timing or energy restoration unverified")
+                self.status.setStyleSheet("color: #ff5f6d; font-weight: 600;")
+
+        if payload.get("log_warning"):
+            message += f" · {payload['log_warning']}"
+        if self.batch_groups and (success or unverified):
+            cell = self.batch_table.item(self.batch_rows[group_id], 1)
+            cell.setText(status.replace("_", " ").capitalize())
+            cell.setToolTip(message)
+        worker.deleteLater()
+        self._set_running(False)
+        self._show_status(message)
+        if not success:
+            QMessageBox.warning(self, title, message)
+
+    def _load_history(self) -> None:
+        dialog = ScanHistoryDialog(self.runtime_paths["runs_dir"], self.theme, self)
+        dialog.exec_()
+        dialog.deleteLater()
 
     def _point_received(self, point: dict[str, Any]) -> None:
         self.points_data.append(dict(point))
-        row = self.table.rowCount()
-        self.table.insertRow(row)
-        readbacks = dict(point.get("readbacks_us") or {})
-        values = [
-            str(row + 1),
-            f"{float(point['offset_us']):+.3f}",
-            self._number(readbacks.get("hv"), 6),
-            self._number(readbacks.get("llrf"), 6),
-            self._number(readbacks.get("ssa"), 6),
-            self._number(readbacks.get("kly"), 6),
-            self._number(point.get("matched_energy_mev"), 3),
-            self._number(point.get("energy_standard_error_mev"), 4),
-            self._number(point.get("energy_setpoint_mev"), 3),
-            self._number(point.get("brightness"), 1),
-            str(point.get("status", "")),
-            str(point.get("message") or ""),
-        ]
-        for column, value in enumerate(values):
-            item = QTableWidgetItem(value)
-            item.setToolTip(str(point.get("message") or ""))
-            self.table.setItem(row, column, item)
+        append_point_row(self.table, point)
         self.table.scrollToBottom()
         self._redraw_energy_plot()
 
-    @staticmethod
-    def _number(value: Any, decimals: int) -> str:
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            return "—"
-        return f"{number:.{decimals}f}" if math.isfinite(number) else "—"
+    def _show_result(self, result: TimingEnergyScanResult) -> None:
+        self.points_data = [point.to_mapping() for point in result.points]
+        self.table.setRowCount(0)
+        for point in self.points_data:
+            append_point_row(self.table, point)
+        best = result.best_point.to_mapping() if result.best_point else None
+        draw_energy_curve(self.energy_plot, self.points_data, best, live=False)
 
     def _diagnostic_received(
         self,
@@ -1042,85 +1073,8 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self.progress.setRange(0, total)
         self.progress.setValue(complete)
 
-    def _redraw_energy_plot(
-        self,
-        best: dict[str, Any] | None = None,
-    ) -> None:
-        axes = self.energy_plot.axes
-        axes.clear()
-        points_by_offset = sorted(
-            self.points_data, key=lambda point: float(point["offset_us"])
-        )
-        offsets = []
-        energies = []
-        errors = []
-        for point in points_by_offset:
-            offsets.append(float(point["offset_us"]))
-            energy = point.get("matched_energy_mev")
-            if point.get("status") == "ok" and energy is not None:
-                energies.append(float(energy))
-                errors.append(float(point.get("energy_standard_error_mev") or 0.0))
-            else:
-                energies.append(math.nan)
-                errors.append(math.nan)
-        has_valid_points = any(math.isfinite(energy) for energy in energies)
-        if has_valid_points:
-            axes.errorbar(
-                offsets,
-                energies,
-                yerr=errors,
-                marker="o",
-                color="#45d0bc",
-                ecolor="#90a1ad",
-                capsize=3,
-                label="Valid points",
-            )
-        excluded = [
-            point
-            for point in self.points_data
-            if point.get("status") != "ok"
-            and point.get("matched_energy_mev") is not None
-        ]
-        if excluded:
-            axes.scatter(
-                [float(point["offset_us"]) for point in excluded],
-                [float(point["matched_energy_mev"]) for point in excluded],
-                marker="x",
-                color="#e4b86f",
-                label="Excluded",
-            )
-        current = (
-            self.points_data[-1]
-            if self.points_data
-            and self.points_data[-1].get("matched_energy_mev") is not None
-            else None
-        )
-        if current is not None:
-            axes.scatter(
-                [float(current["offset_us"])],
-                [float(current["matched_energy_mev"])],
-                marker="s",
-                facecolors="none",
-                edgecolors="#f4f7f9",
-                label="Current",
-                zorder=4,
-            )
-        if best is not None and best.get("matched_energy_mev") is not None:
-            axes.scatter(
-                [float(best["offset_us"])],
-                [float(best["matched_energy_mev"])],
-                marker="*",
-                s=180,
-                color="#ff5f6d",
-                label="Best",
-                zorder=5,
-            )
-        axes.set_xlabel("Linked timing offset (μs)")
-        axes.set_ylabel("Measured beam energy (MeV)")
-        axes.grid(True, alpha=0.25)
-        if has_valid_points or excluded or current or best:
-            axes.legend(loc="best")
-        self.energy_plot.canvas.draw_idle()
+    def _redraw_energy_plot(self, best: dict[str, Any] | None = None) -> None:
+        draw_energy_curve(self.energy_plot, self.points_data, best)
 
     def _draw_image(self, image: np.ndarray | None) -> None:
         axes = self.image_plot.axes
@@ -1130,10 +1084,13 @@ class LinkedTimingEnergyScanDialog(QDialog):
         height = geometry.shape[1] * geometry.pixel_width_mm
         extent = (-width / 2, width / 2, -height / 2, height / 2)
         if image is None:
+            group, result = self._selected_result()
+            missing = result is not None and self.batch_groups and self._image_group_id != group.element_id
             axes.text(
                 0.5,
                 0.5,
-                "ENY image waiting",
+                "No ENY image for this group" if missing else "ENY image waiting",
+                color="#90a1ad" if self.theme != "light" else "#746c62",
                 ha="center",
                 va="center",
                 transform=axes.transAxes,
@@ -1167,7 +1124,11 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self.image_plot.canvas.draw_idle()
 
     def _redraw_latest_image(self) -> None:
-        self._draw_image(getattr(self, "_latest_image", None))
+        group, _ = self._selected_result()
+        image = self._latest_image
+        if self.batch_groups and group is not None and group.element_id != self._image_group_id:
+            image = None
+        self._draw_image(image)
 
     def _read_image(self, action: str) -> None:
         if self.image_worker is not None and self.image_worker.isRunning():
@@ -1193,11 +1154,13 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self.image_worker.failed.connect(self._image_read_failed)
         self.preview.setEnabled(False)
         self.capture_background.setEnabled(False)
-        self._refresh_start_button()
+        self._refresh_actions()
         self.image_worker.start()
 
     def _image_read_done(self, image: np.ndarray) -> None:
         self._latest_image = np.asarray(image, dtype=float)
+        group, _ = self._selected_result()
+        self._image_group_id = group.element_id if group else None
         self._latest_fit_center_mm = None
         if self._image_action == "background":
             metadata = {
@@ -1240,7 +1203,7 @@ class LinkedTimingEnergyScanDialog(QDialog):
         if self.image_worker is not None:
             self.image_worker.deleteLater()
             self.image_worker = None
-        self._refresh_start_button()
+        self._refresh_actions()
 
     def _load_latest_background(self, *, silent: bool = False) -> bool:
         if not self.background_path.is_file():
@@ -1312,43 +1275,59 @@ class LinkedTimingEnergyScanDialog(QDialog):
             with QSignalBlocker(self.batch_table):
                 for row in range(self.batch_table.rowCount()):
                     self.batch_table.item(row, 0).setFlags(flags)
-        self._refresh_start_button()
-        self.stop.setEnabled(running)
-        self.close_button.setEnabled(True)
+        self._refresh_actions()
+        self.stop.setEnabled(self.worker is not None)
+        self.close_button.setEnabled(self.write_worker is None)
         self.scanActiveChanged.emit(running)
 
-    def _refresh_start_button(self) -> None:
-        self.start.setEnabled(
+    def _refresh_actions(self) -> None:
+        idle = (
             self.worker is None
-            and self.apply_worker is None
+            and self.write_worker is None
             and self.image_worker is None
-            and (not self.batch_groups or bool(self._selected_batch_groups()))
+        )
+        self.start.setEnabled(idle and (not self.batch_groups or bool(self._selected_batch_groups())))
+        self.history.setEnabled(idle)
+        _, result = self._selected_result()
+        best = result.best_point if result is not None else None
+        can_apply = bool(
+            result is not None
+            and result.status == "DONE"
+            and result.timing_restored
+            and result.energy_restored
+            and best is not None
+            and best.energy_setpoint_mev is not None
+        )
+        can_restore = bool(
+            result is not None
+            and result.initial_energy_mev is not None
+            and all(device in result.initial_delays_us for device in DEVICES)
+        )
+        self.apply_best.setEnabled(idle and can_apply)
+        self.restore.setEnabled(idle and can_restore)
+        self.apply_best.setToolTip(
+            "Write the highlighted group's best delays and shared energy setpoint"
+            if can_apply else "Requires a completed scan with a valid best point"
+        )
+        self.restore.setToolTip(
+            "Restore the group's original delays and shared energy setpoint"
+            if can_restore else "Requires scan-start delay and energy values"
         )
 
     def _show_status(self, message: str) -> None:
         self.status.setText(str(message))
 
     def _apply_plot_theme(self) -> None:
-        dark = self.theme != "light"
-        background = "#11181e" if dark else "#fffdf8"
-        text = "#90a1ad" if dark else "#746c62"
         for widget in (self.energy_plot, self.image_plot):
-            widget.fig.patch.set_facecolor(background)
-            widget.axes.set_facecolor(background)
-            widget.axes.tick_params(colors=text)
-            for spine in widget.axes.spines.values():
-                spine.set_color(text)
-            widget.axes.xaxis.label.set_color(text)
-            widget.axes.yaxis.label.set_color(text)
-            widget.canvas.draw_idle()
+            set_plot_theme(widget, self.theme)
 
     def _defer_close(self) -> bool:
         if self.worker is not None:
             self._close_requested = True
             self._stop_scan()
             return True
-        if self.apply_worker is not None and self.apply_worker.isRunning():
-            self._show_status("Wait for Apply Best to finish before closing")
+        if self.write_worker is not None:
+            self._show_status("Wait for the timing and energy operation to finish before closing")
             return True
         return False
 

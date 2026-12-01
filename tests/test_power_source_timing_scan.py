@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import replace
 import json
 import os
 from threading import Event
@@ -15,7 +16,7 @@ from matplotlib.figure import Figure
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QApplication, QMessageBox
+from PyQt5.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from half_linac.src.shared.machine_profile import (
     MachineProfileError,
@@ -26,7 +27,7 @@ from half_linac.src.shared.machine_profile.loader import (
     _validate_linked_timing_energy_scan,
 )
 from half_linac.src.apps.power_source_timing.main import TimingWindow
-from half_linac.src.apps.power_source_timing import scan_executor
+from half_linac.src.apps.power_source_timing import scan_dialog, scan_executor
 from half_linac.src.apps.power_source_timing.model import DEVICES
 from half_linac.src.apps.power_source_timing.profile_runtime import (
     TimingGroup,
@@ -49,6 +50,7 @@ from half_linac.src.apps.power_source_timing.scan_executor import (
     TimingEnergyScanRequest,
 )
 from half_linac.src.apps.power_source_timing.scan_log import TimingEnergyScanLog
+from half_linac.src.apps.power_source_timing.scan_review import ScanHistoryDialog
 
 
 def _settings(**updates):
@@ -372,10 +374,48 @@ def test_scan_log_serializes_numpy_diagnostics(tmp_path):
     ]
 
 
-def test_apply_best_rolls_back_both_resources_on_energy_failure():
+def test_history_navigates_batch_and_loads_exported_csv(tmp_path, monkeypatch):
+    runs = tmp_path / "runs"
+    batch = runs / "linked_timing_batch_20261123_163449_test"
+
+    def save_scan(directory, group, offset, energy):
+        metadata = {"machine_id": "half", "backend": "real", "group": group}
+        log = TimingEnergyScanLog.create(directory, metadata)
+        try:
+            point = {"offset_us": offset, "status": "ok", "matched_energy_mev": energy}
+            log.record_point(point)
+            log.finish({"points": [point], "best_point": point, "status": "DONE"})
+        finally:
+            log.close()
+        return log
+
+    save_scan(batch, "KLY01", 0.1, 2200.0)
+    save_scan(batch, "KLY03", -0.2, 2300.0).json_path.unlink()
+    export = save_scan(tmp_path / "export", "KLY04", 0.3, 2400.0)
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(export.csv_path), ""))
+
+    app = QApplication.instance() or QApplication([])
+    dialog = ScanHistoryDialog(runs, "dark", None)
+    try:
+        assert dialog.runs.count() == 1
+        assert dialog.groups.count() == 2
+        assert dialog.table.item(0, 1).text() == "+0.100"
+        dialog.groups.setCurrentIndex(1)
+        assert dialog.table.item(0, 1).text() == "-0.200"
+        assert "2300.000 MeV" in dialog.summary.text()
+        assert "Best" in dialog.plot.axes.get_legend_handles_labels()[1]
+        dialog._browse()
+        assert dialog.groups.currentText() == "KLY04"
+        assert "2400.000 MeV" in dialog.summary.text()
+    finally:
+        dialog.close()
+
+
+@pytest.mark.parametrize("lock_busy", [False, True])
+def test_apply_best_only_rolls_back_after_write_attempt(lock_busy, monkeypatch):
     executor = _fake_request(
         lambda *_args, **_kwargs: [1, 1, 1, 1],
-        lambda _pv: 10.0,
+        lambda pv: 2202.0 if pv == "energy:set" else 10.2,
     )
     writes = []
     energies = []
@@ -409,14 +449,26 @@ def test_apply_best_rolls_back_both_resources_on_energy_failure():
         energy_restored=True,
         restore_errors={},
     )
-    with patch(
-        "half_linac.src.apps.power_source_timing.scan_executor."
-        "require_workflow_write_allowed"
-    ):
-        payload = executor.apply_best(result)
+    monkeypatch.setattr(scan_executor, "require_workflow_write_allowed", lambda *_: None)
+    if lock_busy:
+        executor.manage_locks = True
+
+        @contextmanager
+        def busy_lock():
+            raise RuntimeError("Energy control is busy")
+            yield
+
+        monkeypatch.setattr(scan_executor.EnergyControlLock, "for_machine", lambda *_: busy_lock())
+        with pytest.raises(RuntimeError, match="Energy control is busy"):
+            executor.apply_best(result)
+        assert writes == []
+        assert energies == []
+        return
+
+    payload = executor.apply_best(result)
     assert payload["status"] == "APPLY_FAILED"
-    assert writes[-1] == result.initial_delays_us
-    assert energies == [2204.0, 2200.0]
+    assert writes == [dict(point.targets_us), {device: 10.2 for device in DEVICES}]
+    assert energies == [2204.0, 2202.0]
 
 
 def test_energy_plot_connects_by_offset_and_leaves_gaps_at_invalid_points():
@@ -548,6 +600,7 @@ def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
     finish_scan = Event()
     scanned = []
     offsets = []
+    written = []
 
     @contextmanager
     def lock(name):
@@ -574,13 +627,14 @@ def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
                 best = TimingEnergyScanPoint(
                     index=0,
                     acquisition_index=0,
-                    offset_us=0.0,
+                    offset_us=0.1,
                     status="ok",
-                    targets_us={device: 10.0 for device in DEVICES},
-                    readbacks_us={device: 10.0 for device in DEVICES},
+                    targets_us={device: 10.1 for device in DEVICES},
+                    readbacks_us={device: 10.1 for device in DEVICES},
                     search_low_mev=2150.0,
                     search_high_mev=2250.0,
                     matched_energy_mev=2201.0,
+                    energy_setpoint_mev=2200.75,
                 )
                 callbacks.point(best.to_mapping())
             return TimingEnergyScanResult(
@@ -597,6 +651,34 @@ def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
 
         return SimpleNamespace(run=run)
 
+    values = {config.energy_pv: 2200.0}
+
+    def write_executor(request):
+        for device in DEVICES:
+            values.setdefault(request.group.pv(device, "enable"), 1)
+            values.setdefault(request.group.pv(device, "delay_set"), 10.0)
+
+        def write_many(names, delays, **_kwargs):
+            assert active_locks == ["timing", "energy"]
+            assert names == [request.group.pv(device, "delay_set") for device in DEVICES]
+            for device, name, delay in zip(DEVICES, names, delays):
+                values[name] = delay
+                values[request.group.pv(device, "delay_readback")] = delay
+            return [1] * len(names)
+
+        def write_energy(name, energy, **_kwargs):
+            assert active_locks == ["timing", "energy"]
+            written.append((request.group.element_id, energy))
+            values[name] = energy
+            return True
+
+        return TimingEnergyScanExecutor(
+            replace(request, settings=replace(
+                request.settings, timing_settle_time_s=0.0, energy_settle_time_s=0.0,
+            )),
+            read_pv=values.get, write_many=write_many, write_pv=write_energy,
+        )
+
     monkeypatch.setattr(
         scan_executor.TimingControlLock, "for_machine", lambda *_: lock("timing")
     )
@@ -608,6 +690,7 @@ def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
         scan_executor, "new_app_run_dir", lambda *_args, **_kwargs: tmp_path
     )
     monkeypatch.setattr(scan_executor, "TimingEnergyScanExecutor", executor)
+    monkeypatch.setattr(scan_dialog, "TimingEnergyScanExecutor", write_executor)
     monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Yes)
 
     app = QApplication.instance() or QApplication([])
@@ -615,7 +698,14 @@ def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
     dialog.show()
     try:
         assert not dialog.start.isEnabled()
-        assert not dialog.apply_best.isVisible()
+        assert dialog.apply_best.isVisible() and not dialog.apply_best.isEnabled()
+        assert dialog.history.isEnabled() and not dialog.restore.isEnabled()
+        if outcome == "DONE":
+            for widget in (dialog.batch_tabs, dialog.energy_plot):
+                splitter = widget.parentWidget()
+                upper, lower = splitter.sizes()
+                splitter.moveSplitter(upper - 60, 1)
+                assert splitter.sizes()[0] < upper and splitter.sizes()[1] > lower
         dialog.batch_table.item(2, 0).setCheckState(Qt.Checked)
         dialog.batch_table.item(0, 0).setCheckState(Qt.Checked)
         dialog.high.setValue(0.2)
@@ -637,16 +727,30 @@ def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
             assert scanned == [groups[0].element_id, groups[2].element_id]
             assert offsets[0] == offsets[1]
             assert offsets[0][2] == pytest.approx(0.2)
-            assert dialog.batch_table.item(0, 2).text() == "+0.000"
+            assert dialog.batch_table.item(0, 2).text() == "+0.100"
             assert dialog.batch_table.item(0, 3).text() == "2201.000"
             assert dialog.batch_table.item(2, 1).text() == "No valid point"
             assert dialog.table.rowCount() == 0
+            dialog.batch_table.setCurrentCell(0, 0)
+            assert dialog.table.rowCount() == 1
+            for button, status in ((dialog.apply_best, "Applied"), (dialog.restore, "Restored")):
+                assert button.isEnabled()
+                button.click()
+                assert not dialog.history.isEnabled()
+                assert dialog.write_worker.wait(5000)
+                app.processEvents()
+                assert not active_locks
+                assert dialog.batch_table.item(0, 1).text() == status
+                expected_delay = 10.1 if status == "Applied" else 10.0
+                assert all(values[groups[0].pv(device, "delay_set")] == expected_delay for device in DEVICES)
+            assert written == [(groups[0].element_id, 2200.75), (groups[0].element_id, 2200.0)]
         else:
             assert scanned == [groups[0].element_id]
             assert dialog.batch_table.item(2, 1).text() == "Not run"
             if outcome == "RESTORE_FAILED":
                 assert dialog.batch_table.item(0, 1).text() == "Restore failed"
                 assert "RESTORE FAILED" in dialog.machine_state.text()
+                assert dialog.restore.isEnabled() and not dialog.apply_best.isEnabled()
             else:
                 assert dialog.batch_table.item(0, 1).text() == "Cancelled"
                 assert not dialog.isVisible()

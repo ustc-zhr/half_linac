@@ -2,14 +2,116 @@ from __future__ import annotations
 
 import csv
 import json
+import math
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Mapping
+
+from .model import DEVICES
+from .scan import TimingEnergyScanPoint, select_best_point
+
+
+@dataclass(frozen=True)
+class TimingEnergyScanHistory:
+    path: Path
+    group: str
+    machine_id: str
+    backend: str
+    created_at: str
+    status: str
+    message: str
+    points: tuple[TimingEnergyScanPoint, ...]
+    best_point: TimingEnergyScanPoint | None
+
+
+def saved_scan_files(directory: Path) -> list[Path]:
+    files = {path.stem: path for path in directory.glob("linked_timing_energy_scan_*.csv")}
+    files.update((path.stem, path) for path in directory.glob("linked_timing_energy_scan_*.json"))
+    return sorted(files.values())
+
+
+def _history_number(value: Any) -> float | None:
+    if value in (None, ""):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _history_point(row: Mapping[str, Any], index: int) -> TimingEnergyScanPoint:
+    if not isinstance(row, Mapping):
+        raise ValueError("Invalid scan point.")
+    offset = _history_number(row.get("offset_us"))
+    if offset is None:
+        raise ValueError("A scan point is missing its timing offset.")
+    readbacks = row.get("readbacks_us")
+    if readbacks is None:
+        readbacks = {device: row.get(f"{device}_readback_us") for device in DEVICES}
+    if not isinstance(readbacks, Mapping):
+        raise ValueError("Invalid scan point readbacks.")
+    error = _history_number(row.get("energy_standard_error_mev"))
+    if error is not None and error < 0:
+        raise ValueError("Scan point has a negative energy standard error.")
+    return TimingEnergyScanPoint(
+        index=index,
+        acquisition_index=index,
+        offset_us=offset,
+        status=str(row.get("status") or ""),
+        targets_us={},
+        readbacks_us={
+            device: number for device in DEVICES
+            if (number := _history_number(readbacks.get(device))) is not None
+        },
+        search_low_mev=math.nan,
+        search_high_mev=math.nan,
+        matched_energy_mev=_history_number(row.get("matched_energy_mev")),
+        energy_setpoint_mev=_history_number(row.get("energy_setpoint_mev")),
+        energy_standard_error_mev=error,
+        brightness=_history_number(row.get("brightness")),
+        message=str(row.get("message") or ""),
+    )
+
+
+def load_scan_history(path: Path) -> TimingEnergyScanHistory:
+    if path.suffix.lower() == ".json":
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict) or payload.get("schema_version") != TimingEnergyScanLog.SCHEMA:
+            raise ValueError("This file is missing the linked timing scan schema.")
+        rows = payload.get("points")
+        recorded_best = payload.get("best_point")
+    else:
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            reader = csv.DictReader(stream)
+            if not {"event", "group", "offset_us", "matched_energy_mev"}.issubset(reader.fieldnames or ()):
+                raise ValueError("This file is missing the linked timing scan columns.")
+            rows = []
+            payload = {}
+            for row in reader:
+                if not payload or row["event"] == "result":
+                    payload = row
+                if row["event"] == "point":
+                    rows.append(row)
+        recorded_best = None
+    if not isinstance(rows, list) or not payload.get("group"):
+        raise ValueError("This file is missing its scan group or points.")
+    points = tuple(_history_point(row, index) for index, row in enumerate(rows))
+    return TimingEnergyScanHistory(
+        path=path,
+        group=str(payload["group"]),
+        machine_id=str(payload.get("machine_id") or ""),
+        backend=str(payload.get("backend") or ""),
+        created_at=str(payload.get("created_at") or payload.get("timestamp") or ""),
+        status=str(payload.get("status") or "INCOMPLETE"),
+        message=str(payload.get("message") or ""),
+        points=points,
+        best_point=_history_point(recorded_best, 0) if recorded_best else select_best_point(points),
+    )
 
 
 class TimingEnergyScanLog:
     """Immediately flushed point log and final linked-scan JSON summary."""
 
+    SCHEMA = "linked_timing_energy_scan_v1"
     FIELDNAMES = (
         "timestamp",
         "event",
@@ -121,7 +223,7 @@ class TimingEnergyScanLog:
             message=result.get("message"),
         )
         payload = {
-            "schema_version": "linked_timing_energy_scan_v1",
+            "schema_version": self.SCHEMA,
             "created_at": self._timestamp(),
             **self.metadata,
             **dict(result),
@@ -132,21 +234,22 @@ class TimingEnergyScanLog:
         )
 
     @classmethod
-    def append_apply(
+    def append_action(
         cls,
         csv_path: str | Path,
         json_path: str | Path,
         metadata: Mapping[str, Any],
+        event: str,
         result: Mapping[str, Any],
     ) -> None:
         csv_path = Path(csv_path)
         with csv_path.open("a", encoding="utf-8", newline="") as stream:
             csv.DictWriter(stream, fieldnames=cls.FIELDNAMES).writerow(
-                cls._row(metadata, "apply", result)
+                cls._row(metadata, event, result)
             )
         path = Path(json_path)
         payload = json.loads(path.read_text(encoding="utf-8"))
-        payload["apply"] = {
+        payload[event] = {
             "recorded_at": cls._timestamp(),
             **dict(result),
         }

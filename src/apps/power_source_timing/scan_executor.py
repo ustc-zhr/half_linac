@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -35,6 +36,7 @@ from .scan import (
     TimingEnergyScanResult,
     TimingEnergyScanner,
     TimingEnergyScanSettings,
+    delay_targets,
 )
 from .scan_log import TimingEnergyScanLog
 
@@ -104,12 +106,17 @@ class TimingEnergyScanExecutor:
         self.scan = dict(request.scan)
         self.point_measurement = dict(request.point_measurement)
         self._match_count = 0
-        self._created_image_pv = False
-        if hasattr(request.image_pv, "get"):
-            self.image_pv = request.image_pv
-        else:
-            self.image_pv = PV(str(request.image_pv))
-            self._created_image_pv = True
+        self._log_metadata = {
+            "machine_id": request.context.machine.id,
+            "backend": request.context.control_backend.name,
+            "group": request.group.element_id,
+        }
+
+    def _prepare_imaging(self) -> None:
+        request = self.request
+        self.image_pv = request.image_pv
+        if not hasattr(self.image_pv, "get"):
+            self.image_pv = PV(str(self.image_pv))
         self.acquisition = ScreenImageAcquisition(
             self.image_pv,
             request.image_shape,
@@ -122,12 +129,6 @@ class TimingEnergyScanExecutor:
                 self.scan.get("beam_presence_min_area_px", 50)
             ),
         )
-        self._log_metadata = {
-            "machine_id": request.context.machine.id,
-            "backend": request.context.control_backend.name,
-            "group": request.group.element_id,
-        }
-
     def run(self) -> TimingEnergyScanResult:
         timing_lock = None
         energy_lock = None
@@ -161,6 +162,7 @@ class TimingEnergyScanExecutor:
                 )
                 energy_lock.acquire()
             self._verify_triggers_enabled()
+            self._prepare_imaging()
             runs_dir = self.runs_dir
             if runs_dir is None:
                 runs_dir = resolve_app_runtime_paths(
@@ -229,7 +231,7 @@ class TimingEnergyScanExecutor:
                 energy_lock.release()
             if timing_lock is not None:
                 timing_lock.release()
-            if self._created_image_pv:
+            if not hasattr(self.request.image_pv, "get") and hasattr(self, "image_pv"):
                 try:
                     self.image_pv.disconnect()
                 except Exception:
@@ -618,94 +620,114 @@ class TimingEnergyScanExecutor:
                 len(self.request.settings.offsets()),
             )
 
-    def apply_best(
-        self,
-        result: TimingEnergyScanResult,
-    ) -> dict[str, Any]:
-        if result.status != "DONE":
-            raise RuntimeError("Only a completed scan can apply its best point.")
-        if not result.timing_restored or not result.energy_restored:
-            raise RuntimeError(
-                "Apply Best is disabled because scan-start state was not restored."
-            )
-        best = result.best_point
-        if best is None or best.energy_setpoint_mev is None:
-            raise RuntimeError("No valid best point is available.")
-
+    def _write_locks(self, stack: ExitStack, operation: str) -> None:
         require_workflow_write_allowed(
-            self.request.context,
-            "power_source_timing",
-            "Apply Linked Timing Energy Best",
+            self.request.context, "power_source_timing", operation
         )
-        timing_lock = None
-        energy_lock = None
-        payload: dict[str, Any]
-        try:
-            if self.manage_locks:
-                timing_lock = TimingControlLock.for_machine(
-                    self.request.context.machine.id,
-                    {
-                        "app": "power_source_timing",
-                        "operation": "Apply Linked Timing Energy Best",
-                    },
-                )
-                timing_lock.acquire()
-                energy_lock = EnergyControlLock.for_machine(
-                    self.request.context.machine.id,
-                    {
-                        "app": "power_source_timing",
-                        "operation": "Apply Linked Timing Energy Best",
-                    },
-                )
-                energy_lock.acquire()
-            self.callbacks.state("Applying best point")
-            readbacks = self.set_delays(best.targets_us)
-            if self.request.settings.timing_settle_time_s:
-                time.sleep(self.request.settings.timing_settle_time_s)
-            self.set_energy(float(best.energy_setpoint_mev))
-            payload = {
-                "status": "APPLIED",
-                "offset_us": best.offset_us,
-                "targets_us": dict(best.targets_us),
-                "readbacks_us": dict(readbacks),
-                "matched_energy_mev": best.matched_energy_mev,
-                "energy_setpoint_mev": best.energy_setpoint_mev,
-            }
-        except Exception as exc:
-            rollback_errors = {}
-            try:
-                self.set_delays(result.initial_delays_us)
-            except Exception as rollback_exc:
-                rollback_errors["timing"] = str(rollback_exc)
-            try:
-                if result.initial_energy_mev is not None:
-                    self.set_energy(result.initial_energy_mev)
-            except Exception as rollback_exc:
-                rollback_errors["energy"] = str(rollback_exc)
-            payload = {
-                "status": "APPLY_FAILED",
-                "message": str(exc),
-                "rollback_errors": rollback_errors,
-            }
-        finally:
-            if energy_lock is not None:
-                energy_lock.release()
-            if timing_lock is not None:
-                timing_lock.release()
+        if self.manage_locks:
+            machine = self.request.context.machine.id
+            metadata = {"app": "power_source_timing", "operation": operation}
+            stack.enter_context(TimingControlLock.for_machine(machine, metadata))
+            stack.enter_context(EnergyControlLock.for_machine(machine, metadata))
 
+    def _write_delays_and_settle(self, targets: Mapping[str, float]) -> dict[str, float]:
+        readbacks = self.set_delays(targets)
+        if self.request.settings.timing_settle_time_s:
+            time.sleep(self.request.settings.timing_settle_time_s)
+        return readbacks
+
+    def _restore_values(
+        self, targets: Mapping[str, float], energy: float | None
+    ) -> tuple[dict[str, float], dict[str, str]]:
+        readbacks = {}
+        errors = {}
+        try:
+            readbacks = self._write_delays_and_settle(targets)
+        except Exception as exc:
+            errors["timing"] = str(exc)
+        if energy is not None:
+            try:
+                self.set_energy(energy)
+            except Exception as exc:
+                errors["energy"] = str(exc)
+        return readbacks, errors
+
+    def _log_action(
+        self, result: TimingEnergyScanResult, event: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
         if result.csv_path and result.json_path:
             try:
-                TimingEnergyScanLog.append_apply(
-                    result.csv_path,
-                    result.json_path,
-                    self._log_metadata,
-                    payload,
+                TimingEnergyScanLog.append_action(
+                    result.csv_path, result.json_path, self._log_metadata, event, payload
                 )
-            except Exception as exc:
-                payload["log_warning"] = (
-                    f"Apply result could not be logged: {exc}"
-                )
+            except (OSError, ValueError, TypeError) as exc:
+                payload["log_warning"] = f"Operation could not be logged: {exc}"
         return payload
+
+    def apply_best(self, result: TimingEnergyScanResult) -> dict[str, Any]:
+        if result.status != "DONE" or not (result.timing_restored and result.energy_restored):
+            raise RuntimeError("A completed scan with verified restoration is required.")
+        best = result.best_point
+        if best is None or best.status != "ok" or best.energy_setpoint_mev is None:
+            raise RuntimeError("No valid best point is available.")
+        targets = delay_targets(
+            best.targets_us, 0.0, minimum_us=self.request.settings.minimum_delay_us
+        )
+        energy = float(best.energy_setpoint_mev)
+        settings = self.request.settings
+        if not settings.energy_low_mev <= energy <= settings.energy_high_mev:
+            raise ValueError("Best energy setpoint is outside the scan limits.")
+
+        with ExitStack() as stack:
+            self._write_locks(stack, "Apply Linked Timing Energy Best")
+            self._verify_triggers_enabled()
+            previous_delays = self.read_delays()
+            previous_energy = self.read_energy()
+            energy_attempted = False
+            try:
+                self.callbacks.state("Applying best point")
+                readbacks = self._write_delays_and_settle(targets)
+                energy_attempted = True
+                self.set_energy(energy)
+                payload = {
+                    "status": "APPLIED",
+                    "offset_us": best.offset_us,
+                    "targets_us": targets,
+                    "readbacks_us": readbacks,
+                    "matched_energy_mev": best.matched_energy_mev,
+                    "energy_setpoint_mev": energy,
+                }
+            except Exception as exc:
+                _, rollback_errors = self._restore_values(
+                    previous_delays, previous_energy if energy_attempted else None
+                )
+                payload = {
+                    "status": "APPLY_FAILED",
+                    "message": str(exc),
+                    "rollback_errors": rollback_errors,
+                }
+            return self._log_action(result, "apply", payload)
+
+    def restore_initial(self, result: TimingEnergyScanResult) -> dict[str, Any]:
+        targets = delay_targets(
+            result.initial_delays_us, 0.0, minimum_us=self.request.settings.minimum_delay_us
+        )
+        energy = result.initial_energy_mev
+        if energy is None or not math.isfinite(energy):
+            raise ValueError("Scan-start energy is unavailable.")
+
+        with ExitStack() as stack:
+            self._write_locks(stack, "Restore Linked Timing Energy Scan")
+            readbacks, errors = self._restore_values(targets, energy)
+            return self._log_action(result, "manual_restore", {
+                "status": "RESTORE_FAILED" if errors else "RESTORED",
+                "targets_us": targets,
+                "readbacks_us": readbacks,
+                "energy_setpoint_mev": energy,
+                "timing_restored": "timing" not in errors,
+                "energy_restored": "energy" not in errors,
+                "message": " · ".join(f"{name}: {error}" for name, error in errors.items()),
+            })
 
 
 def run_timing_energy_batch(
