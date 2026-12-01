@@ -136,6 +136,12 @@ TWISS_TRANSPORT_TOOLTIP = (
     "interior boundary condition. RF acceleration is included; particle tracking "
     "and wakefields are disabled."
 )
+TWISS_PLOT_METRICS = {
+    "beta": ("β", "m", "beta"),
+    "sqrt_beta": ("√β", "m¹⁄²", "beta"),
+    "alpha": ("α", "", "alpha"),
+    "gamma": ("γ", "m⁻¹", "gamma"),
+}
 
 HEADER_ACTION_HEIGHT = 32
 LEAST_SQUARES_REQUIRED_RANK = 3
@@ -479,6 +485,13 @@ def _twiss_from_transfer_matrix(matrix, twiss0, plane="xplane"):
         "alpha": alpha,
         "gamma": gamma,
     }
+
+
+def _twiss_plot_value(metric, value):
+    value = float(value)
+    if metric == "sqrt_beta":
+        return math.sqrt(value) if value >= 0 else math.nan
+    return value
 
 
 def _plane_transfer_matrix_summary(matrix, plane="xplane"):
@@ -1267,13 +1280,13 @@ class myWindow(QWidget,Ui_Form):
         self.twiss_metric_group.setExclusive(True)
         self.twiss_metric_buttons = {}
         self.twiss_plot_metric = "beta"
-        for metric, label in (("beta", "β"), ("alpha", "α"), ("gamma", "γ")):
+        for metric, (label, _, _) in TWISS_PLOT_METRICS.items():
             button = QPushButton(label, self.twiss_plot_card)
             button.setCheckable(True)
-            button.setFixedWidth(40)
+            button.setFixedWidth(46 if metric == "sqrt_beta" else 40)
             button.setProperty("compact", True)
             button.setProperty("twissMetric", True)
-            button.setToolTip(f"Plot {metric} along the selected model path.")
+            button.setToolTip(f"Plot {label} along the selected model path.")
             button.clicked.connect(
                 lambda _checked=False, selected=metric: self._select_twiss_plot_metric(selected)
             )
@@ -2225,12 +2238,8 @@ class myWindow(QWidget,Ui_Form):
         widget.axes.grid(alpha=0.75, linestyle="--", color=palette["plot_grid"])
 
     def _style_twiss_plot_axes(self, metric):
-        labels = {
-            "beta": "β (m)",
-            "alpha": "α",
-            "gamma": "γ (m⁻¹)",
-        }
-        self._style_axes(self.twiss_plot_widget, ylabel=labels[metric])
+        symbol, unit, _ = TWISS_PLOT_METRICS[metric]
+        self._style_axes(self.twiss_plot_widget, ylabel=f"{symbol} ({unit})" if unit else symbol)
         self.twiss_plot_widget.axes.tick_params(labelbottom=False)
 
         palette = self._palette()
@@ -2261,7 +2270,7 @@ class myWindow(QWidget,Ui_Form):
             self.twiss_plot_widget.canvas.draw_idle()
 
     def _select_twiss_plot_metric(self, metric):
-        if metric not in {"beta", "alpha", "gamma"}:
+        if metric not in self.twiss_metric_buttons:
             return
         self.twiss_plot_metric = metric
         self.twiss_metric_buttons[metric].setChecked(True)
@@ -2296,7 +2305,8 @@ class myWindow(QWidget,Ui_Form):
 
         palette = self._palette()
         distances = np.asarray([row["distance_m"] for row in rows], dtype=float)
-        values = np.asarray([row[metric] for row in rows], dtype=float)
+        _, _, field = TWISS_PLOT_METRICS[metric]
+        values = [_twiss_plot_value(metric, row[field]) for row in rows]
         axes = self.twiss_plot_widget.axes
         axes.clear()
         self.twiss_lattice_axes.clear()
@@ -2304,7 +2314,7 @@ class myWindow(QWidget,Ui_Form):
         if self.twiss_design_checkbox.isChecked() and design_rows:
             axes.plot(
                 [row["distance_m"] for row in design_rows],
-                [row[metric] for row in design_rows],
+                [_twiss_plot_value(metric, row[field]) for row in design_rows],
                 color=palette["muted_fg"],
                 linewidth=1.4,
                 linestyle="--",
@@ -2328,8 +2338,8 @@ class myWindow(QWidget,Ui_Form):
                 float(source_row["distance_m"])
                 - float(source_row.get("element_length_m", 0.0)),
             )
-            source_value = float(
-                (self.latest_twiss_summary or {}).get(f"{metric}0", source_row[metric])
+            source_value = _twiss_plot_value(
+                metric, (self.latest_twiss_summary or {}).get(f"{field}0", source_row[field])
             )
             axes.axvline(
                 source_distance,
@@ -2491,12 +2501,12 @@ class myWindow(QWidget,Ui_Form):
 
     @staticmethod
     def _format_twiss_profile_point(row, metric):
-        symbols = {"beta": "β", "alpha": "α", "gamma": "γ"}
-        units = {"beta": "m", "alpha": "", "gamma": "m⁻¹"}
-        suffix = f" {units[metric]}" if units[metric] else ""
+        symbol, unit, field = TWISS_PLOT_METRICS[metric]
+        suffix = f" {unit}" if unit else ""
+        value = _twiss_plot_value(metric, row[field])
         text = (
             f"{row['element_name']} · {row['distance_m']:.3f} m · "
-            f"{symbols[metric]} = {row[metric]:.5g}{suffix}"
+            f"{symbol} = {value:.5g}{suffix}"
         )
         k1 = float(row.get("element_k1_m2", float("nan")))
         if math.isfinite(k1):

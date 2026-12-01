@@ -390,6 +390,37 @@ class WidthMethodTests(unittest.TestCase):
         self.assertTrue(w.beam_size_source_combo.isEnabled())
         self.assertTrue(w.save_raw_frames_checkbox.isEnabled())
 
+    def test_sqrt_beta_view_uses_consistent_values_for_curves_marker_and_hover(self):
+        w = self.window
+        w.latest_twiss_profile = (
+            {'element_name': 'QT02', 'distance_m': 1.0, 'element_length_m': 0.4, 'beta': 25.0},
+            {'element_name': 'PRF08', 'distance_m': 3.0, 'beta': 36.0},
+        )
+        w.latest_twiss_design_profile = (
+            {'distance_m': 1.0, 'beta': 16.0},
+            {'distance_m': 3.0, 'beta': 9.0},
+        )
+        w.latest_twiss_summary = {'source_element': 'QT02', 'beta0': 100.0}
+        axes = w.twiss_plot_widget.axes
+        self.assertTrue(w.twiss_metric_buttons['beta'].isChecked())
+
+        w.twiss_metric_buttons['sqrt_beta'].click()
+
+        self.assertEqual(axes.get_ylabel(), '√β (m¹⁄²)')
+        lines = {line.get_label(): line for line in axes.lines}
+        np.testing.assert_allclose(lines['Current K₁ model'].get_ydata(), [5.0, 6.0])
+        np.testing.assert_allclose(lines['Design lattice'].get_ydata(), [4.0, 3.0])
+        marker = next(c for c in axes.collections if c.get_label() == 'Measurement: QT02')
+        np.testing.assert_allclose(marker.get_offsets(), [[0.6, 10.0]])
+        w._handle_twiss_plot_hover(SimpleNamespace(inaxes=axes, xdata=3.0))
+        self.assertIn('PRF08 · 3.000 m · √β = 6 m¹⁄²', w.twiss_plot_cursor_label.text())
+
+        w.twiss_metric_buttons['beta'].click()
+
+        self.assertEqual(axes.get_ylabel(), 'β (m)')
+        curve = next(line for line in axes.lines if line.get_label() == 'Current K₁ model')
+        np.testing.assert_allclose(curve.get_ydata(), [25.0, 36.0])
+
     def test_quad_scan_diagnostics_buttons_show_key_existing_information(self):
         w = self.window
         self.assertEqual(w.quad_scan_diagnostics_button.text(), 'Diagnostics…')
