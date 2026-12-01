@@ -903,6 +903,7 @@ class RFPhaseBatchHistoryDialog(QDialog):
     def __init__(self, history: BatchHistory, parent=None):
         super().__init__(parent)
         self.setModal(True)
+        self.setObjectName("batchHistoryDialog")
         self.setWindowTitle("Historical RF Crest Batch")
         self.resize(900, 520)
         layout = QVBoxLayout(self)
@@ -990,6 +991,7 @@ class RFPhaseBatchDialog(QDialog):
         self.worker = None
         self.close_when_done = False
         self.setModal(True)
+        self.setObjectName("rfCrestBatchDialog")
         self.setWindowTitle("RF Crest Batch")
         self.resize(1120, 650)
         layout = QVBoxLayout(self)
@@ -1135,6 +1137,7 @@ class RFPhaseBatchDialog(QDialog):
             "View Historical RF Crest Batch",
             str(start),
             "RF Crest Batch (batch.json);;JSON files (*.json)",
+            options=QFileDialog.DontUseNativeDialog,
         )
         if not path:
             return
