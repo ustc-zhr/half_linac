@@ -1236,13 +1236,17 @@ class OptimizationDialog(QDialog):
             page.initial_points_per_end.setEnabled(not busy and not self.fault)
             page.ict1_enabled.setEnabled(not busy and not self.fault and not page.read_only)
             page.ict1_limit.setEnabled(page.ict1_enabled.isEnabled() and page.ict1_enabled.isChecked())
+            resuming = bool(state and state["status"] in {"paused", "recovery_required", "restore_failed"})
+            page.shadow_enabled.setEnabled(not busy and not self.fault and not page.read_only and not resuming)
+            page.shadow_calibration.setEnabled(page.shadow_enabled.isEnabled() and page.shadow_enabled.isChecked())
             recovery_needed=bool(state and state.get("restoration_status") in {"failed","pending"})
             runnable = not busy and not self.fault and self.host.machine_type == "real" and not page.read_only and not recovery_needed
             page.clear_button.setEnabled(not busy and not self.fault)
             self.start_button.setEnabled(runnable)
             self.start_button.setText("Continue InfoBAX" if state and state["status"] == "paused" else "Start InfoBAX")
-            self.stop_button.setEnabled(bool(page.busy() and page.worker.action == "run"))
-            self.pause_button.setEnabled(self.stop_button.isEnabled())
+            measuring = bool(page.busy() and page.worker.action == "run")
+            self.stop_button.setEnabled(measuring or page.shadow_timer.isActive())
+            self.pause_button.setEnabled(measuring)
             self.apply_button.setEnabled(bool(not busy and not self.fault and page.workflow and page.workflow.confirmed
                                               and page.workflow.restoration_status == "succeeded"))
             self.restore_button.setEnabled(bool(not busy and state and state.get("initial") and not page.read_only))
@@ -1635,6 +1639,7 @@ class OptimizationDialog(QDialog):
             self.error(exc)
 
     def shutdown(self):
+        self.infobax_page.stop_shadow()
         if self.reader and self.reader.isRunning():
             self.close_pending = True
             self.reader.requestInterruption()

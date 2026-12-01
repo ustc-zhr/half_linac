@@ -8,7 +8,7 @@ from queue import Queue, Empty
 from threading import Event
 from uuid import uuid4
 
-from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtCore import QCoreApplication, QTimer, Qt, pyqtSignal
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
     QCheckBox, QSpinBox, QPushButton, QTableWidget, QTableWidgetItem, QHeaderView,
     QMessageBox, QFileDialog, QAbstractItemView)
@@ -18,6 +18,7 @@ from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg
 from half_linac.src.shared.machine_profile import resolve_app_runtime_paths
 from .charge_limit_control import ChargeLimitControl, format_charge_limit
 from .control import emittance_lock
+from .infobax_decision_loss import DecisionLossShadow, SHADOW_DIRECTORY, read_json
 from .infobax_gui import WorkflowWorker
 from .infobax_framework import archived_variables, build_framework_workflow, load_framework_recovery
 from .infobax_workflow import (
@@ -107,6 +108,11 @@ class InfoBAXPage(QWidget):
         self.saved=None
         self.read_only=False
         self.error=None
+        self.shadow = self.shadow_profile = None
+        self.shadow_host_finished = False
+        self.shadow_timer = QTimer(self, interval=250)
+        self.shadow_timer.timeout.connect(self.poll_shadow)
+        QCoreApplication.instance().aboutToQuit.connect(self.stop_shadow)
         box=QVBoxLayout(self)
         row=QHBoxLayout()
         row.addWidget(QLabel("Posterior"))
@@ -155,6 +161,19 @@ class InfoBAXPage(QWidget):
         charge_row.addWidget(self.ict1_limit)
         charge_row.addStretch()
         box.addLayout(charge_row)
+        shadow_row = QHBoxLayout()
+        self.shadow_enabled = QCheckBox("决策损失旁路")
+        self.shadow_enabled.setToolTip("使用已提交的观测进行 B28–B32 推断，建议记录在运行目录中。")
+        self.shadow_calibration = QPushButton("选择标定文件…")
+        self.shadow_calibration.setEnabled(False)
+        self.shadow_status = QLabel()
+        self.shadow_status.setWordWrap(True)
+        self.shadow_enabled.toggled.connect(self.shadow_selection_changed)
+        self.shadow_calibration.clicked.connect(self.choose_shadow_calibration)
+        shadow_row.addWidget(self.shadow_enabled)
+        shadow_row.addWidget(self.shadow_calibration)
+        shadow_row.addWidget(self.shadow_status, 1)
+        box.addLayout(shadow_row)
         self.note=QLabel();self.note.setWordWrap(True);box.addWidget(self.note)
         self.proposal=QLabel("Baseline: full scan → endpoint initialization → model-selected queries → full verification")
         self.proposal.setWordWrap(True);box.addWidget(self.proposal)
@@ -210,6 +229,65 @@ class InfoBAXPage(QWidget):
         if self.workflow is not None and not self.busy(): self.workflow.confirmed=False
         self.dialog.update_buttons()
 
+    def choose_shadow_calibration(self):
+        path, _ = QFileDialog.getOpenFileName(self, "选择决策损失标定文件",
+                                              str(self.shadow_profile or ""), "JSON (*.json)")
+        if path:
+            self.shadow_profile = Path(path)
+            self.shadow_selection_changed()
+
+    def shadow_selection_changed(self):
+        self.shadow_calibration.setEnabled(self.shadow_enabled.isEnabled() and self.shadow_enabled.isChecked())
+        self.shadow_status.setText(self.shadow_profile.name if self.shadow_enabled.isChecked() and self.shadow_profile else "")
+
+    def start_shadow(self, run_dir, context, *, resume):
+        self.stop_shadow()
+        self.shadow = None
+        self.shadow_host_finished = False
+        path = run_dir / SHADOW_DIRECTORY / "profile.json"
+        if not (path.is_file() if resume else self.shadow_enabled.isChecked()):
+            self.shadow_status.clear()
+            return
+        try:
+            self.shadow = DecisionLossShadow(run_dir / InfoBAXWorkflow.filename, profile_path=self.shadow_profile,
+                                             machine=context.profile.machine.id, backend=context.control_backend.name,
+                                             resume=resume)
+        except Exception as exc:
+            self.shadow_status.setText(f"旁路启动失败 · {exc}")
+            return
+        self.shadow_status.setText(self.shadow.message)
+        self.shadow_timer.start()
+
+    def poll_shadow(self):
+        if self.shadow is None:
+            return
+        self.shadow.tick(host_finished=self.shadow_host_finished)
+        self.shadow_status.setText(self.shadow.message)
+        if self.shadow.done:
+            self.shadow_timer.stop()
+            self.dialog.update_buttons()
+
+    def stop_shadow(self, *, pause=False):
+        self.shadow_timer.stop()
+        if self.shadow is not None and not self.shadow.done:
+            self.shadow.stop("paused" if pause else "stopped",
+                             "Decision-loss shadow paused" if pause else "Decision-loss shadow stopped")
+            self.shadow_status.setText(self.shadow.message)
+
+    def load_shadow_archive(self, run_dir):
+        self.stop_shadow()
+        self.shadow = None
+        archive = run_dir / SHADOW_DIRECTORY
+        self.shadow_profile = None
+        self.shadow_enabled.setChecked((archive / "profile.json").is_file())
+        try:
+            status = read_json(archive / "status.json")
+        except (ValueError, OSError):
+            self.shadow_status.clear()
+        else:
+            message = status.get("message") if isinstance(status, dict) else None
+            self.shadow_status.setText(message if isinstance(message, str) else "")
+
     def start(self):
         d=self.dialog
         try:
@@ -225,6 +303,8 @@ class InfoBAXPage(QWidget):
                 raise ValueError("Initial K1 points per end cannot exceed the number of K1 candidates")
             state=self.state()
             resume=bool(state and state["status"] in {"paused","recovery_required","restore_failed"})
+            if not resume and self.shadow_enabled.isChecked() and self.shadow_profile is None:
+                raise ValueError("请先选择决策损失旁路的标定文件")
             if state and state.get("restoration_status")=="failed" and self.workflow is not None:
                 raise ValueError("Restore Initial before starting another run")
             root=resolve_app_runtime_paths(Path(__file__).parent,d.host.app_context)["runs_dir"]
@@ -237,6 +317,7 @@ class InfoBAXPage(QWidget):
                 current_candidate_count=self.current_candidate_count.value(),initial_points_per_end=self.initial_points_per_end.value(),
                 solenoid_settle=d.solenoid_settle.value(),resume=resume,parent=self,
                 ict1_constraint=ict1_constraint))
+            self.start_shadow(run_dir, paras.app_context, resume=resume)
         except Exception as exc: d.error(str(exc))
 
     def launch(self,worker):
@@ -285,6 +366,8 @@ class InfoBAXPage(QWidget):
 
     def stop(self,pause=False):
         if self.busy(): self.worker.stop(pause=pause);self.cancel_scan()
+        self.stop_shadow(pause=pause)
+        self.dialog.update_buttons()
 
     def format_current(self, current, names):
         if isinstance(current, (list, tuple)):
@@ -359,6 +442,9 @@ class InfoBAXPage(QWidget):
         if self.workflow:self.workflow.confirmed=False
 
     def finished(self):
+        if self.worker.action == "run":
+            self.shadow_host_finished = True
+            self.poll_shadow()
         self.render()
         state=self.state()
         self.dialog.fault=bool(state and state["restoration_status"] in {"failed","pending"})
@@ -392,6 +478,7 @@ class InfoBAXPage(QWidget):
             data=json.loads(Path(path).read_text())
             if data.get("schema") not in FRAMEWORK_WORKFLOW_SCHEMAS | {"half_infobax_workflow_v1"}:raise ValueError("Unsupported InfoBAX archive")
             self.workflow=None;self.saved=dict(data,run_dir=str(Path(path).parent))
+            self.load_shadow_archive(Path(path).parent)
             self.read_only=data["schema"] not in FRAMEWORK_WORKFLOW_SCHEMAS
             if not self.read_only and (data["restoration_status"] in {"pending","failed"}
                     or any(a["state"]=="pending" for a in data.get("actions",[]))):
@@ -428,6 +515,10 @@ class InfoBAXPage(QWidget):
     def clear_archive(self):
         if not self.busy() and not self.dialog.fault:
             self.workflow=self.saved=None;self.read_only=False;self.table.setRowCount(0)
+            self.stop_shadow()
+            self.shadow = self.shadow_profile = None
+            self.shadow_enabled.setChecked(False)
+            self.shadow_status.clear()
             self.axes.clear();self.style_plot();self.canvas.draw_idle()
             self.posterior.setText("Best-workpoint probabilities: —")
             self.proposal.setText("Baseline → initialization → model-selected queries → full verification")

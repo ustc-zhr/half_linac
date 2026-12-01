@@ -27,7 +27,11 @@ class Model:
         m=np.eye(6);m[0,1]=float(k1 or 0);m[2,3]=float(k1 or 0);return m
 
 
-class FrameworkTests(unittest.TestCase):
+class FrameworkHarness(unittest.TestCase):
+    quad = "QT02"
+    screen_name = "PRF07"
+    steps = 3
+    frames_per_point = 3
     @classmethod
     def setUpClass(cls):cls.app=QApplication.instance() or QApplication([])
 
@@ -35,7 +39,7 @@ class FrameworkTests(unittest.TestCase):
         self.temp=TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         self.pv_reads=[];self.pv_writes=[];self.frame=0
         self.context=load_app_context('emit_measure',machine_id='half',control_backend='real')
-        self.q,self.screen='QT02','PRF07'
+        self.q,self.screen=self.quad,self.screen_name
         self.pvs={key:resolve_channel(self.context,e,ch) for key,e,ch in (
             ('sol','SS01','current_set'),('sol_rb','SS01','current_readback'),
             ('sol2','SS02','current_set'),('sol2_rb','SS02','current_readback'),
@@ -78,8 +82,8 @@ class FrameworkTests(unittest.TestCase):
         paras.flag_pixel_shape=(64,64);paras.flag_image_extent=(-3.2,3.2,-3.2,3.2)
         paras.flag_image_flip_y=False;paras.flagExposurePV=None;paras.flagSigxPV=paras.flagSigyPV=None
         paras.roi=paras.background_image=None;paras.fit_vmin=None
-        paras.k1_from=-1.;paras.k1_end=1.;paras.k1_steps=3;paras.k1_mode='absolute';paras.k1_unit='1/m^2'
-        paras.samples=3;paras.settle_time=paras.sample_interval=0.;paras.EnergyMeV=225.
+        paras.k1_from=-1.;paras.k1_end=1.;paras.k1_steps=self.steps;paras.k1_mode='absolute';paras.k1_unit='1/m^2'
+        paras.samples=self.frames_per_point;paras.settle_time=paras.sample_interval=0.;paras.EnergyMeV=225.
         paras.scan_strategy='grid';paras.adaptive_config=None;paras.model_line='TEST';paras.recal=False
         paras.scan_metadata={};paras.defer_measurement_prepare=True
         self.paras=paras
@@ -129,12 +133,83 @@ class FrameworkTests(unittest.TestCase):
             self.dialog.start()
             self.complete()
 
+@unittest.skipUnless(sys.platform == "linux", "Decision-loss subprocess requires Linux")
+class ShadowFrameworkTests(FrameworkHarness):
+    quad = "QL13"
+    screen_name = "PRF04"
+    steps = 15
+    frames_per_point = 4
+
+    def complete(self):
+        self.pump(lambda: not self.page.busy() and self.dialog.start_button.isEnabled(), timeout=45)
+
+    def test_shadow_in_the_info_bax_page(self):
+        from half_linac.src.apps.emit_measure import infobax_decision_loss as sidecar
+        from half_linac.src.optimization.infobax import InfoBAXConfig
+        from test_emit_decision_loss_shadow import FAKE_WORKER
+
+        numerical = InfoBAXConfig(outer_fantasies=4, inner_samples=32, batch_count=2,
+                                  direct_prior_samples=64, summary_samples=64)
+        patch("half_linac.src.apps.emit_measure.infobax_workflow.InfoBAXConfig",
+              return_value=numerical).start()
+
+        self.page.current_candidate_count.setValue(7)
+        self.page.active.setValue(11)
+        self.assertFalse(self.page.shadow_enabled.isChecked())
+        self.dialog.start()
+        self.complete()
+        baseline = self.page.workflow
+        self.assertEqual(baseline.status, "completed", baseline.error)
+        baseline_writes = self.pv_writes[:]
+        state = baseline.payload()
+        config = state["config"]
+        contract = json.loads(config["settings_json"])["measurement_contract"]
+        directory = Path(self.temp.name)
+        profile = directory / "calibration.json"
+        sidecar.write_json(profile, dict(
+            schema=sidecar.PROFILE_SCHEMA, research_commit=sidecar.RESEARCH_COMMIT,
+            research_checkout=str(directory), machine="half", backend="real", plane="x", variable="SS01",
+            current_bounds_a=[config["current_low"], config["current_high"]],
+            k1=config["scan_values"], projections=config["projections"], noise_std_mm2=[.01] * 15,
+            prior_location=[0., 0., 0.], master_seed=1234, measurement_contract=contract,
+            calibration=dict(kind="independent_scan", source_id="mock calibration", current_a=.42,
+                             scan_sha256="f" * 64),
+        ))
+        fake = directory / "fake.py"
+        fake.write_text(FAKE_WORKER)
+        self.frame = 0
+        self.pv_writes.clear()
+        self.page.shadow_enabled.setChecked(True)
+        with patch.object(main.QFileDialog, "getOpenFileName", return_value=(str(profile), "")):
+            self.page.shadow_calibration.click()
+        self.assertEqual(self.page.shadow_profile, profile)
+        with patch("half_linac.src.apps.emit_measure.infobax_page.DecisionLossShadow",
+                   side_effect=lambda *args, **kwargs: sidecar.DecisionLossShadow(*args, worker=fake, **kwargs)):
+            self.dialog.start()
+            self.complete()
+        self.assertEqual(self.page.workflow.status, "completed", self.page.workflow.error)
+        self.pump(lambda: self.page.shadow.done)
+        self.assertEqual(self.pv_writes, baseline_writes)
+        self.assertEqual(self.page.workflow.restoration_status, "succeeded")
+        self.assertEqual(self.page.workflow.payload()["core"], state["core"])
+        sidecar_dir = self.page.workflow.run_dir / sidecar.SHADOW_DIRECTORY
+        self.assertEqual(sidecar.read_json(sidecar_dir / "B32.json")["request"]["observations"],
+                         state["core"]["observations"])
+        self.assertEqual(self.page.shadow_status.text(), "B28–B32 recorded")
+        with patch.object(main.QFileDialog, "getOpenFileName", return_value=(str(baseline.path), "")):
+            self.page.load_run()
+        self.assertFalse(self.page.shadow_enabled.isChecked())
+        self.assertFalse((baseline.run_dir / sidecar.SHADOW_DIRECTORY).exists())
+
+
+class FrameworkTests(FrameworkHarness):
     def test_actual_scan_thread_full_loop_without_frame_id(self):
         self.page.active.setValue(5)
         self.dialog.start();self.complete()
         w=self.page.workflow
         self.assertIsNotNone(w,self.dialog.status.text())
         self.assertEqual(w.status,'completed',str(w.error))
+        self.assertFalse((w.run_dir / "decision_loss_shadow").exists())
         self.assertEqual(w.restoration_status,'succeeded')
         self.assertEqual(w.baseline_fit['source'],'existing_scan')
         self.assertEqual(w.verification_fit['source'],'existing_scan')
