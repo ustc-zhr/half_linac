@@ -1089,6 +1089,69 @@
       "group": "energy-setpoint"
     },
     {
+      "name": "L02_ENERGY",
+      "pv_name": "IN:L02:ENG",
+      "readback": "IN:L02:ENG",
+      "group": "energy-setpoint",
+      "note": "Q energy reference (MeV)"
+    },
+    {
+      "name": "L04_ENERGY",
+      "pv_name": "IN:L04:ENG",
+      "readback": "IN:L04:ENG",
+      "group": "energy-setpoint",
+      "note": "Q energy reference (MeV)"
+    },
+    {
+      "name": "L06_ENERGY",
+      "pv_name": "IN:L06:ENG",
+      "readback": "IN:L06:ENG",
+      "group": "energy-setpoint",
+      "note": "Q energy reference (MeV)"
+    },
+    {
+      "name": "L08_ENERGY",
+      "pv_name": "IN:L08:ENG",
+      "readback": "IN:L08:ENG",
+      "group": "energy-setpoint",
+      "note": "Q energy reference (MeV)"
+    },
+    {
+      "name": "L10_ENERGY",
+      "pv_name": "IN:L10:ENG",
+      "readback": "IN:L10:ENG",
+      "group": "energy-setpoint",
+      "note": "Q energy reference (MeV)"
+    },
+    {
+      "name": "L12_ENERGY",
+      "pv_name": "IN:L12:ENG",
+      "readback": "IN:L12:ENG",
+      "group": "energy-setpoint",
+      "note": "Q energy reference (MeV)"
+    },
+    {
+      "name": "L14_ENERGY",
+      "pv_name": "IN:L14:ENG",
+      "readback": "IN:L14:ENG",
+      "group": "energy-setpoint",
+      "note": "Q energy reference (MeV)"
+    },
+    {
+      "name": "L16_ENERGY",
+      "pv_name": "IN:L16:ENG",
+      "readback": "IN:L16:ENG",
+      "group": "energy-setpoint",
+      "note": "Q energy reference (MeV)"
+    },
+    {
+      "name": "L18_ENERGY",
+      "pv_name": "IN:L18:ENG",
+      "readback": "IN:L18:ENG",
+      "group": "energy-setpoint",
+      "note": "Q energy reference (MeV)"
+    },
+    {
       "name": "KLY01_voltage",
       "pv_name": "IN:PP:KLY01:setVoltageHVDC:ao",
       "readback": "IN:PP:KLY01:voltageHVDC:ai",
