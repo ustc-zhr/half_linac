@@ -98,6 +98,45 @@ def test_gui_runs_real_elegant_and_preserves_inputs(gui, tmp_path):
     assert window.history.count() == 2
 
 
+def test_qt02_what_if_loads_frozen_fit_runs_and_reopens(gui, tmp_path, monkeypatch):
+    from PyQt5.QtWidgets import QFileDialog
+
+    app, window = gui
+    fit = tmp_path / "frozen_fit.json"
+    fit.write_text(json.dumps({"rms4": {"x": {"fit_status": "valid", "physical_covariance": True,
+                                             "entrance_moments_si": [4e-8, 1e-9, 2e-10]}}}))
+    (tmp_path / "plan.json").write_text(json.dumps({
+        "model": "ELEGANT first-order uncoupled QT02 entrance to PRF08",
+        "scan": "example_QT02_PRF08", "energy_mev_archive_setting": 2200,
+        "calibration_k1_m2": [1.05, 1.25], "validation_k1_m2": [1.10, 1.14],
+    }))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (str(fit), ""))
+    window.mode.setCurrentIndex(window.mode.findData("what-if"))
+    assert window.what_if_form.isVisible() and not window.form.isVisible()
+    window._choose_what_if_fit()
+    window.current_k1.setText("1.12")
+    window.candidate_k1.setText("1.14")
+    window.run_button.click()
+    assert window.controller.busy and not window.what_if_form.isEnabled()
+    wait_for(app, lambda: not window.controller.busy)
+
+    assert window.controller.record["status"] == "complete", window.log.toPlainText()
+    result = window.current_archive["result"]
+    current, candidate = (result["cases"][key] for key in ("current", "candidate"))
+    assert (current["k1_m2"], candidate["k1_m2"]) == (1.12, 1.14)
+    assert result["delta_sigma_x_um"] == pytest.approx(1000 * (candidate["sigma_x_mm"] - current["sigma_x_mm"]))
+    assert result["delta_sigma_x_um"] != 0
+    assert "Predicted change" in window.result_banner.text()
+
+    fit.unlink()
+    window.history.setCurrentRow(0)
+    assert window.use_inputs_button.isEnabled()
+    window._use_archive_inputs()
+    assert window.mode.currentData() == "what-if"
+    assert window.current_k1.text() == "1.12"
+    assert window._current_request().beam.scan == "example_QT02_PRF08"
+
+
 @pytest.mark.parametrize("action", ["stop", "close"])
 def test_stop_and_close_clean_stubborn_descendants(gui, tmp_path, monkeypatch, action):
     app, window = gui

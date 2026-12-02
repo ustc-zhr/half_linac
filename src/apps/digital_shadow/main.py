@@ -41,6 +41,9 @@ from half_linac.src.shared.digital_shadow.particle_model import (
     SOURCE_LABELS, ParticleModelRequest,
 )
 from half_linac.src.shared.digital_shadow.pipeline import prepare_model
+from half_linac.src.shared.digital_shadow.what_if import (
+    FrozenHorizontalBeam, WHAT_IF_COMMAND, WHAT_IF_KIND, WHAT_IF_SCHEMA, WhatIfRequest,
+)
 from half_linac.src.shared.digital_shadow.vm_capture import build_vm_capture_plan
 from half_linac.src.shared.digital_shadow.real_capture import build_real_capture_plan, verify_real_evidence
 from half_linac.src.shared.digital_shadow.real_demo import demo_request
@@ -77,6 +80,7 @@ class DigitalShadowWindow(QMainWindow):
         self._particle_evidence_selection = (None, None)
         self._follow_state = None
         self._displayed_follow_run = None
+        self._what_if_beam = None
         self._dark = resolve_initial_theme() == "dark"
         self.setWindowTitle("HALF · Digital Shadow")
         self.resize(1360, 900)
@@ -135,6 +139,7 @@ class DigitalShadowWindow(QMainWindow):
         self.mode.addItem("Offline real capture demo · NO PV", "demo-real")
         self.mode.addItem("Real · capture once · READ ONLY", "run-real")
         self.mode.addItem("Offline particle model", "run-model")
+        self.mode.addItem("Offline what-if · QT02 → PRF08", WHAT_IF_COMMAND)
         self.import_button = QPushButton("Import request…", page)
         self.export_button = QPushButton("Export request…", page)
         self.example_button = QPushButton("Load VM example", page)
@@ -199,6 +204,7 @@ class DigitalShadowWindow(QMainWindow):
         input_layout.setContentsMargins(0, 0, 0, 0)
         input_layout.addWidget(self.form)
         self._build_particle_form(input_layout)
+        self._build_what_if_form(input_layout)
         scroll.setWidget(input_panel)
         result_panel = QWidget(splitter)
         result_layout = QVBoxLayout(result_panel)
@@ -254,6 +260,9 @@ class DigitalShadowWindow(QMainWindow):
         self.images_toggle.toggled.connect(self.image_results.setVisible)
         result_layout.addWidget(self.images_toggle)
         result_layout.addWidget(self.image_results)
+        self.what_if_spacer = QWidget(result_panel)
+        self.what_if_spacer.hide()
+        result_layout.addWidget(self.what_if_spacer, 1)
         self.comparison_source.currentIndexChanged.connect(self._show_comparison_rows)
         splitter.setSizes([500, 800])
         page_layout.addWidget(splitter, 1)
@@ -264,6 +273,38 @@ class DigitalShadowWindow(QMainWindow):
         self.example_button.clicked.connect(self.load_example)
         self.run_button.clicked.connect(self.run_task)
         self.stop_button.clicked.connect(self.controller.stop)
+
+    def _build_what_if_form(self, parent_layout):
+        self.what_if_form = QWidget(self)
+        fields = QFormLayout(self.what_if_form)
+        self.what_if_source = QLabel("Choose frozen_fit.json from a QT02 → PRF08 run", self.what_if_form)
+        self.what_if_source.setTextFormat(Qt.PlainText)
+        self.what_if_source.setWordWrap(True)
+        choose = QPushButton("Load frozen fit…", self.what_if_form)
+        choose.clicked.connect(self._choose_what_if_fit)
+        fields.addRow(choose, self.what_if_source)
+        self.current_k1 = QLineEdit(self.what_if_form)
+        self.candidate_k1 = QLineEdit(self.what_if_form)
+        fields.addRow("Current K₁ [m⁻²]", self.current_k1)
+        fields.addRow("Candidate K₁ [m⁻²]", self.candidate_k1)
+        parent_layout.addWidget(self.what_if_form, alignment=Qt.AlignTop)
+        self.what_if_input_spacer = QWidget(self)
+        parent_layout.addWidget(self.what_if_input_spacer, 1)
+
+    def _choose_what_if_fit(self):
+        archive_root = ROOT / "runs/qt02_prf08_validation"
+        path, _ = QFileDialog.getOpenFileName(self, "Load QT02 → PRF08 frozen fit",
+            str(archive_root if archive_root.is_dir() else ROOT / "runs"), "JSON files (*.json)")
+        if path:
+            try:
+                self._set_what_if_beam(FrozenHorizontalBeam.load(path))
+            except (ValueError, KeyError, TypeError, OSError) as error:
+                self._error(error)
+
+    def _set_what_if_beam(self, beam):
+        self._what_if_beam = beam
+        lower, upper = beam.scan_k1_range
+        self.what_if_source.setText(f"{beam.scan}\n{beam.energy_mev:g} MeV · archived K₁ {lower:g}–{upper:g} m⁻²")
 
     def _build_particle_form(self, parent_layout):
         self.particle_form = QWidget(self)
@@ -383,7 +424,12 @@ class DigitalShadowWindow(QMainWindow):
         self.run_button.setEnabled(not self.controller.busy)
 
     def _current_request(self):
-        if self.mode.currentData() != "run-model":
+        mode = self.mode.currentData()
+        if mode == WHAT_IF_COMMAND:
+            if self._what_if_beam is None:
+                raise ValueError("Load a frozen QT02 → PRF08 fit")
+            return WhatIfRequest(self._what_if_beam, self.current_k1.text(), self.candidate_k1.text())
+        if mode != "run-model":
             return self.form.request()
         scope = self.particle_scope.currentData()
         if scope in ("preinjector", "coupled"):
@@ -474,8 +520,11 @@ class DigitalShadowWindow(QMainWindow):
     def _mode_changed(self, *args):
         mode = self.mode.currentData()
         particle = mode == "run-model"
-        self.form.setVisible(not particle)
+        what_if = mode == WHAT_IF_COMMAND
+        self.form.setVisible(not (particle or what_if))
         self.particle_form.setVisible(particle)
+        self.what_if_form.setVisible(what_if)
+        self.what_if_input_spacer.setVisible(what_if)
         self.form.set_diagnostic_backend("real" if mode in {"demo-real", "run-real"} else "vm")
         for widget in (self.snapshot_label, self.snapshot_row, self.evidence_label, self.evidence_row):
             widget.setVisible(mode == "replay")
@@ -483,21 +532,25 @@ class DigitalShadowWindow(QMainWindow):
         self.runtime_row.setVisible(mode == "run-vm")
         self.run_button.setText({"run-vm": "Capture VM & predict", "run-real": "Read real PVs & predict",
                                  "demo-real": "Run offline real demo", "replay": "Run replay",
-                                 "run-model": "Run particle model"}[mode])
+                                 "run-model": "Run particle model", WHAT_IF_COMMAND: "Predict change"}[mode])
         self.run_button.setEnabled(not self.controller.busy)
-        self.example_button.setVisible(not particle)
+        self.example_button.setVisible(not (particle or what_if))
         self.example_button.setText("Load real demo" if mode in {"demo-real", "run-real"} else "Load VM example")
         label = {"run-vm": "VM capture", "run-real": "REAL PV READS · explicit action", "demo-real": "SYNTHETIC · NO PV",
-                 "replay": "Offline replay", "run-model": "Offline particle model"}[mode]
+                 "replay": "Offline replay", "run-model": "Offline particle model",
+                 WHAT_IF_COMMAND: "Offline QT02 → PRF08"}[mode]
         self.context_label.setText("HALF · ELEGANT · " + label + " · READ ONLY")
         self._image_options_changed()
         self._particle_options_changed()
+        if self.current_archive is None:
+            self._show_comparison_rows()
 
     def _image_options_changed(self, *args):
         mode = self.mode.currentData()
-        capture = mode not in ("replay", "run-model")
-        self.image_label.setVisible(mode != "run-model")
-        self.image_row.setVisible(mode != "run-model")
+        show_images = mode not in ("run-model", WHAT_IF_COMMAND)
+        capture = show_images and mode != "replay"
+        self.image_label.setVisible(show_images)
+        self.image_row.setVisible(show_images)
         self.save_images.setEnabled(capture)
         self.image_limit.setEnabled(capture and self.save_images.isChecked())
         show_background = capture and self.save_images.isChecked()
@@ -542,6 +595,14 @@ class DigitalShadowWindow(QMainWindow):
 
     def load_request_file(self, path):
         data = read_object(path)
+        if data.get("schema") == WHAT_IF_SCHEMA:
+            request = WhatIfRequest.from_dict(data)
+            self._set_what_if_beam(request.beam)
+            self.current_k1.setText(str(request.current_k1))
+            self.candidate_k1.setText(str(request.candidate_k1))
+            self.mode.setCurrentIndex(self.mode.findData(WHAT_IF_COMMAND))
+            self.status_label.setText("Offline what-if request loaded")
+            return
         if data.get("schema") == PARTICLE_REQUEST_SCHEMA:
             request = ParticleModelRequest.from_dict(data, base=Path(path).resolve().parent)
             self.mode.setCurrentIndex(self.mode.findData("run-model"))
@@ -566,7 +627,7 @@ class DigitalShadowWindow(QMainWindow):
             self.status_label.setText("Offline particle request loaded")
             return
         request = ShadowRequest.from_dict(data)
-        if self.mode.currentData() == "run-model":
+        if self.mode.currentData() in {"run-model", WHAT_IF_COMMAND}:
             self.mode.setCurrentIndex(self.mode.findData("replay"))
         self.form.load_request(request)
         self.status_label.setText(f"Request loaded · {request.beam_basis} · {request.beam_provenance}")
@@ -615,7 +676,7 @@ class DigitalShadowWindow(QMainWindow):
         try:
             mode = self.mode.currentData()
             request = self._current_request()
-            if mode != "run-model":
+            if mode not in {"run-model", WHAT_IF_COMMAND}:
                 prepare_model(self.context, request)
             if mode == "run-vm":
                 build_vm_capture_plan(self.context, request)
@@ -639,22 +700,25 @@ class DigitalShadowWindow(QMainWindow):
             self.images_toggle.hide()
             self.image_results.hide()
             self.image_results.setRowCount(0)
-            self._plot([])
             self.details.clear()
             self.current_archive = None
             self.comparison_hint.hide()
+            self._show_comparison_rows()
             self.result_title.setText("Running · result pending")
             if mode == "run-model":
                 engine = {"preinjector": "IMPACT-T", "coupled": "IMPACT-T → ELEGANT"}.get(request.scope)
                 banner = (f"{engine} · {IMPACT_VARIANT_LABELS[request.impact_variant]}" if engine
                           else SOURCE_LABELS[request.beam_source])
+            elif mode == WHAT_IF_COMMAND:
+                banner = f"Frozen horizontal entrance beam · {request.beam.scan}"
             else:
                 banner = f"{request.beam_basis} entrance beam · {request.beam_provenance}\nCompletion describes calculation and data alignment, not physical accuracy."
             self.result_banner.setText(banner)
             self.controller.start(request, Path(self.output_edit.text()).expanduser(), mode=mode,
                 snapshot_path=self.snapshot_edit.text(), evidence_path=self.evidence_edit.text().strip() or None,
                 runtime_json=self.runtime_edit.text().strip() or None,
-                save_images=mode not in ("replay", "run-model") and self.save_images.isChecked(), image_limit_gib=self.image_limit.value(),
+                save_images=mode not in ("replay", "run-model", WHAT_IF_COMMAND) and self.save_images.isChecked(),
+                image_limit_gib=self.image_limit.value(),
                 image_backgrounds=self.background_edit.text().strip() or None)
         except (ValueError, KeyError, TypeError, OSError) as error:
             self._error(error)
@@ -729,7 +793,7 @@ class DigitalShadowWindow(QMainWindow):
     def _job_state(self, state):
         busy = self.controller.busy
         self.comparison_source.setEnabled(not busy)
-        for widget in (self.form, self.particle_form, self.path_panel, self.mode, self.import_button,
+        for widget in (self.form, self.particle_form, self.what_if_form, self.path_panel, self.mode, self.import_button,
                        self.export_button, self.example_button, self.run_button):
             widget.setEnabled(not busy)
         self._particle_options_changed()
@@ -769,6 +833,22 @@ class DigitalShadowWindow(QMainWindow):
         backend = archive["backend"]
         source_label = "REAL SIMULATION" if _is_simulated_particle_capture(archive) else backend.upper()
         self.result_title.setText(f"{source_label} · {archive['status']} · {Path(directory).name} · archived result")
+        if _is_what_if(archive):
+            self.result_title.setText(f"QT02 → PRF08 · {archive['status']}")
+            summary = manifest.get("error", {}).get("message", "")
+            if archive["status"] == "complete" and result:
+                current, candidate = (result["cases"][key] for key in ("current", "candidate"))
+                summary = (f"Current K₁ {current['k1_m2']:g} m⁻² · σx {current['sigma_x_mm']:.5f} mm\n"
+                           f"Candidate K₁ {candidate['k1_m2']:g} m⁻² · σx {candidate['sigma_x_mm']:.5f} mm\n"
+                           f"Predicted change {result['delta_sigma_x_um']:+.1f} µm")
+            self.result_banner.setText(summary)
+            self.result_banner.setToolTip("")
+            self.images_toggle.hide()
+            self.image_results.hide()
+            self._show_comparison_rows()
+            self.details.setPlainText(json.dumps(archive, indent=2, ensure_ascii=False))
+            self.status_label.setText("Archive loaded · " + archive["status"])
+            return archive
         if manifest.get("kind") == PARTICLE_RUN_KIND or (archive.get("job") or {}).get("mode") == "run-model":
             request = archive.get("request") or {}
             source = SOURCE_LABELS.get(request.get("beam_source"), "Particle input")
@@ -858,13 +938,19 @@ class DigitalShadowWindow(QMainWindow):
 
     def _show_comparison_rows(self, *args):
         archive = self.current_archive or {}
+        what_if = _is_what_if(archive) or (not archive and self.mode.currentData() == WHAT_IF_COMMAND)
         result = archive.get("result") or {}
         preinjector = _is_preinjector(archive)
         particle = ((archive.get("manifest") or {}).get("kind") == PARTICLE_RUN_KIND
                     or (archive.get("job") or {}).get("mode") == "run-model")
-        self.canvas.setVisible(not preinjector)
-        self.details_toggle.setText("Request and result details" if preinjector else "Snapshot, request and result details")
-        self.comparison_source.setVisible(not particle)
+        self.results.setVisible(not what_if)
+        self.canvas.setVisible(not (preinjector or what_if))
+        self.what_if_spacer.setVisible(what_if)
+        self.details_toggle.setText("Request and result details" if preinjector or what_if else "Snapshot, request and result details")
+        self.comparison_source.setVisible(not (particle or what_if))
+        if what_if:
+            self.comparison_hint.hide()
+            return
         for column in (2, 3):
             self.results.setColumnHidden(column, particle)
         for column in (5, 6):
@@ -968,7 +1054,7 @@ class DigitalShadowWindow(QMainWindow):
             self.history_details.setPlainText(json.dumps(archive, indent=2, ensure_ascii=False))
             particle = (archive.get("manifest") or {}).get("kind") == PARTICLE_RUN_KIND
             legacy = (archive["backend"] == "vm" or bool(archive.get("real_evidence_path"))) and bool(archive.get("snapshot_path"))
-            reusable = archive["status"] in ("complete", "partial") if particle else legacy
+            reusable = archive["status"] in ("complete", "partial") if particle or _is_what_if(archive) else legacy
             capture = bool(archive.get("particle_evidence_path") and not archive.get("manifest"))
             self.use_inputs_button.setEnabled(not self.controller.busy and (capture or (bool(archive.get("request")) and reusable)))
         except (ValueError, KeyError, TypeError, OSError) as error:
@@ -1016,6 +1102,10 @@ class DigitalShadowWindow(QMainWindow):
                 return
             if not archive.get("request"):
                 return
+            if _is_what_if(archive):
+                self.load_request_file(Path(archive["run_dir"]) / "request.json")
+                self.tabs.setCurrentIndex(0)
+                return
             if (archive.get("manifest") or {}).get("kind") == PARTICLE_RUN_KIND:
                 if _is_preinjector(archive) and archive["status"] != "complete":
                     return
@@ -1052,6 +1142,11 @@ class DigitalShadowWindow(QMainWindow):
 def _is_preinjector(archive):
     return ((archive.get("manifest") or {}).get("scope") == "preinjector"
             or (archive.get("job") or {}).get("scope") == "preinjector")
+
+
+def _is_what_if(archive):
+    return ((archive.get("manifest") or {}).get("kind") == WHAT_IF_KIND
+            or (archive.get("job") or {}).get("mode") == WHAT_IF_COMMAND)
 
 
 def _is_simulated_particle_capture(archive):

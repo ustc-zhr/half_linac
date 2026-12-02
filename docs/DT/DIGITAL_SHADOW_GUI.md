@@ -38,6 +38,12 @@ python3 src/apps/digital_shadow/main.py --machine half
 
 **Offline particle model** 提供 **Pre-injector only**（P0 IMPACT‑T）、**Downstream only**（ELEGANT）和 **Coupled**（IMPACT‑T → ELEGANT）。**Coupled** 读取 P0 算例与保存的 HALF VM 快照，自动把本次上游粒子送入 `ALL_MAIN`。输入路径、名义交接和逐屏验收见[全线离线运行](IMPACT_ELEGANT_DIGITAL_SHADOW_HANDOFF_20261119.md#8-全线离线运行)。
 
+## QT02 → PRF08 离线试调
+
+选择 **Offline what-if · QT02 → PRF08**，点击 **Load frozen fit…** 并选择留点回测的 `frozen_fit.json`。同目录的 `plan.json` 提供入口动能和原扫描范围。输入当前和候选 `K1`（m⁻²），点击 **Predict change** 查看 PRF08 两种工况的横向 RMS（mm）和变化量（μm）。试调按输入的 `K1` 运行 ELEGANT，全程离线。
+
+计算用同一份冻结的横向入口二阶矩。结果归档保存束流来源、两个输入和各自的传输矩阵。可以通过 **History → Use archived inputs for replay** 恢复输入。
+
 ## 全线快照与 Follow
 
 在 **Offline particle model → Downstream only** 将 **Model parameters** 设为 **Saved quadrupole snapshot**，然后选择 **Capture source**。

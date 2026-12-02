@@ -48,8 +48,8 @@ def prepare_model(context, request):
     return state, tuple((name, "K1") for name in sorted(quads))
 
 
-def predict(context, request, state, model_snapshot, run_dir):
-    """Serialize evaluated input once; use fresh workspaces for each target."""
+def calculate_transfer_matrices(context, request, state, model_snapshot, run_dir):
+    """Compute uncoupled local maps in fresh workspaces."""
     inputs = Path(run_dir) / "inputs"
     inputs.mkdir()
     frozen = deepcopy(state)
@@ -64,7 +64,7 @@ def predict(context, request, state, model_snapshot, run_dir):
     parser = ElegantParser(config["source_lattice"], config["optics_ini_ele"], request.model_line)
     source, template = inputs / "design.lte", inputs / "template.ele"
     parser.json_to_lte_ele(source, template, state_path, include_track=False)
-    predictions, matrices = {}, {}
+    matrices = {}
     for index, target in enumerate(dict.fromkeys(item.element for item in request.diagnostics)):
         workdir = Path(run_dir) / "model" / str(index)
         model_config = replace(context.model_backend, config={
@@ -85,10 +85,18 @@ def predict(context, request, state, model_snapshot, run_dir):
             raise ValueError(f"Invalid transfer matrix for {target}")
         if np.any(np.abs(matrix[np.ix_([0, 1], [2, 3, 4, 5])]) > 1e-10) or np.any(np.abs(matrix[np.ix_([2, 3], [0, 1, 4, 5])]) > 1e-10):
             raise ValueError("Coupled or dispersive transport requires a six-dimensional beam input")
-        matrices[target] = matrix.tolist()
+        matrices[target] = matrix
+    return matrices
+
+
+def predict(context, request, state, model_snapshot, run_dir):
+    """Transport the entrance moments to the requested diagnostics."""
+    matrices = calculate_transfer_matrices(context, request, state, model_snapshot, run_dir)
+    predictions = {}
+    for target, matrix in matrices.items():
         for channel, indices, moments in (("sigx", [0, 1], request.x_moments), ("sigy", [2, 3], request.y_moments)):
             variance = transport_beam_moments(matrix[np.ix_(indices, indices)], moments)[0]
             if not math.isfinite(variance) or variance <= 0:
                 raise ValueError(f"Invalid predicted beam variance for {target}/{channel}")
             predictions[f"{target}/{channel}"] = math.sqrt(variance)
-    return predictions, matrices
+    return predictions, {target: matrix.tolist() for target, matrix in matrices.items()}

@@ -14,7 +14,7 @@ def main():
         os.setsid()
     (job_dir / "worker.pgid").write_text(str(os.getpgrp()))
     arguments = sys.argv[2:]
-    if not arguments or arguments[0] not in {"replay", "run-vm", "demo-real", "run-real", "run-model",
+    if not arguments or arguments[0] not in {"replay", "run-vm", "demo-real", "run-real", "run-model", "what-if",
                                               "capture-particle-snapshot", "follow-particle"}:
         raise ValueError("Unsupported shadow worker mode")
     if arguments[0] == "replay":

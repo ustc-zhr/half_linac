@@ -15,6 +15,7 @@ from half_linac.src.shared.digital_shadow.particle_capture import CAPTURE_COMMAN
 from half_linac.src.shared.digital_shadow.particle_follow import FOLLOW_EVENT
 from half_linac.src.shared.digital_shadow.particle_model import PARTICLE_RUN_KIND, PROGRESS_PREFIX, ParticleModelRequest
 from half_linac.src.shared.digital_shadow.session import file_digest
+from half_linac.src.shared.digital_shadow.what_if import WHAT_IF_COMMAND, WHAT_IF_KIND
 from half_linac.src.shared.machine_state import load_snapshot, snapshot_to_dict
 from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state
 
@@ -133,7 +134,7 @@ def read_archive(directory, *, verify_particle_inputs=False):
             raise ValueError("Image archive has no bound scalar snapshot")
         context = replace(load_model_context(snapshot.machine_id), control_backend=ControlBackendConfig(snapshot.backend))
         verify_image_bundle(context, snapshot, images)
-    backend = "offline" if (manifest or {}).get("kind") == PARTICLE_RUN_KIND else (
+    backend = "offline" if (manifest or {}).get("kind") in {WHAT_IF_KIND, PARTICLE_RUN_KIND} else (
         snapshot.backend if snapshot else (job or {}).get("backend", "unknown")
     )
     return {"directory": str(directory), "run_dir": str(run), "backend": backend,
@@ -178,7 +179,8 @@ class ShadowJobController(QObject):
         if self.busy:
             raise ValueError("A shadow task is already running")
         particle_capture = mode in {CAPTURE_COMMAND, FOLLOW_COMMAND}
-        if mode not in {"replay", "run-vm", "demo-real", "run-real", "run-model", CAPTURE_COMMAND, FOLLOW_COMMAND}:
+        if mode not in {"replay", "run-vm", "demo-real", "run-real", "run-model", WHAT_IF_COMMAND,
+                        CAPTURE_COMMAND, FOLLOW_COMMAND}:
             raise ValueError("Choose a supported Digital Shadow mode")
         if particle_capture and capture_source not in CAPTURE_SOURCES:
             raise ValueError("Choose VM or simulated Real capture")
@@ -222,7 +224,7 @@ class ShadowJobController(QObject):
                 name = "real_capture_evidence.json" if snapshot.backend == "real" else "vm_capture_evidence.json"
                 write_runtime_state(directory / name, evidence)
                 arguments.extend(["--real-evidence" if snapshot.backend == "real" else "--vm-evidence", str(directory / name)])
-        elif mode != "run-model" and not particle_capture:
+        elif mode not in {"run-model", WHAT_IF_COMMAND} and not particle_capture:
             arguments.extend(["--machine", "half", "--capture-timeout", str(capture_timeout)])
             if save_images:
                 arguments.extend(["--save-images", "--image-limit-gib", str(image_limit_gib),
@@ -236,7 +238,8 @@ class ShadowJobController(QObject):
             if runtime_json and mode == "run-vm":
                 arguments.extend(["--vm-runtime-json", str(Path(runtime_json).resolve())])
         self.job_dir = directory
-        backend = {"run-model": "offline", "run-real": "real", "demo-real": "real", "run-vm": "vm"}.get(mode)
+        backend = {"run-model": "offline", WHAT_IF_COMMAND: "offline",
+                   "run-real": "real", "demo-real": "real", "run-vm": "vm"}.get(mode)
         if mode == "replay":
             backend = snapshot.backend
         if particle_capture:

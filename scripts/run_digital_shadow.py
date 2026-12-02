@@ -87,6 +87,9 @@ def main(argv=None):
     replay.add_argument("--vm-evidence", type=Path, help="Saved evidence from a verified VM capture; no reconnection")
     replay.add_argument("--real-evidence", type=Path, help="Saved real capture metadata; offline, no reconnection")
     replay.add_argument("--image-index", type=Path, help="Saved image references; defaults to image_index.json beside snapshot")
+    what_if = commands.add_parser("what-if", help="Predict the horizontal QT02 → PRF08 response offline")
+    what_if.add_argument("--request", type=Path, required=True, help="QT02 what-if request exported by Digital Shadow")
+    what_if.add_argument("--output-root", type=Path, required=True)
     particle = commands.add_parser("run-model", help="Run the offline HALF particle model")
     particle.add_argument("--request", type=Path, required=True)
     particle.add_argument("--output-root", type=Path, required=True)
@@ -134,6 +137,13 @@ def main(argv=None):
         from half_linac.src.shared.machine_profile.loader import load_model_context
         from half_linac.src.shared.machine_profile.models import ControlBackendConfig
         from half_linac.src.shared.machine_state import load_snapshot
+
+        if args.command == "what-if":
+            from half_linac.src.shared.digital_shadow.what_if import WhatIfRequest, run_what_if
+            request = WhatIfRequest.from_dict(json.loads(args.request.read_text(encoding="utf-8")))
+            result = run_what_if(load_model_context("half"), request, args.output_root)
+            print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
+            return 0
 
         if args.command in {"capture-particle-snapshot", "follow-particle"}:
             return _particle_live(args, load_model_context("half"))
