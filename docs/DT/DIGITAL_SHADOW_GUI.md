@@ -42,6 +42,8 @@ python3 src/apps/digital_shadow/main.py --machine half
 
 选择 **Offline what-if · QT02 → PRF08**，点击 **Load frozen fit…** 并选择留点回测的 `frozen_fit.json`。同目录的 `plan.json` 提供入口动能和原扫描范围。输入当前和候选 `K1`（m⁻²），点击 **Predict change** 查看 PRF08 两种工况的横向 RMS（mm）和变化量（μm）。试调按输入的 `K1` 运行 ELEGANT，全程离线。
 
+仓库附带 [2026-12-01 PRF08 冻结拟合](qt02_prf08/20261201/frozen_fit.json) 和 [配套计划](qt02_prf08/20261201/plan.json)。在文件选择窗口从仓库根目录进入 `docs/DT/qt02_prf08/20261201/`，打开 `frozen_fit.json`。这份拟合使用 `1201.zip` 第二组 PRF08 扫描的归档设定值，覆盖 1.05–1.25 m⁻²。
+
 计算用同一份冻结的横向入口二阶矩。结果归档保存束流来源、两个输入和各自的传输矩阵。可以通过 **History → Use archived inputs for replay** 恢复输入。
 
 ## 全线快照与 Follow

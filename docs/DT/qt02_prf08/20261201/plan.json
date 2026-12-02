@@ -1,0 +1,62 @@
+{
+  "source_archive": "1201.zip",
+  "archive_sha256": "d69afa2e74ae06d18636d011fb44e55c9e82521d4f0e0def1d2bd4d85b5bce43",
+  "scan": "scan_20261201_110535_646266_QT02_PRF08",
+  "split": "7 evenly spaced calibration settings including both endpoints; other 14 settings held out",
+  "calibration_k1_m2": [
+    1.05,
+    1.08,
+    1.12,
+    1.15,
+    1.18,
+    1.22,
+    1.25
+  ],
+  "validation_k1_m2": [
+    1.06,
+    1.07,
+    1.09,
+    1.1,
+    1.11,
+    1.1300000000000001,
+    1.1400000000000001,
+    1.1600000000000001,
+    1.17,
+    1.19,
+    1.2,
+    1.21,
+    1.23,
+    1.24
+  ],
+  "model": "ELEGANT first-order uncoupled QT02 entrance to PRF08",
+  "k1_basis": "commanded scan strengths; no matching K1_total export was located locally",
+  "energy_mev_archive_setting": 2200.0,
+  "image_geometry": {
+    "extent_mm": [
+      -15.624,
+      15.624,
+      -11.718,
+      11.718
+    ],
+    "flip_y": true,
+    "shape": [
+      1440,
+      1080
+    ]
+  },
+  "roi": {
+    "height": 1000,
+    "width": 900,
+    "x": 250,
+    "y": 40
+  },
+  "primary_observable": "4-sigma elliptical windowed image RMS with signed residuals after local planar background",
+  "image_background": "Gaussian-center coordinates; fit plane in 5.5\u20137 sigma annulus after trimming 0.5/95 percentiles",
+  "cross_checks": "3- and 5-sigma windows and native Gaussian-width replay",
+  "fit": "unweighted least squares of squared point mean widths using calibration only",
+  "resolved_adjacent_direction": "absolute measured difference above 2 times combined frame SEM",
+  "scope": "Retrospective same-scan interpolation, not a pre-registered machine acceptance",
+  "git_commit": "a935f4f59aa0c2d95c61d4a7fc50549849be8e10",
+  "script_sha256": "f8beccc141b24662375382138895e182483cd2bd9c3715317c5370b91b89782a",
+  "elegant_sha256": "bd3f6665bcf1fbdb85a8c97452d91f1d5e7482834d3174f685a49eace08a3d93"
+}
