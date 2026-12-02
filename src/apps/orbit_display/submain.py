@@ -1,3 +1,4 @@
+import json
 import sys
 from collections import deque
 from math import isfinite
@@ -12,11 +13,11 @@ ensure_repo_import_path(__file__)
 from epics import caget_many
 from matplotlib.backends.backend_qt5agg import FigureCanvas
 from matplotlib.figure import Figure
-from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtCore import QIODevice, QSaveFile, Qt, QTimer
 from PyQt5.QtGui import QColor, QPalette
-from PyQt5.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFrame, QHBoxLayout,
-    QHeaderView, QLabel, QMainWindow, QPushButton, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget)
+from PyQt5.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFileDialog,
+    QFrame, QHBoxLayout, QHeaderView, QLabel, QMainWindow, QMessageBox, QPushButton,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 from half_linac.src.shared.machine_profile import load_app_context, resolve_channel
 from half_linac.src.shared.window_activation import install_qt_window_raise_handler
 
@@ -61,6 +62,7 @@ class myWindow(QMainWindow):
         self.pvlx_val=[None]*len(self.bpm_ids); self.pvly_val=[None]*len(self.bpm_ids); self.pvsum_val=[None]*len(self.bpm_ids)
         self.baselines=[None]*len(self.bpm_ids); self.history=[deque(maxlen=MAX_HISTORY) for _ in self.bpm_ids]; self.selected_index=0
         self._current_palette=dict(palette or DEFAULT_DETAIL_PALETTE); self._build_ui(); self._configure_bpm_table(); self.apply_theme(self._current_palette)
+        self.setMinimumWidth(max(self.minimumWidth(), self.minimumSizeHint().width()))
         self.timer=QTimer(self); self.timer.timeout.connect(self.bpmvalue_dis); self.timer.start(self.refresh_interval_ms); self.bpmvalue_dis()
 
     def _build_ui(self):
@@ -71,17 +73,42 @@ class myWindow(QMainWindow):
         self.backend_label=QLabel(f"Backend: {self.control_backend.upper()}",header); self.refresh_label=QLabel(header)
         for label in (self.backend_label,self.refresh_label): label.setProperty("role","meta"); hl.addWidget(label)
         outer.addWidget(header)
-        controls=QFrame(central); controls.setObjectName("detailHeader"); cl=QHBoxLayout(controls); cl.setContentsMargins(10,6,10,6); cl.addWidget(QLabel("Display",controls))
-        self.mode_combo=QComboBox(controls); self.mode_combo.addItems(("Raw","Normalized")); self.mode_combo.currentIndexChanged.connect(self._redraw_history); cl.addWidget(self.mode_combo)
-        self.set_baseline_button=QPushButton("Set All Baselines",controls); self.set_baseline_button.clicked.connect(self._set_all_baselines); cl.addWidget(self.set_baseline_button)
-        self.clear_baseline_button=QPushButton("Clear All Baselines",controls); self.clear_baseline_button.clicked.connect(self._clear_all_baselines); cl.addWidget(self.clear_baseline_button)
-        self.clear_history_button=QPushButton("Clear History",controls); self.clear_history_button.clicked.connect(self._clear_history); cl.addWidget(self.clear_history_button); cl.addStretch(1); outer.addWidget(controls)
+        baseline_controls = QFrame(central)
+        baseline_controls.setObjectName("detailHeader")
+        baseline_layout = QHBoxLayout(baseline_controls)
+        baseline_layout.setContentsMargins(10, 6, 10, 6)
+        self.set_baseline_button = QPushButton("Set All Baselines", baseline_controls)
+        self.set_baseline_button.clicked.connect(self._set_all_baselines)
+        baseline_layout.addWidget(self.set_baseline_button)
+        self.clear_baseline_button = QPushButton("Clear All Baselines", baseline_controls)
+        self.clear_baseline_button.clicked.connect(self._clear_all_baselines)
+        baseline_layout.addWidget(self.clear_baseline_button)
+        self.save_baseline_button = QPushButton("Save Baselines", baseline_controls)
+        self.save_baseline_button.clicked.connect(self._save_baselines)
+        baseline_layout.addWidget(self.save_baseline_button)
+        self.load_baseline_button = QPushButton("Load Baselines", baseline_controls)
+        self.load_baseline_button.clicked.connect(self._load_baselines)
+        baseline_layout.addWidget(self.load_baseline_button)
+        baseline_layout.addStretch(1)
+        outer.addWidget(baseline_controls)
         card=QFrame(central); card.setObjectName("detailCard"); cardl=QVBoxLayout(card); cardl.setContentsMargins(10,10,10,10); cardl.setSpacing(8); ch=QHBoxLayout()
         ct=QLabel("BPM Signals",card); ct.setObjectName("detailCardTitle"); self.connection_label=QLabel("Waiting",card); self.connection_label.setObjectName("detailConnection"); self.connection_label.setProperty("status","warning"); ch.addWidget(ct); ch.addStretch(1); ch.addWidget(self.connection_label); cardl.addLayout(ch)
         self.bpm_table=QTableWidget(card); self.bpm_table.setObjectName("bpmTable"); self.bpm_table.setColumnCount(6); self.bpm_table.setHorizontalHeaderLabels(("BPM","Horizontal X (mm)","Vertical Y (mm)","Current Sum","Baseline","Relative")); self.bpm_table.setEditTriggers(QAbstractItemView.NoEditTriggers); self.bpm_table.setSelectionBehavior(QAbstractItemView.SelectRows); self.bpm_table.setSelectionMode(QAbstractItemView.SingleSelection); self.bpm_table.setAlternatingRowColors(True); self.bpm_table.setShowGrid(False); self.bpm_table.verticalHeader().setVisible(False); self.bpm_table.verticalHeader().setDefaultSectionSize(32)
         hv=self.bpm_table.horizontalHeader(); hv.setSectionResizeMode(0,QHeaderView.ResizeToContents)
         for c in (1,2,3,4,5): hv.setSectionResizeMode(c,QHeaderView.Stretch)
         self.bpm_table.itemSelectionChanged.connect(self._select_bpm); cardl.addWidget(self.bpm_table,3); outer.addWidget(card,2)
+
+        history_controls = QHBoxLayout()
+        history_controls.addWidget(QLabel("Display", central))
+        self.mode_combo = QComboBox(central)
+        self.mode_combo.addItems(("Raw", "Normalized"))
+        self.mode_combo.currentIndexChanged.connect(self._redraw_history)
+        history_controls.addWidget(self.mode_combo)
+        history_controls.addStretch(1)
+        self.clear_history_button = QPushButton("Clear History", central)
+        self.clear_history_button.clicked.connect(self._clear_history)
+        history_controls.addWidget(self.clear_history_button)
+        outer.addLayout(history_controls)
         self.history_canvas=FigureCanvas(Figure(figsize=(8,2.8))); self.history_ax=self.history_canvas.figure.add_subplot(111); outer.addWidget(self.history_canvas,2); self.statusBar().setSizeGripEnabled(False); self._update_refresh_label()
 
     def _configure_bpm_table(self):
@@ -127,8 +154,71 @@ class myWindow(QMainWindow):
     def _select_bpm(self):
         rows=self.bpm_table.selectionModel().selectedRows()
         if rows: self.selected_index=rows[0].row(); self._redraw_history()
-    def _set_all_baselines(self): self.baselines=[self._number(v) for v in self.pvsum_val]; self._update_table(); self._redraw_history()
-    def _clear_all_baselines(self): self.baselines=[None]*len(self.bpm_ids); self._update_table(); self._redraw_history()
+    def _set_all_baselines(self): self._apply_baselines([self._number(v) for v in self.pvsum_val])
+    def _clear_all_baselines(self): self._apply_baselines([None]*len(self.bpm_ids))
+
+    def _apply_baselines(self, baselines):
+        self.baselines = baselines
+        self._update_table()
+        self._redraw_history()
+
+    def _save_baselines(self):
+        machine_id = self.machine_profile.machine.id
+        dialog = QFileDialog(self, "Save BPM Baselines")
+        dialog.setAcceptMode(QFileDialog.AcceptSave)
+        dialog.setNameFilter("JSON files (*.json)")
+        dialog.setDefaultSuffix("json")
+        dialog.selectFile(f"{machine_id}_{self.control_backend}_bpm_baselines.json")
+        path = dialog.selectedFiles()[0] if dialog.exec_() else ""
+        dialog.deleteLater()
+        if not path:
+            return
+
+        payload = {
+            "machine_id": machine_id,
+            "backend": self.control_backend,
+            "baselines": dict(zip(self.bpm_ids, self.baselines)),
+        }
+        data = (json.dumps(payload, indent=2, allow_nan=False) + "\n").encode("utf-8")
+        output = QSaveFile(path)
+        if (
+            not output.open(QIODevice.WriteOnly)
+            or output.write(data) != len(data)
+            or not output.commit()
+        ):
+            QMessageBox.warning(self, "Save BPM Baselines", output.errorString())
+            return
+        self.statusBar().showMessage(f"Saved baselines to {Path(path).name}", 5000)
+
+    def _load_baselines(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Load BPM Baselines", "", "JSON files (*.json)")
+        if not path:
+            return
+
+        try:
+            payload = json.loads(Path(path).read_text(encoding="utf-8"))
+            if not isinstance(payload, dict) or not isinstance(payload.get("baselines"), dict):
+                raise ValueError("Expected a BPM baseline file.")
+            source = (payload.get("machine_id"), payload.get("backend"))
+            if source != (self.machine_profile.machine.id, self.control_backend):
+                raise ValueError("This file belongs to a different machine or backend.")
+            saved = payload["baselines"]
+            if saved.keys() != set(self.bpm_ids):
+                raise ValueError("The BPM IDs in this file do not match this monitor.")
+            baselines = []
+            for bpm_id in self.bpm_ids:
+                value = saved[bpm_id]
+                baseline = self._number(value)
+                if value is not None and (type(value) not in (int, float) or baseline is None):
+                    raise ValueError(f"Invalid baseline for {bpm_id}. Expected a finite number or null.")
+                baselines.append(baseline)
+        except (OSError, ValueError, RecursionError) as exc:
+            QMessageBox.warning(self, "Load BPM Baselines", str(exc))
+            return
+
+        self._apply_baselines(baselines)
+        self.statusBar().showMessage(f"Loaded baselines from {Path(path).name}", 5000)
+
     def _clear_history(self):
         for values in self.history: values.clear()
         self._redraw_history()
@@ -173,7 +263,6 @@ class myWindow(QMainWindow):
         else:
             connection_text, connection_status = "No data", "warning"
         self._set_connection_status(connection_text, connection_status)
-        if xy_live or sum_live: self.statusBar().clearMessage()
         self._update_table(); self._redraw_history()
     def _redraw_history(self):
         if not hasattr(self,"history_ax"): return
