@@ -10,7 +10,8 @@ from pathlib import Path
 import sys
 
 import pytest
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtGui import QPalette
+from PyQt5.QtWidgets import QApplication, QFileDialog, QTreeView
 
 from half_linac.src.apps.digital_shadow.forms import moments_to_twiss, twiss_to_moments
 from half_linac.src.apps.digital_shadow.main import DigitalShadowWindow
@@ -48,6 +49,29 @@ def test_startup_is_offline_even_when_launcher_is_real(window, tmp_path):
     assert not window.stop_button.isEnabled()
     assert not (tmp_path / "runs").exists()
     assert window.results.rowCount() == 0
+    assert not window.empty_result.isHidden()
+    assert window.canvas.isHidden() and window.results.isHidden()
+
+
+@pytest.mark.parametrize("theme", ["dark", "light"])
+def test_file_picker_uses_workspace_colors(theme, app, tmp_path, monkeypatch):
+    monkeypatch.setenv("HALF_LINAC_INITIAL_THEME", theme)
+    window = DigitalShadowWindow(output_root=tmp_path)
+    dialog = QFileDialog(window, "Open snapshot", str(tmp_path))
+    try:
+        dialog.setOption(QFileDialog.DontUseNativeDialog)
+        dialog.setViewMode(QFileDialog.Detail)
+        dialog.show()
+        app.processEvents()
+        colors = window.colors
+        assert dialog.palette().color(QPalette.Window).name() == colors.window
+        viewport = dialog.findChild(QTreeView, "treeView").viewport()
+        for role, expected in ((QPalette.Base, colors.surface), (QPalette.Text, colors.text),
+                               (QPalette.Highlight, colors.primary), (QPalette.HighlightedText, colors.on_primary)):
+            assert viewport.palette().color(role).name() == expected
+    finally:
+        dialog.reject()
+        window.close()
 
 
 def test_geometric_units_and_twiss_round_trip():
@@ -96,11 +120,13 @@ def test_missing_source_points_to_visible_field_and_example_action(window, app, 
     app.processEvents()
     window.example_button.click()
     window.form.provenance.setText(blank)
+    window.setup_tabs.setCurrentIndex(1)
     window.run_button.click()
     app.processEvents()
     assert "Fill Source in Entrance beam" in window.status_label.text()
     assert "Load VM example" in window.status_label.text()
     assert window.form.provenance.hasFocus()
+    assert window.setup_tabs.currentIndex() == 0
     assert not window.controller.busy
     assert not list(Path(window.output_edit.text()).glob("job_*"))
     window.example_button.click()
@@ -299,7 +325,9 @@ def test_partial_comparison_leaves_residual_empty(window, tmp_path):
            "unit": "mm", "status": "unavailable", "detail": "Diagnostic timestamp lies outside the capture age window"}
     write_runtime_state(directory / "manifest.json", {"schema": "digital_shadow_run_v1", "status": "partial", "input_hash": "fixture"})
     write_runtime_state(directory / "result.json", {"input_hash": "fixture", "status": "partial", "comparisons": [row]})
-    window.show_archive(directory)
+    window._open_saved(directory)
+    assert window.tabs.currentIndex() == 0
+    assert window.empty_result.isHidden() and not window.canvas.isHidden()
     assert window.results.item(0, 3).text() == ""
     assert "timestamp" in window.results.item(0, 6).text()
     assert "accuracy certificate" in window.result_banner.text()

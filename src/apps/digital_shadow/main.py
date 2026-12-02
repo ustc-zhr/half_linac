@@ -20,16 +20,18 @@ from repo_bootstrap import ensure_repo_import_path
 ensure_repo_import_path(__file__)
 
 from PyQt5.QtCore import Qt, QTimer, QUrl
-from PyQt5.QtGui import QDesktopServices
+from PyQt5.QtGui import QColor, QDesktopServices
 from PyQt5.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView,
+    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QPlainTextEdit,
-    QPushButton, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem,
+    QPushButton, QScrollArea, QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem,
     QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
+from matplotlib.ticker import MaxNLocator
 
+from half_linac.src.apps.digital_shadow.appearance import BeamMotif, DARK, LIGHT, text_label, style_window
 from half_linac.src.apps.digital_shadow.forms import RequestForm
 from half_linac.src.apps.digital_shadow.jobs import read_archive, read_object, ShadowJobController
 from half_linac.src.shared.app_theme import resolve_initial_theme
@@ -85,10 +87,11 @@ class DigitalShadowWindow(QMainWindow):
         self._follow_state = None
         self._displayed_follow_run = None
         self._what_if_beam = None
-        self._dark = resolve_initial_theme() == "dark"
+        self.colors = DARK if resolve_initial_theme() == "dark" else LIGHT
         self.setWindowTitle("HALF · Digital Shadow")
-        self.resize(1360, 900)
-        self.setMinimumSize(1020, 740)
+        self.setMinimumSize(980, 640)
+        screen = self.screen().availableGeometry()
+        self.resize(min(1360, screen.width() - 16), min(900, screen.height() - 48))
         self.controller = ShadowJobController(ROOT, self)
         self.controller.message.connect(self._append_log)
         self.controller.state_changed.connect(self._job_state)
@@ -98,24 +101,28 @@ class DigitalShadowWindow(QMainWindow):
         self._follow_timer.timeout.connect(self._update_follow_status)
 
         central = QWidget(self)
+        central.setObjectName("shell")
         self.setCentralWidget(central)
         layout = QVBoxLayout(central)
-        header = QHBoxLayout()
-        title = QLabel("Digital Shadow", central)
-        title.setObjectName("title")
-        self.context_label = QLabel("HALF · ELEGANT · VM / Offline · READ ONLY", central)
-        header.addWidget(title)
-        header.addStretch()
-        header.addWidget(self.context_label)
-        layout.addLayout(header)
+        layout.setContentsMargins(18, 10, 18, 8)
+        layout.setSpacing(6)
         self.tabs = QTabWidget(central)
+        self.tabs.setObjectName("navigation")
+        brand = QWidget(self.tabs)
+        header = QHBoxLayout(brand)
+        header.setContentsMargins(0, 0, 28, 4)
+        header.addWidget(BeamMotif(self.colors, compact=True))
+        header.addWidget(text_label("Digital Shadow", "brand"))
+        self.tabs.setCornerWidget(brand, Qt.TopLeftCorner)
+        self.context_label = text_label("", "context")
+        self.tabs.setCornerWidget(self.context_label, Qt.TopRightCorner)
         layout.addWidget(self.tabs, 1)
         self._build_run_page(output_root or ROOT / "runs/digital_shadow_gui/half")
         self._build_history_page()
         footer = QHBoxLayout()
-        self.status_label = QLabel("Ready · no PV reads until a live capture is explicitly started", central)
+        self.status_label = text_label("Ready · no PV reads until a live capture is explicitly started", "caption", central)
         self.status_label.setWordWrap(True)
-        self.controller.progress.connect(self.status_label.setText)
+        self.controller.progress.connect(self._set_status)
         self.log_toggle = QToolButton(central)
         self.log_toggle.setText("Show log")
         self.log_toggle.setCheckable(True)
@@ -128,15 +135,25 @@ class DigitalShadowWindow(QMainWindow):
         self.log.setMaximumHeight(160)
         self.log.hide()
         self.log_toggle.toggled.connect(self.log.setVisible)
+        self.log_toggle.toggled.connect(lambda shown: self.log_toggle.setText("Hide log" if shown else "Show log"))
         layout.addWidget(self.log)
-        self._apply_theme()
+        for table in (self.form.diagnostics, self.results, self.image_results):
+            table.setShowGrid(False)
+            table.setAlternatingRowColors(True)
+            table.setSelectionBehavior(QTableWidget.SelectRows)
+            table.verticalHeader().setDefaultSectionSize(30)
+        style_window(self, self.colors)
         self._mode_changed()
         self.refresh_history()
 
     def _build_run_page(self, output_root):
         page = QWidget(self)
+        page.setObjectName("page")
         page_layout = QVBoxLayout(page)
+        page_layout.setContentsMargins(0, 12, 0, 3)
+        page_layout.setSpacing(12)
         toolbar = QHBoxLayout()
+        toolbar.addWidget(text_label("Mode", "caption"))
         self.mode = QComboBox(page)
         self.mode.addItem("Offline snapshot replay", "replay")
         self.mode.addItem("VM · capture once and predict", "run-vm")
@@ -148,17 +165,45 @@ class DigitalShadowWindow(QMainWindow):
         self.export_button = QPushButton("Export request…", page)
         self.example_button = QPushButton("Load VM example", page)
         self.run_button = QPushButton("Run replay", page)
+        self.run_button.setObjectName("primary")
         self.stop_button = QPushButton("Stop", page)
         self.stop_button.setEnabled(False)
-        for widget in (self.mode, self.import_button, self.export_button, self.example_button):
+        for widget in (self.mode, self.example_button):
             toolbar.addWidget(widget)
         toolbar.addStretch()
-        toolbar.addWidget(self.run_button)
         toolbar.addWidget(self.stop_button)
+        toolbar.addWidget(self.run_button)
         page_layout.addLayout(toolbar)
-        paths = QFormLayout()
+
+        splitter = QSplitter(Qt.Horizontal, page)
+        splitter.setHandleWidth(10)
+        splitter.setChildrenCollapsible(False)
+        setup = QWidget()
+        setup.setObjectName("panel")
+        setup_layout = QVBoxLayout(setup)
+        setup_layout.setContentsMargins(12, 12, 12, 10)
+        setup_layout.addWidget(text_label("Run setup", "section"))
+        self.setup_tabs = QTabWidget(setup)
+        self.setup_tabs.setObjectName("setupTabs")
+        setup_layout.addWidget(self.setup_tabs, 1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        input_panel = QWidget()
+        input_panel.setObjectName("surface")
+        input_layout = QVBoxLayout(input_panel)
+        input_layout.setContentsMargins(1, 8, 6, 6)
+        input_layout.setAlignment(Qt.AlignTop)
+        input_layout.setSpacing(12)
+        scroll.setWidget(input_panel)
+        self.setup_tabs.addTab(scroll, "Inputs")
+        self.path_panel = QGroupBox("Source files", input_panel)
+        paths = QFormLayout(self.path_panel)
+        input_layout.addWidget(self.path_panel)
         self.snapshot_edit = QLineEdit(page)
+        self.snapshot_edit.setPlaceholderText("Choose a machine snapshot")
         self.evidence_edit = QLineEdit(page)
+        self.evidence_edit.setPlaceholderText("Choose capture evidence")
+        self.evidence_edit.setToolTip("Required for real snapshot replay. VM snapshots can be replayed without capture evidence.")
         self.runtime_edit = QLineEdit(page)
         self.runtime_edit.setPlaceholderText("Default: this checkout's VM runtime; browse for another VM instance")
         self.output_edit = QLineEdit(str(Path(output_root)), page)
@@ -166,14 +211,20 @@ class DigitalShadowWindow(QMainWindow):
         self.evidence_row = self._path_row(self.evidence_edit, lambda: self._choose_file(self.evidence_edit))
         self.runtime_row = self._path_row(self.runtime_edit, lambda: self._choose_file(self.runtime_edit))
         self.snapshot_label = QLabel("Snapshot JSON", page)
-        self.evidence_label = QLabel("Capture evidence JSON", page)
+        self.evidence_label = QLabel("Evidence JSON", page)
         self.runtime_label = QLabel("VM runtime JSON", page)
         paths.addRow(self.snapshot_label, self.snapshot_row)
         paths.addRow(self.evidence_label, self.evidence_row)
         paths.addRow(self.runtime_label, self.runtime_row)
-        paths.addRow("Output directory", self._path_row(self.output_edit, self._choose_output))
+        self.storage_panel = QWidget()
+        self.storage_panel.setObjectName("surface")
+        storage = QVBoxLayout(self.storage_panel)
+        storage.setAlignment(Qt.AlignTop)
+        storage.addWidget(text_label("Output directory", "section"))
+        storage.addWidget(self._path_row(self.output_edit, self._choose_output))
+        self.setup_tabs.addTab(self.storage_panel, "Output && storage")
         image_row = QWidget(page)
-        image_layout = QHBoxLayout(image_row)
+        image_layout = QVBoxLayout(image_row)
         image_layout.setContentsMargins(0, 0, 0, 0)
         self.save_images = QCheckBox("Save one original frame per screen", page)
         self.save_images.setToolTip("Optional lossless archive; no continuous recording. Replay reuses existing image objects.")
@@ -182,48 +233,104 @@ class DigitalShadowWindow(QMainWindow):
         self.image_limit.setValue(10)
         self.image_limit.setSuffix(" GiB limit")
         self.image_usage = QLabel(page)
+        self.image_usage.setWordWrap(True)
         image_layout.addWidget(self.save_images)
-        image_layout.addWidget(self.image_limit)
-        image_layout.addWidget(self.image_usage, 1)
-        paths.addRow("Image archive", image_row)
+        image_layout.addWidget(self.image_limit, 0, Qt.AlignLeft)
+        image_layout.addWidget(self.image_usage)
+        self.image_label = text_label("Image archive", "section")
+        storage.addSpacing(12)
+        storage.addWidget(self.image_label)
+        storage.addWidget(image_row)
         self.image_row = image_row
-        self.image_label = paths.labelForField(image_row)
         self.background_edit = QLineEdit(page)
         self.background_edit.setPlaceholderText("Optional per-screen background path/provenance JSON; native camera orientation")
         self.background_row = self._path_row(self.background_edit, lambda: self._choose_file(self.background_edit))
         self.background_label = QLabel("Backgrounds JSON", page)
-        paths.addRow(self.background_label, self.background_row)
+        storage.addWidget(self.background_label)
+        storage.addWidget(self.background_row)
         self.save_images.toggled.connect(self._image_options_changed)
         self.image_limit.valueChanged.connect(self._update_image_usage)
         self.output_edit.editingFinished.connect(self._update_image_usage)
-        self.path_panel = QWidget(page)
-        self.path_panel.setLayout(paths)
-        page_layout.addWidget(self.path_panel)
-        splitter = QSplitter(Qt.Horizontal, page)
-        scroll = QScrollArea(splitter)
-        scroll.setWidgetResizable(True)
         self.form = RequestForm(self.context)
-        input_panel = QWidget(scroll)
-        input_layout = QVBoxLayout(input_panel)
-        input_layout.setContentsMargins(0, 0, 0, 0)
         input_layout.addWidget(self.form)
         self._build_particle_form(input_layout)
         self._build_what_if_form(input_layout)
-        scroll.setWidget(input_panel)
-        result_panel = QWidget(splitter)
+        request_actions = QHBoxLayout()
+        request_actions.addWidget(self.import_button)
+        request_actions.addWidget(self.export_button)
+        request_actions.addStretch()
+        setup_layout.addLayout(request_actions)
+        splitter.addWidget(setup)
+
+        result_scroll = QScrollArea()
+        result_scroll.setObjectName("panel")
+        result_scroll.setWidgetResizable(True)
+        splitter.addWidget(result_scroll)
+        result_panel = QWidget()
+        result_panel.setObjectName("surface")
         result_layout = QVBoxLayout(result_panel)
-        self.result_title = QLabel("No result loaded", result_panel)
-        self.result_title.setWordWrap(True)
-        result_layout.addWidget(self.result_title)
-        self.result_banner = QLabel("Local uncoupled transverse optics · RMS diagnostics only. Completion is not a physics accuracy certificate.", result_panel)
+        result_layout.setContentsMargins(17, 14, 17, 14)
+        result_layout.setSpacing(8)
+        result_scroll.setWidget(result_panel)
+        result_header = QHBoxLayout()
+        result_header.addWidget(text_label("Results", "section"))
+        result_header.addStretch()
+        self.result_title = text_label("", "caption")
+        result_header.addWidget(self.result_title)
+        result_layout.addLayout(result_header)
+        self.result_banner = QLabel(result_panel)
+        self.result_banner.setObjectName("banner")
+        self.result_banner.setTextFormat(Qt.PlainText)
         self.result_banner.setWordWrap(True)
         result_layout.addWidget(self.result_banner)
+        self.empty_result = QWidget()
+        empty = QVBoxLayout(self.empty_result)
+        empty.setAlignment(Qt.AlignVCenter)
+        empty.addWidget(BeamMotif(self.colors))
+        self.empty_title = text_label("Awaiting a result", "emptyTitle")
+        self.empty_hint = text_label("", "caption")
+        self.empty_hint.setWordWrap(True)
+        for widget in (self.empty_title, self.empty_hint):
+            widget.setAlignment(Qt.AlignCenter)
+            empty.addWidget(widget)
+        self.empty_open = self._archive_picker("Open archive…", self._open_archive_dialog, self.empty_result)
+        empty.addSpacing(8)
+        empty.addWidget(self.empty_open, 0, Qt.AlignHCenter)
+        result_layout.addWidget(self.empty_result, 1)
+        self.what_if_readouts = QWidget()
+        readouts = QHBoxLayout(self.what_if_readouts)
+        readouts.setContentsMargins(0, 5, 0, 5)
+        self.what_if_values = {}
+        for case in ("current", "candidate"):
+            card = QWidget()
+            card.setObjectName("endpoint")
+            fields = QVBoxLayout(card)
+            fields.setContentsMargins(14, 12, 14, 12)
+            fields.addWidget(text_label(case.capitalize(), "caption"))
+            width = text_label("", "metric")
+            strength = text_label("", "caption")
+            fields.addWidget(width)
+            fields.addWidget(strength)
+            self.what_if_values[case] = (width, strength)
+            readouts.addWidget(card, 1)
+        result_layout.addWidget(self.what_if_readouts)
+        self.figure = Figure(figsize=(6, 2.8), tight_layout=True)
+        self.canvas = FigureCanvasQTAgg(self.figure)
+        self.canvas.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.canvas.setMinimumHeight(195)
+        result_layout.addWidget(self.canvas, 1)
+        table_header = QHBoxLayout()
+        self.table_title = text_label("Diagnostics", "section")
+        table_header.addWidget(self.table_title)
+        table_header.addStretch()
         self.comparison_source = QComboBox(result_panel)
         self.comparison_source.addItem("SIZE / scalar diagnostics", "scalar")
         self.comparison_source.addItem("Image ROI RMS", "image")
         self.comparison_source.setToolTip("Image RMS comparisons retain their own source, ROI and background. SIZE values keep their original definitions.")
-        result_layout.addWidget(self.comparison_source)
+        table_header.addWidget(self.comparison_source)
+        result_layout.addLayout(table_header)
         self.comparison_hint = QLabel(result_panel)
+        self.comparison_hint.setObjectName("hint")
         self.comparison_hint.setWordWrap(True)
         self.comparison_hint.hide()
         result_layout.addWidget(self.comparison_hint)
@@ -233,12 +340,8 @@ class DigitalShadowWindow(QMainWindow):
         self.results.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.results.horizontalHeader().setSectionResizeMode(6, QHeaderView.Stretch)
         self.results.verticalHeader().hide()
-        self.results.setMinimumHeight(160)
+        self.results.setMinimumHeight(136)
         result_layout.addWidget(self.results, 1)
-        self.figure = Figure(figsize=(6, 3), tight_layout=True)
-        self.canvas = FigureCanvasQTAgg(self.figure)
-        self.canvas.setMinimumHeight(190)
-        result_layout.addWidget(self.canvas, 1)
         self.details_toggle = QToolButton(result_panel)
         self.details_toggle.setText("Snapshot, request and result details")
         self.details_toggle.setCheckable(True)
@@ -247,8 +350,8 @@ class DigitalShadowWindow(QMainWindow):
         self.details.setMaximumHeight(190)
         self.details.hide()
         self.details_toggle.toggled.connect(self.details.setVisible)
-        result_layout.addWidget(self.details_toggle)
-        result_layout.addWidget(self.details)
+        disclosures = QHBoxLayout()
+        disclosures.addWidget(self.details_toggle)
         self.images_toggle = QToolButton(result_panel)
         self.images_toggle.setText("Saved images · ROI RMS [mm]")
         self.images_toggle.setCheckable(True)
@@ -262,15 +365,20 @@ class DigitalShadowWindow(QMainWindow):
         self.image_results.setMaximumHeight(155)
         self.image_results.hide()
         self.images_toggle.toggled.connect(self.image_results.setVisible)
-        result_layout.addWidget(self.images_toggle)
+        disclosures.addWidget(self.images_toggle)
+        disclosures.addStretch()
+        result_layout.addLayout(disclosures)
+        result_layout.addWidget(self.details)
         result_layout.addWidget(self.image_results)
         self.what_if_spacer = QWidget(result_panel)
         self.what_if_spacer.hide()
         result_layout.addWidget(self.what_if_spacer, 1)
         self.comparison_source.currentIndexChanged.connect(self._show_comparison_rows)
-        splitter.setSizes([500, 800])
+        splitter.setSizes([400, 890])
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
         page_layout.addWidget(splitter, 1)
-        self.tabs.addTab(page, "Run & Compare")
+        self.tabs.addTab(page, "Workspace")
         self.mode.currentIndexChanged.connect(self._mode_changed)
         self.import_button.clicked.connect(self._import_request_dialog)
         self.export_button.clicked.connect(self._export_request_dialog)
@@ -279,21 +387,22 @@ class DigitalShadowWindow(QMainWindow):
         self.stop_button.clicked.connect(self.controller.stop)
 
     def _build_what_if_form(self, parent_layout):
-        self.what_if_form = QWidget(self)
+        self.what_if_form = QGroupBox("QT02 → PRF08", self)
         fields = QFormLayout(self.what_if_form)
         self.what_if_source = QLabel("Choose frozen_fit.json from a QT02 → PRF08 run", self.what_if_form)
+        self.what_if_source.setObjectName("caption")
         self.what_if_source.setTextFormat(Qt.PlainText)
         self.what_if_source.setWordWrap(True)
         choose = QPushButton("Load frozen fit…", self.what_if_form)
         choose.clicked.connect(self._choose_what_if_fit)
-        fields.addRow(choose, self.what_if_source)
+        choose.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        fields.addRow(choose)
+        fields.addRow(self.what_if_source)
         self.current_k1 = QLineEdit(self.what_if_form)
         self.candidate_k1 = QLineEdit(self.what_if_form)
         fields.addRow("Current K₁ [m⁻²]", self.current_k1)
         fields.addRow("Candidate K₁ [m⁻²]", self.candidate_k1)
         parent_layout.addWidget(self.what_if_form, alignment=Qt.AlignTop)
-        self.what_if_input_spacer = QWidget(self)
-        parent_layout.addWidget(self.what_if_input_spacer, 1)
 
     def _choose_what_if_fit(self):
         archive_root = ROOT / "runs/qt02_prf08_validation"
@@ -309,9 +418,10 @@ class DigitalShadowWindow(QMainWindow):
         self._what_if_beam = beam
         lower, upper = beam.scan_k1_range
         self.what_if_source.setText(f"{beam.scan}\n{beam.energy_mev:g} MeV · archived K₁ {lower:g}–{upper:g} m⁻²")
+        self.what_if_source.setToolTip(self.what_if_source.text())
 
     def _build_particle_form(self, parent_layout):
-        self.particle_form = QWidget(self)
+        self.particle_form = QGroupBox("Particle model", self)
         form = QFormLayout(self.particle_form)
         self.particle_scope = QComboBox(self.particle_form)
         for label, value in (("Downstream only", "downstream"), ("Pre-injector only", "preinjector"),
@@ -328,16 +438,19 @@ class DigitalShadowWindow(QMainWindow):
         self.particle_snapshot = QLineEdit(self.particle_form)
         self.particle_snapshot_row = self._path_row(self.particle_snapshot, lambda: self._choose_file(self.particle_snapshot))
         self.particle_capture_controls = QWidget(self.particle_form)
-        actions = QHBoxLayout(self.particle_capture_controls)
+        actions = QVBoxLayout(self.particle_capture_controls)
         actions.setContentsMargins(0, 0, 0, 0)
         self.particle_capture_source = QComboBox(self.particle_capture_controls)
         for value, label in CAPTURE_SOURCES.items():
             self.particle_capture_source.addItem(label, value)
         self.capture_particle_button = QPushButton("Capture snapshot", self.particle_capture_controls)
         self.follow_particle_button = QPushButton("Follow", self.particle_capture_controls)
-        for widget in (self.particle_capture_source, self.capture_particle_button, self.follow_particle_button):
-            actions.addWidget(widget)
-        actions.addStretch()
+        actions.addWidget(self.particle_capture_source)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.capture_particle_button)
+        buttons.addWidget(self.follow_particle_button)
+        buttons.addStretch()
+        actions.addLayout(buttons)
         self.capture_particle_button.clicked.connect(lambda: self._start_particle_capture(CAPTURE_COMMAND))
         self.follow_particle_button.clicked.connect(lambda: self._start_particle_capture(FOLLOW_COMMAND))
         self.particle_handoff = QLineEdit(self.particle_form)
@@ -346,6 +459,9 @@ class DigitalShadowWindow(QMainWindow):
         self.impact_benchmark = QLineEdit(os.environ.get("HALF_IMPACT_BENCHMARK", ""), self.particle_form)
         self.impact_library = QLineEdit(os.environ.get("HALF_IMPACT_LIB_DIR", ""), self.particle_form)
         self.impact_variant = QComboBox(self.particle_form)
+        self.impact_variant.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.impact_variant.setMinimumContentsLength(12)
+        self.impact_variant.currentTextChanged.connect(self.impact_variant.setToolTip)
         for value, label in IMPACT_VARIANT_LABELS.items():
             self.impact_variant.addItem(label, value)
         self.impact_benchmark_row = self._path_row(self.impact_benchmark, lambda: self._choose_directory(self.impact_benchmark))
@@ -355,6 +471,7 @@ class DigitalShadowWindow(QMainWindow):
         self.coupled_impact_timeout_s = DEFAULT_IMPACT_TIMEOUT_S
         self.coupled_elegant_timeout_s = DEFAULT_COUPLED_ELEGANT_TIMEOUT_S
         self.particle_hint = QLabel(self.particle_form)
+        self.particle_hint.setObjectName("caption")
         self.particle_hint.setWordWrap(True)
         form.addRow("Scope", self.particle_scope)
         form.addRow("Beam source", self.particle_source)
@@ -370,7 +487,6 @@ class DigitalShadowWindow(QMainWindow):
         for field in (self.particle_scope, self.particle_source, self.particle_parameter_source, self.particle_capture_source):
             field.currentIndexChanged.connect(self._particle_options_changed)
         parent_layout.addWidget(self.particle_form)
-        parent_layout.addStretch()
 
     def _choose_particle_file(self):
         file_filter = ("Saved beam JSON (*.json)" if self.particle_source.currentData() == "archived"
@@ -406,6 +522,7 @@ class DigitalShadowWindow(QMainWindow):
         show_runtime = live_controls and self.particle_capture_source.currentData() == "vm"
         self.runtime_label.setVisible(show_runtime)
         self.runtime_row.setVisible(show_runtime)
+        self.path_panel.setVisible(show_runtime)
         for row in (self.impact_variant, self.impact_benchmark_row, self.impact_library_row):
             form.labelForField(row).setVisible(preinjector or coupled)
             row.setVisible(preinjector or coupled)
@@ -434,6 +551,8 @@ class DigitalShadowWindow(QMainWindow):
                 raise ValueError("Load a frozen QT02 → PRF08 fit")
             return WhatIfRequest(self._what_if_beam, self.current_k1.text(), self.candidate_k1.text())
         if mode != "run-model":
+            if not self.form.provenance.text().strip():
+                self.setup_tabs.setCurrentIndex(0)
             return self.form.request()
         scope = self.particle_scope.currentData()
         if scope in ("preinjector", "coupled"):
@@ -470,7 +589,10 @@ class DigitalShadowWindow(QMainWindow):
 
     def _build_history_page(self):
         page = QWidget(self)
+        page.setObjectName("page")
         layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 12, 0, 3)
+        layout.setSpacing(12)
         toolbar = QHBoxLayout()
         for label, action in (("Refresh", self.refresh_history),
                               ("Open snapshot…", self._open_snapshot_dialog), ("Open directory", self.open_directory)):
@@ -484,6 +606,25 @@ class DigitalShadowWindow(QMainWindow):
         self.use_inputs_button.clicked.connect(self._use_archive_inputs)
         toolbar.addWidget(self.use_inputs_button)
         layout.addLayout(toolbar)
+        splitter = QSplitter(page)
+        splitter.setHandleWidth(10)
+        splitter.setChildrenCollapsible(False)
+        library = QWidget()
+        library.setObjectName("panel")
+        library_layout = QVBoxLayout(library)
+        library_layout.addWidget(text_label("Run archive", "section"))
+        self.history = QListWidget()
+        self.history.setAlternatingRowColors(True)
+        library_layout.addWidget(self.history)
+        splitter.addWidget(library)
+        inspector = QWidget()
+        inspector.setObjectName("panel")
+        inspector_layout = QVBoxLayout(inspector)
+        inspector_layout.addWidget(text_label("Archive details", "section"))
+        self.history_details = QPlainTextEdit()
+        self.history_details.setPlaceholderText("Select a run to inspect its inputs and results.")
+        self.history_details.setReadOnly(True)
+        inspector_layout.addWidget(self.history_details, 1)
         archive_actions = QHBoxLayout()
         self.import_scan_button = self._archive_picker("Import Emittance scan…", self._import_measurement, page)
         self.replay_prediction_button = QPushButton("Replay archived prediction", page)
@@ -492,19 +633,17 @@ class DigitalShadowWindow(QMainWindow):
             button.setEnabled(False)
             archive_actions.addWidget(button)
         archive_actions.addStretch()
-        layout.addLayout(archive_actions)
-        splitter = QSplitter(page)
-        self.history = QListWidget(splitter)
-        self.history_details = QPlainTextEdit(splitter)
-        self.history_details.setReadOnly(True)
+        inspector_layout.addLayout(archive_actions)
+        splitter.addWidget(inspector)
         self.history.currentItemChanged.connect(self._history_selected)
         splitter.setSizes([380, 820])
-        layout.addWidget(splitter)
+        layout.addWidget(splitter, 1)
         self.tabs.addTab(page, "History")
 
     @staticmethod
     def _archive_picker(label, action, parent):
         button = QPushButton(label, parent)
+        button.setProperty("popup", True)
         menu = QMenu(button)
         menu.addAction("Directory…", lambda: action(False))
         menu.addAction("ZIP…", lambda: action(True))
@@ -517,28 +656,12 @@ class DigitalShadowWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         button = QToolButton(widget)
         button.setText("…")
+        button.setAccessibleName("Browse")
+        button.setToolTip("Browse…")
         button.clicked.connect(action)
         layout.addWidget(edit, 1)
         layout.addWidget(button)
         return widget
-
-    def _apply_theme(self):
-        background, panel, text, muted, border, accent = (
-            ("#0f1519", "#172027", "#e6edf2", "#91a2ad", "#31424d", "#45d0bc") if self._dark else
-            ("#f4f1eb", "#fffdf9", "#293740", "#746f68", "#d6cec3", "#287866"))
-        self.setStyleSheet(f"""
-            QWidget {{ background:{background}; color:{text}; font-size:12px; }}
-            QLabel#title {{ font-size:23px; font-weight:600; }}
-            QLineEdit,QComboBox,QPlainTextEdit,QTableWidget,QListWidget {{ background:{panel}; border:1px solid {border}; padding:3px; }}
-            QGroupBox {{ border:1px solid {border}; border-radius:6px; margin-top:9px; padding-top:10px; }}
-            QGroupBox::title {{ subcontrol-origin:margin; left:8px; }}
-            QPushButton,QToolButton {{ background:{panel}; border:1px solid {border}; border-radius:5px; padding:6px 9px; }}
-            QPushButton:hover,QToolButton:hover {{ border-color:{accent}; }}
-            QPushButton:disabled,QToolButton:disabled {{ color:{muted}; }}
-            QHeaderView::section {{ background:{panel}; padding:5px; border:1px solid {border}; }}
-            QTabBar::tab {{ padding:7px 12px; }}
-        """)
-        self._plot([])
 
     def _mode_changed(self, *args):
         mode = self.mode.currentData()
@@ -547,7 +670,8 @@ class DigitalShadowWindow(QMainWindow):
         self.form.setVisible(not (particle or what_if))
         self.particle_form.setVisible(particle)
         self.what_if_form.setVisible(what_if)
-        self.what_if_input_spacer.setVisible(what_if)
+        self.path_panel.setVisible(mode in ("replay", "run-vm"))
+        self.setup_tabs.setCurrentIndex(0)
         self.form.set_diagnostic_backend("real" if mode in {"demo-real", "run-real"} else "vm")
         for widget in (self.snapshot_label, self.snapshot_row, self.evidence_label, self.evidence_row):
             widget.setVisible(mode == "replay")
@@ -563,9 +687,13 @@ class DigitalShadowWindow(QMainWindow):
                  "replay": "Offline replay", "run-model": "Offline particle model",
                  WHAT_IF_COMMAND: "Offline QT02 → PRF08"}[mode]
         self.context_label.setText("HALF · ELEGANT · " + label + " · READ ONLY")
+        self.context_label.setProperty("live", mode == "run-real")
+        self.context_label.style().unpolish(self.context_label)
+        self.context_label.style().polish(self.context_label)
         self._image_options_changed()
         self._particle_options_changed()
         if self.current_archive is None:
+            self.result_banner.clear()
             self._show_comparison_rows()
 
     def _image_options_changed(self, *args):
@@ -607,8 +735,15 @@ class DigitalShadowWindow(QMainWindow):
             self._update_image_usage()
             self.refresh_history()
 
+    def _set_status(self, message, *, error=False):
+        if bool(self.status_label.property("error")) != error:
+            self.status_label.setProperty("error", error)
+            self.status_label.style().unpolish(self.status_label)
+            self.status_label.style().polish(self.status_label)
+        self.status_label.setText(message)
+
     def _error(self, error):
-        self.status_label.setText(f"Error: {error}")
+        self._set_status(f"Error: {error}", error=True)
         self._append_log(f"Error: {error}\n")
 
     def _append_log(self, text):
@@ -624,7 +759,7 @@ class DigitalShadowWindow(QMainWindow):
             self.current_k1.setText(str(request.current_k1))
             self.candidate_k1.setText(str(request.candidate_k1))
             self.mode.setCurrentIndex(self.mode.findData(WHAT_IF_COMMAND))
-            self.status_label.setText("Offline what-if request loaded")
+            self._set_status("Offline what-if request loaded")
             return
         if data.get("schema") == PARTICLE_REQUEST_SCHEMA:
             request = ParticleModelRequest.from_dict(data, base=Path(path).resolve().parent)
@@ -647,13 +782,13 @@ class DigitalShadowWindow(QMainWindow):
                     self.impact_timeout_s = request.model_timeout_s
             else:
                 self.particle_timeout_s = request.model_timeout_s
-            self.status_label.setText("Offline particle request loaded")
+            self._set_status("Offline particle request loaded")
             return
         request = ShadowRequest.from_dict(data)
         if self.mode.currentData() in {"run-model", WHAT_IF_COMMAND}:
             self.mode.setCurrentIndex(self.mode.findData("replay"))
         self.form.load_request(request)
-        self.status_label.setText(f"Request loaded · {request.beam_basis} · {request.beam_provenance}")
+        self._set_status(f"Request loaded · {request.beam_basis} · {request.beam_provenance}")
 
     def _import_request_dialog(self):
         path, _ = QFileDialog.getOpenFileName(self, "Import shadow request", "", "JSON files (*.json)")
@@ -669,7 +804,7 @@ class DigitalShadowWindow(QMainWindow):
             path, _ = QFileDialog.getSaveFileName(self, "Export shadow request", "request.json", "JSON files (*.json)")
             if path:
                 write_runtime_state(path, request.as_metadata())
-                self.status_label.setText("Request exported")
+                self._set_status("Request exported")
         except (ValueError, KeyError, TypeError, OSError) as error:
             self._error(error)
 
@@ -680,7 +815,7 @@ class DigitalShadowWindow(QMainWindow):
                 self.mode.setCurrentIndex(self.mode.findData("demo-real"))
                 self.snapshot_edit.clear()
                 self.evidence_edit.clear()
-                self.status_label.setText("SYNTHETIC real-capture demo loaded · fabricated beam and observations · NO PV")
+                self._set_status("SYNTHETIC real-capture demo loaded · fabricated beam and observations · NO PV")
                 return
             directory = Path(self.output_edit.text()).expanduser().resolve() / "examples" / f"example_{uuid.uuid4().hex}"
             write_example(directory, vm=True)
@@ -688,8 +823,10 @@ class DigitalShadowWindow(QMainWindow):
             self.snapshot_edit.setText(str(directory / "machine_snapshot.json"))
             self.evidence_edit.clear()
             self.mode.setCurrentIndex(0)
-            self.status_label.setText("SYNTHETIC VM example loaded · assumed beam · no PV access")
-            self.result_banner.setText("SYNTHETIC inputs and assumed entrance beam. Example residuals do not measure real-machine accuracy.")
+            self._set_status("SYNTHETIC VM example loaded · assumed beam · no PV access")
+            if self.current_archive is None:
+                self.empty_hint.setText("The synthetic VM example is ready. Select Run replay to compare its diagnostics.")
+                self.result_banner.setText("SYNTHETIC inputs · assumed entrance beam")
         except (ValueError, KeyError, TypeError, OSError) as error:
             self._error(error)
 
@@ -728,6 +865,7 @@ class DigitalShadowWindow(QMainWindow):
             self.comparison_hint.hide()
             self._show_comparison_rows()
             self.result_title.setText("Running · result pending")
+            self.result_title.setToolTip("")
             if mode == "run-model":
                 engine = {"preinjector": "IMPACT-T", "coupled": "IMPACT-T → ELEGANT"}.get(request.scope)
                 banner = (f"{engine} · {IMPACT_VARIANT_LABELS[request.impact_variant]}" if engine
@@ -762,7 +900,7 @@ class DigitalShadowWindow(QMainWindow):
             if mode == FOLLOW_COMMAND:
                 self.current_archive = None
                 self.results.setRowCount(0)
-                self._plot([])
+                self._show_comparison_rows()
                 self.details.clear()
                 self.images_toggle.hide()
                 self.image_results.hide()
@@ -803,7 +941,7 @@ class DigitalShadowWindow(QMainWindow):
             parts.append("newer working point in progress")
         if event.get("error"):
             parts.append(event["error"])
-        self.status_label.setText(" · ".join(parts))
+        self._set_status(" · ".join(parts))
 
     def _use_particle_snapshot(self, archive):
         self.mode.setCurrentIndex(self.mode.findData("run-model"))
@@ -811,21 +949,25 @@ class DigitalShadowWindow(QMainWindow):
         self.particle_parameter_source.setCurrentIndex(self.particle_parameter_source.findData("snapshot"))
         self._particle_evidence_selection = (archive["snapshot_path"], archive["particle_evidence_path"])
         self.particle_snapshot.setText(archive["snapshot_path"])
-        self.status_label.setText("Full-line snapshot loaded")
+        self._set_status("Full-line snapshot loaded")
 
     def _job_state(self, state):
         busy = self.controller.busy
         self.comparison_source.setEnabled(not busy)
-        for widget in (self.form, self.particle_form, self.what_if_form, self.path_panel, self.mode, self.import_button,
+        for widget in (self.form, self.particle_form, self.what_if_form, self.path_panel, self.storage_panel, self.mode, self.import_button,
                        self.export_button, self.example_button, self.run_button):
             widget.setEnabled(not busy)
         self._particle_options_changed()
         self.stop_button.setEnabled(busy and state != "Stopping")
         if busy:
+            if self.current_archive is None:
+                self.empty_title.setText("Run in progress")
+                self.empty_hint.setText("Progress appears in the status bar and log.")
+                self.empty_open.hide()
             self.use_inputs_button.setEnabled(False)
             self.import_scan_button.setEnabled(False)
             self.replay_prediction_button.setEnabled(False)
-        self.status_label.setText(state)
+        self._set_status(state)
 
     def _job_completed(self, record):
         self._follow_timer.stop()
@@ -859,22 +1001,24 @@ class DigitalShadowWindow(QMainWindow):
         manifest = archive.get("manifest") or {}
         backend = archive["backend"]
         source_label = "REAL SIMULATION" if _is_simulated_particle_capture(archive) else backend.upper()
-        self.result_title.setText(f"{source_label} · {archive['status']} · {Path(directory).name} · archived result")
+        self.result_title.setText(f"{source_label} · {archive['status'].capitalize()}")
+        self.result_title.setToolTip(str(directory))
         if _is_what_if(archive):
             self.result_title.setText(f"QT02 → PRF08 · {archive['status']}")
             summary = manifest.get("error", {}).get("message", "")
             if archive["status"] == "complete" and result:
-                current, candidate = (result["cases"][key] for key in ("current", "candidate"))
-                summary = (f"Current K₁ {current['k1_m2']:g} m⁻² · σx {current['sigma_x_mm']:.5f} mm\n"
-                           f"Candidate K₁ {candidate['k1_m2']:g} m⁻² · σx {candidate['sigma_x_mm']:.5f} mm\n"
-                           f"Predicted change {result['delta_sigma_x_um']:+.1f} µm")
+                for case, (width, strength) in self.what_if_values.items():
+                    endpoint = result["cases"][case]
+                    width.setText(f"{endpoint['sigma_x_mm']:.5f} mm")
+                    strength.setText(f"QT02 K₁   {endpoint['k1_m2']:g} m⁻²")
+                summary = f"Predicted change in PRF08 horizontal RMS   {result['delta_sigma_x_um']:+.1f} µm"
             self.result_banner.setText(summary)
             self.result_banner.setToolTip("")
             self.images_toggle.hide()
             self.image_results.hide()
             self._show_comparison_rows()
             self.details.setPlainText(json.dumps(archive, indent=2, ensure_ascii=False))
-            self.status_label.setText("Archive loaded · " + archive["status"])
+            self._set_status("Archive loaded · " + archive["status"])
             return archive
         if manifest.get("kind") in ARCHIVE_KINDS or (archive.get("job") or {}).get("mode") in ARCHIVE_COMMANDS:
             self.result_title.setText(f"QT02 → PRF08 · {archive['status']}")
@@ -884,7 +1028,7 @@ class DigitalShadowWindow(QMainWindow):
             self.image_results.hide()
             self._show_comparison_rows()
             self.details.setPlainText(json.dumps(archive, indent=2, ensure_ascii=False))
-            self.status_label.setText("Archive loaded · " + archive["status"])
+            self._set_status("Archive loaded · " + archive["status"])
             return archive
         if manifest.get("kind") == PARTICLE_RUN_KIND or (archive.get("job") or {}).get("mode") == "run-model":
             request = archive.get("request") or {}
@@ -928,10 +1072,12 @@ class DigitalShadowWindow(QMainWindow):
             self.image_results.hide()
             self._show_comparison_rows()
             self.details.setPlainText(json.dumps(archive, indent=2, ensure_ascii=False))
-            self.status_label.setText("Archive loaded · " + archive["status"])
+            self._set_status("Archive loaded · " + archive["status"])
             return archive
         if archive.get("particle_evidence_path") and not result and not manifest:
             source = read_object(archive["particle_evidence_path"])["source"]
+            self.images_toggle.hide()
+            self.image_results.hide()
             self.result_banner.setText(f"{CAPTURE_SOURCES[source]} · full-line snapshot · {snapshot['snapshot_id']}")
             self.details.setPlainText(json.dumps(archive, indent=2, ensure_ascii=False))
             self._show_comparison_rows()
@@ -942,7 +1088,7 @@ class DigitalShadowWindow(QMainWindow):
         real_hint = "Real archive: view only. Gaussian SIZE values are not certified RMS."
         if archive.get("real_evidence_path"):
             real_hint = ("Prediction complete. " if result.get("prediction_status") == "complete" else "Prediction unavailable. ") + "Gaussian/unknown widths have no RMS accuracy residual."
-        self.result_banner.setText(("SYNTHETIC · " if synthetic else "") + f"{beam} entrance beam · {provenance}\n" +
+        self.result_banner.setText(("SYNTHETIC · " if synthetic else "") + f"{beam.replace('_', ' ')} entrance beam · {provenance}\n" +
                                   (real_hint if backend == "real" else "Completion is not a physics accuracy certificate."))
         images = archive.get("image_index")
         self.images_toggle.setVisible(bool(images))
@@ -970,7 +1116,7 @@ class DigitalShadowWindow(QMainWindow):
         self.comparison_source.setEnabled(not self.controller.busy)
         self._show_comparison_rows()
         self.details.setPlainText(json.dumps(archive, indent=2, ensure_ascii=False))
-        self.status_label.setText("Archive loaded · " + archive["status"])
+        self._set_status("Archive loaded · " + archive["status"])
         return archive
 
     def _show_comparison_rows(self, *args):
@@ -982,11 +1128,32 @@ class DigitalShadowWindow(QMainWindow):
         preinjector = _is_preinjector(archive)
         particle = ((archive.get("manifest") or {}).get("kind") == PARTICLE_RUN_KIND
                     or (archive.get("job") or {}).get("mode") == "run-model")
-        self.results.setVisible(not what_if)
-        self.canvas.setVisible(not (preinjector or what_if))
-        self.what_if_spacer.setVisible(what_if)
+        self.what_if_readouts.setVisible(_is_what_if(archive) and archive.get("status") == "complete" and bool(result))
+        self.empty_result.setVisible(not archive)
+        self.empty_open.setVisible(not self.controller.busy)
+        self.results.setVisible(bool(archive) and not what_if)
+        self.table_title.setVisible(bool(archive) and not what_if)
+        self.table_title.setText("Beam statistics" if preinjector else "Diagnostics")
+        self.canvas.hide()
+        self.what_if_spacer.setVisible(bool(archive) and what_if)
+        self.details_toggle.setVisible(bool(archive))
+        self.details.setVisible(bool(archive) and self.details_toggle.isChecked())
         self.details_toggle.setText("Request and result details" if preinjector or what_if else "Snapshot, request and result details")
-        self.comparison_source.setVisible(not (particle or what_if))
+        self.comparison_source.setVisible(bool(archive) and not (particle or what_if))
+        if not archive:
+            self.empty_title.setText("Run in progress" if self.controller.busy else "Awaiting a result")
+            instructions = {
+                "replay": "Load a VM example or configure a snapshot, then select Run replay.",
+                "run-vm": "Configure the beam and diagnostics, then start a VM capture.",
+                "demo-real": "Load the real demo to compare synthetic observations offline.",
+                "run-real": "Reading real PVs requires an explicit capture with a sourced entrance beam.",
+                "run-model": "Configure the particle model, then run the selected scope.",
+                WHAT_IF_COMMAND: "Load a frozen fit and enter two QT02 strengths to predict the change at PRF08.",
+            }
+            self.empty_hint.setText("Progress appears in the status bar and log." if self.controller.busy
+                                    else instructions[self.mode.currentData()])
+            self.comparison_hint.hide()
+            return
         if what_if:
             self.comparison_hint.hide()
             return
@@ -1029,17 +1196,27 @@ class DigitalShadowWindow(QMainWindow):
             for column, value in enumerate(values):
                 item = QTableWidgetItem(str(value))
                 item.setToolTip(json.dumps(data, indent=2))
+                if column in (1, 2, 3):
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if column == 5:
+                    item.setForeground(QColor(self.colors.model if value == "compared" else self.colors.text))
                 self.results.setItem(row, column, item)
-        self._plot(rows)
+        if rows:
+            self.canvas.show()
+            self._plot(rows)
+        elif not hint:
+            self.table_title.setText("Diagnostics · no values")
 
     def _plot(self, rows):
         self.figure.clear()
-        color = "#e6edf2" if self._dark else "#293740"
-        background = "#172027" if self._dark else "#fffdf9"
-        self.figure.set_facecolor(background)
+        c = self.colors
+        self.figure.set_facecolor(c.surface)
         axes = self.figure.subplots(1, 2)
         for axis, plane in zip(axes, ("sigx", "sigy")):
-            axis.set_facecolor(background)
+            axis.set_facecolor(c.surface)
+            axis.set_axisbelow(True)
+            axis.grid(axis="y", color=c.line, linewidth=.65)
+            axis.yaxis.set_major_locator(MaxNLocator(nbins=5))
             data = [row for row in rows if isinstance(row, dict) and str(row.get("prediction_key", row.get("key", ""))).endswith("/" + plane)]
             for index, row in enumerate(data):
                 scale = 1000 if row.get("unit") == "m" else 1
@@ -1049,18 +1226,28 @@ class DigitalShadowWindow(QMainWindow):
                         label = "Predicted RMS" if key == "predicted" else "Observed " + row.get("measured_width_definition", "rms")
                         if row.get("measured_width_definition") == "image_roi_projection_rms":
                             label = "Model RMS" if key == "predicted" else "Image ROI RMS"
-                        axis.plot(index, value * scale, marker, color="#45bcb0" if key == "predicted" else "#e7ad65", label=label)
+                        axis.plot(index, value * scale, marker, markersize=8, markeredgewidth=1.6,
+                                  markerfacecolor="none", color=c.model if key == "predicted" else c.observed, label=label)
             axis.set_xticks(range(len(data)))
-            axis.set_xticklabels([str(row.get("key", "")).split("/")[0] for row in data], rotation=25)
-            axis.set_title("X" if plane == "sigx" else "Y", color=color)
-            axis.set_ylabel("Width [mm]" if any(row.get("status") == "incompatible" for row in data) else "RMS [mm]", color=color)
-            axis.tick_params(colors=color)
-            for spine in axis.spines.values():
-                spine.set_color(color)
+            axis.set_xticklabels([str(row.get("key", "")).split("/")[0] for row in data], rotation=30 if len(data) > 5 else 0)
+            axis.set_title("Horizontal · X" if plane == "sigx" else "Vertical · Y", color=c.text,
+                           loc="left", fontsize=11, fontweight="bold", pad=10)
+            axis.set_ylabel("Width [mm]" if any(row.get("status") == "incompatible" for row in data) else "RMS [mm]",
+                            color=c.muted, fontsize=9)
+            axis.tick_params(colors=c.muted, labelsize=8, length=0, pad=5)
+            axis.spines["left"].set_visible(False)
+            axis.spines["top"].set_visible(False)
+            axis.spines["right"].set_visible(False)
+            axis.spines["bottom"].set_color(c.line)
             handles, labels = axis.get_legend_handles_labels()
             if handles:
                 unique = dict(zip(labels, handles))
-                axis.legend(unique.values(), unique.keys(), facecolor=background, labelcolor=color, fontsize=8)
+                axis.legend(unique.values(), unique.keys(), facecolor=c.surface, edgecolor="none",
+                            labelcolor=c.text, fontsize=8)
+            elif not data:
+                axis.set_yticks([])
+                axis.text(.5, .5, "No diagnostics", ha="center", va="center", transform=axis.transAxes,
+                          color=c.muted, fontsize=9)
         self.canvas.draw_idle()
 
     def refresh_history(self):
@@ -1156,12 +1343,21 @@ class DigitalShadowWindow(QMainWindow):
             try:
                 snapshot = load_snapshot(filename)
                 self.history.setCurrentItem(None)
-                self.history_details.setPlainText(json.dumps(read_runtime_state(filename), indent=2))
+                snapshot_details = json.dumps(read_runtime_state(filename), indent=2)
+                self.history_details.setPlainText(snapshot_details)
                 self.use_inputs_button.setEnabled(False)
                 self.import_scan_button.setEnabled(False)
                 self.replay_prediction_button.setEnabled(False)
                 self.current_archive = {"directory": str(Path(filename).parent), "snapshot_path": filename, "backend": snapshot.backend}
-                self.status_label.setText(f"{snapshot.backend.upper()} snapshot · view only · {snapshot.name}")
+                self.result_title.setText(f"{snapshot.backend.upper()} · Snapshot")
+                self.result_title.setToolTip(filename)
+                self.result_banner.setText(f"{snapshot.name} · view only")
+                self.result_banner.setToolTip("")
+                self.details.setPlainText(snapshot_details)
+                self.images_toggle.hide()
+                self.image_results.hide()
+                self._show_comparison_rows()
+                self._set_status(f"{snapshot.backend.upper()} snapshot · view only · {snapshot.name}")
             except (ValueError, KeyError, TypeError, OSError) as error:
                 self._error(error)
 
@@ -1177,16 +1373,17 @@ class DigitalShadowWindow(QMainWindow):
             self.show_archive(directory)
             self._imported_archives.add(directory)
             self.refresh_history()
-            self._select_history(directory)
+            self._select_history(directory, navigate=False)
         except (ValueError, KeyError, TypeError, OSError) as error:
             self._error(error)
 
-    def _select_history(self, directory):
+    def _select_history(self, directory, *, navigate=True):
         directory = Path(directory).resolve()
         for row in range(self.history.count()):
             if Path(self.history.item(row).data(Qt.UserRole)).resolve() == directory:
                 self.history.setCurrentRow(row)
-                self.tabs.setCurrentIndex(1)
+                if navigate:
+                    self.tabs.setCurrentIndex(1)
                 break
 
     def _use_archive_inputs(self):
@@ -1220,7 +1417,7 @@ class DigitalShadowWindow(QMainWindow):
             self.form.set_diagnostic_backend(archive["backend"])
             self.form.load_request(ShadowRequest.from_dict(archive["request"]))
             self.tabs.setCurrentIndex(0)
-            self.status_label.setText("Archived inputs loaded for offline replay; no live reconnection")
+            self._set_status("Archived inputs loaded for offline replay; no live reconnection")
         except (ValueError, KeyError, TypeError, OSError) as error:
             self._error(error)
 
@@ -1308,6 +1505,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.machine != "half":
         parser.error("Digital Shadow v1 supports HALF only")
+    QApplication.setAttribute(Qt.AA_DontUseNativeDialogs)
     app = QApplication(sys.argv[:1])
     window = DigitalShadowWindow()
     install_qt_window_raise_handler(window)

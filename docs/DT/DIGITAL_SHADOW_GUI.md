@@ -24,6 +24,8 @@ python3 src/apps/digital_shadow/main.py --machine half
 
 ## 离线演示与请求
 
+**Workspace** 左栏的 **Inputs** 用于选择快照和配置束流，**Output & storage** 用于设置输出目录、原图归档和容量上限。右栏在运行后显示结果，也可以从空白页点击 **Open archive…** 直接查看已有结果。**History** 可浏览作业记录和复用归档输入。
+
 1. 点击 **Load VM example**，生成新的合成 VM 快照并填入表单。
 2. 保持 **Offline snapshot replay**，点击 **Run replay**。
 3. 查看预测、测量、残差、状态和两平面束宽图；可展开完整快照、请求与结果。

@@ -35,6 +35,8 @@ class RequestForm(QWidget):
         self._beam_text = None
         self._state = None
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(12)
         model = QGroupBox("Model and diagnostics", self)
         form = QFormLayout(model)
         self.line = QComboBox(model)
@@ -57,10 +59,9 @@ class RequestForm(QWidget):
         self.diagnostics.setColumnWidth(0, 42)
         self.diagnostics.setColumnWidth(2, 70)
         self.diagnostics.verticalHeader().hide()
-        self.diagnostics.setMinimumHeight(140)
-        self.diagnostics.setMaximumHeight(190)
         form.addRow(self.diagnostics)
         self.catalog_status = QLabel(model)
+        self.catalog_status.setObjectName("caption")
         self.catalog_status.setWordWrap(True)
         form.addRow(self.catalog_status)
         layout.addWidget(model)
@@ -79,7 +80,7 @@ class RequestForm(QWidget):
         self.basis.addItem("Assumed", "assumed")
         self.basis.addItem("Independent measurement", "independent_measurement")
         self.provenance = QLineEdit(beam)
-        self.provenance.setPlaceholderText("Required: describe where the entrance beam values came from")
+        self.provenance.setPlaceholderText("Origin of the entrance beam values")
         self.provenance.setToolTip("For offline demonstrations, Load VM example or Load real demo fills this source.")
         grid.addWidget(QLabel("Basis"), 3, 0)
         grid.addWidget(self.basis, 3, 1, 1, 3)
@@ -109,6 +110,7 @@ class RequestForm(QWidget):
         layout.addStretch()
         self.line.currentTextChanged.connect(self._line_changed)
         self.reference.currentTextChanged.connect(self._refresh_diagnostics)
+        self._refresh_diagnostics()
 
     def _line_changed(self, line):
         self._state = None
@@ -159,7 +161,11 @@ class RequestForm(QWidget):
     def _refresh_diagnostics(self, *args):
         selected = {item.key: item for item in self._selected_diagnostics()}
         self.diagnostics.setRowCount(0)
+        self.diagnostics.hide()
+        self.catalog_status.show()
         if not self._state or not self.reference.currentText():
+            if not self.catalog_status.text().startswith("Model unavailable"):
+                self.catalog_status.setText("Select a model line to list its diagnostics.")
             return
         names = self._state["usedline"]
         reference = self.reference.currentText()
@@ -179,6 +185,15 @@ class RequestForm(QWidget):
                     continue
                 key = f"{name}/{channel}"
                 self._add_diagnostic(selected.get(key, Diagnostic(name, channel, "mm", "rms")), key in selected)
+        self._size_diagnostics()
+
+    def _size_diagnostics(self):
+        count = self.diagnostics.rowCount()
+        self.catalog_status.setText("" if count else "No mapped diagnostics from this reference.")
+        self.catalog_status.setVisible(not count)
+        self.diagnostics.setVisible(bool(count))
+        self.diagnostics.setFixedHeight(self.diagnostics.horizontalHeader().sizeHint().height()
+                                        + min(4, count) * self.diagnostics.verticalHeader().defaultSectionSize() + 4)
 
     def load_request(self, request):
         self._loaded = request
@@ -212,6 +227,7 @@ class RequestForm(QWidget):
         for key, diagnostic in requested.items():
             if key not in existing:
                 self._add_diagnostic(diagnostic, True)  # Preserve imported inputs; submission validates capabilities.
+        self._size_diagnostics()
 
     def _beam_values(self):
         return tuple(edit.text() for plane in ("x", "y") for edit in self.beam_fields[plane])
