@@ -16,15 +16,11 @@ from half_linac.src.shared.digital_shadow.particle_follow import FOLLOW_EVENT
 from half_linac.src.shared.digital_shadow.particle_model import PARTICLE_RUN_KIND, PROGRESS_PREFIX, ParticleModelRequest
 from half_linac.src.shared.digital_shadow.session import file_digest
 from half_linac.src.shared.digital_shadow.what_if import WHAT_IF_COMMAND, WHAT_IF_KIND
+from half_linac.src.shared.digital_shadow.what_if_archive import (
+    ARCHIVE_COMMANDS, ARCHIVE_KINDS, COMPARE_COMMAND, read_object, read_prediction, resolve_job_run, verify_derived_archive,
+)
 from half_linac.src.shared.machine_state import load_snapshot, snapshot_to_dict
 from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state
-
-
-def read_object(path):
-    value = read_runtime_state(path)
-    if not isinstance(value, dict):
-        raise ValueError(f"Expected a JSON object: {Path(path).name}")
-    return value
 
 
 def read_archive(directory, *, verify_particle_inputs=False):
@@ -37,12 +33,7 @@ def read_archive(directory, *, verify_particle_inputs=False):
     job = read_object(directory / "job.json") if (directory / "job.json").exists() else None
     if job and job.get("schema") != "digital_shadow_gui_job_v1":
         raise ValueError("Unsupported GUI job record")
-    if job and job.get("run_dir"):
-        run = Path(job["run_dir"]).resolve()
-        if not run.is_relative_to(directory):
-            raise ValueError("Job result is outside its run directory")
-    else:
-        run = directory
+    run = resolve_job_run(directory, job)
     snapshot_path = run / "machine_snapshot.json"
     snapshot = load_snapshot(snapshot_path) if snapshot_path.exists() else None
     manifest = read_object(run / "manifest.json") if (run / "manifest.json").exists() else None
@@ -67,11 +58,16 @@ def read_archive(directory, *, verify_particle_inputs=False):
     ):
         raise ValueError("Malformed particle model predictions")
     if manifest:
-        for name in ("machine_snapshot.json", "request.json", "result.json", "vm_capture_evidence.json",
-                     "real_capture_evidence.json", "image_index.json", "image_comparisons.json", EVIDENCE_FILE):
-            expected = manifest.get("artifacts", {}).get(name)
-            if expected and file_digest(run / name) != expected:
-                raise ValueError(f"Archive integrity check failed: {name}")
+        if manifest.get("kind") in ARCHIVE_KINDS:
+            verify_derived_archive(run, manifest, result or {})
+        elif manifest.get("kind") == WHAT_IF_KIND and manifest.get("status") == "complete":
+            read_prediction(run)
+        else:
+            for name in ("machine_snapshot.json", "request.json", "result.json", "vm_capture_evidence.json",
+                         "real_capture_evidence.json", "image_index.json", "image_comparisons.json", EVIDENCE_FILE):
+                expected = manifest.get("artifacts", {}).get(name)
+                if expected and file_digest(run / name) != expected:
+                    raise ValueError(f"Archive integrity check failed: {name}")
         if verify_particle_inputs and manifest.get("kind") == PARTICLE_RUN_KIND and request:
             particle_request = ParticleModelRequest.from_dict(request, base=run)
             for input_path in (particle_request.beam_path, particle_request.handoff_path, particle_request.capture_evidence_path):
@@ -134,7 +130,7 @@ def read_archive(directory, *, verify_particle_inputs=False):
             raise ValueError("Image archive has no bound scalar snapshot")
         context = replace(load_model_context(snapshot.machine_id), control_backend=ControlBackendConfig(snapshot.backend))
         verify_image_bundle(context, snapshot, images)
-    backend = "offline" if (manifest or {}).get("kind") in {WHAT_IF_KIND, PARTICLE_RUN_KIND} else (
+    backend = "offline" if (manifest or {}).get("kind") in {WHAT_IF_KIND, PARTICLE_RUN_KIND, *ARCHIVE_KINDS} else (
         snapshot.backend if snapshot else (job or {}).get("backend", "unknown")
     )
     return {"directory": str(directory), "run_dir": str(run), "backend": backend,
@@ -200,9 +196,7 @@ class ShadowJobController(QObject):
             from half_linac.src.shared.digital_shadow.real_capture import verify_real_evidence
             context = replace(load_model_context("half", request.model_backend), control_backend=ControlBackendConfig("real"))
             verify_real_evidence(context, snapshot, request, evidence)
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        directory = Path(output_root).resolve() / f"job_{stamp}_{uuid.uuid4().hex[:10]}"
-        directory.mkdir(parents=True, exist_ok=False)
+        directory = self._create_job_directory(output_root)
         arguments = [mode, "--output-root", str(directory)]
         if particle_capture:
             arguments.extend(["--source", capture_source, "--capture-timeout", str(capture_timeout)])
@@ -237,17 +231,39 @@ class ShadowJobController(QObject):
                 arguments.extend(["--ready-timeout", str(ready_timeout)])
             if runtime_json and mode == "run-vm":
                 arguments.extend(["--vm-runtime-json", str(Path(runtime_json).resolve())])
-        self.job_dir = directory
         backend = {"run-model": "offline", WHAT_IF_COMMAND: "offline",
                    "run-real": "real", "demo-real": "real", "run-vm": "vm"}.get(mode)
         if mode == "replay":
             backend = snapshot.backend
         if particle_capture:
             backend = capture_source
+        scope = request.scope if mode == "run-model" else None
+        return self._launch(directory, arguments, mode=mode, backend=backend, scope=scope)
+
+    def start_archive_action(self, output_root, *, mode, prediction, scan=None):
+        if self.busy:
+            raise ValueError("A shadow task is already running")
+        if mode not in ARCHIVE_COMMANDS or (mode == COMPARE_COMMAND and not scan):
+            raise ValueError("Choose an archive action and its input files")
+        directory = self._create_job_directory(output_root)
+        arguments = [mode, "--output-root", str(directory), "--prediction", str(Path(prediction).resolve())]
+        if mode == COMPARE_COMMAND:
+            arguments.extend(["--scan", str(Path(scan).resolve())])
+        return self._launch(directory, arguments, mode=mode, backend="offline")
+
+    @staticmethod
+    def _create_job_directory(output_root):
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        directory = Path(output_root).resolve() / f"job_{stamp}_{uuid.uuid4().hex[:10]}"
+        directory.mkdir(parents=True, exist_ok=False)
+        return directory
+
+    def _launch(self, directory, arguments, *, mode, backend, scope=None):
+        self.job_dir = directory
         self.record = {"schema": "digital_shadow_gui_job_v1", "status": "running", "mode": mode, "backend": backend,
                        "started_at": datetime.now(timezone.utc).isoformat(), "run_dir": None}
-        if mode == "run-model":
-            self.record["scope"] = request.scope
+        if scope is not None:
+            self.record["scope"] = scope
         self._save()
         self._stopping = self._cleaned = False
         self._pid = 0
@@ -385,9 +401,10 @@ class ShadowJobController(QObject):
                 self.record.update(run_dir=str(captures[0].parent), status="complete")
         manifests = sorted(self.job_dir.glob("shadow_*/manifest.json"))
         if len(manifests) == 1:
-            self.record["run_dir"] = str(manifests[0].parent)
+            run = manifests[0].parent
+            self.record["run_dir"] = run.name if mode in {WHAT_IF_COMMAND, *ARCHIVE_COMMANDS} else str(run)
             try:
-                archive = read_archive(manifests[0].parent)
+                archive = read_archive(run)
                 if not self._stopping and code in (0, 2) and archive["status"] in {"complete", "partial"} and archive["result"]:
                     self.record["status"] = archive["status"]
                 elif archive["manifest"]:

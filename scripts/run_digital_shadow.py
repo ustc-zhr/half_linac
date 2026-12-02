@@ -73,6 +73,8 @@ def _particle_live(args, context):
 
 
 def main(argv=None):
+    from half_linac.src.shared.digital_shadow.what_if_archive import COMPARE_COMMAND, REPLAY_COMMAND
+
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     example = commands.add_parser("example", help="Write explicitly synthetic inputs; no simulation or PV access")
@@ -90,6 +92,13 @@ def main(argv=None):
     what_if = commands.add_parser("what-if", help="Predict the horizontal QT02 → PRF08 response offline")
     what_if.add_argument("--request", type=Path, required=True, help="QT02 what-if request exported by Digital Shadow")
     what_if.add_argument("--output-root", type=Path, required=True)
+    for name, help_text in ((COMPARE_COMMAND, "Compare a saved QT02 prediction with a real Emittance scan"),
+                            (REPLAY_COMMAND, "Replay the two saved QT02 optics decks")):
+        archived = commands.add_parser(name, help=help_text)
+        archived.add_argument("--prediction", type=Path, required=True, help="Archived prediction directory or ZIP")
+        archived.add_argument("--output-root", type=Path, required=True)
+        if name == COMPARE_COMMAND:
+            archived.add_argument("--scan", type=Path, required=True, help="Emittance scan directory or ZIP")
     particle = commands.add_parser("run-model", help="Run the offline HALF particle model")
     particle.add_argument("--request", type=Path, required=True)
     particle.add_argument("--output-root", type=Path, required=True)
@@ -132,6 +141,16 @@ def main(argv=None):
             from half_linac.src.shared.digital_shadow.example import write_example
             directory = write_example(args.output_dir, vm=args.vm)
             print(json.dumps({"synthetic": True, "input_dir": str(directory)}, ensure_ascii=False))
+            return 0
+        if args.command == COMPARE_COMMAND:
+            from half_linac.src.shared.digital_shadow.emittance_comparison import compare_emittance
+            result = compare_emittance(args.prediction, args.scan, args.output_root)
+            print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
+            return 0
+        if args.command == REPLAY_COMMAND:
+            from half_linac.src.shared.digital_shadow.what_if_archive import replay_prediction
+            result = replay_prediction(args.prediction, args.output_root)
+            print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
             return 0
         from half_linac.src.shared.digital_shadow import ShadowRequest, run_once
         from half_linac.src.shared.machine_profile.loader import load_model_context

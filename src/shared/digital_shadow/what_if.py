@@ -1,5 +1,6 @@
 """Predict the horizontal PRF08 response to two hypothetical QT02 strengths."""
 from dataclasses import asdict, dataclass, replace
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -19,6 +20,9 @@ from .session import digest, file_digest
 WHAT_IF_COMMAND = "what-if"
 WHAT_IF_SCHEMA = "digital_shadow_qt02_what_if_v1"
 WHAT_IF_KIND = "qt02_prf08_what_if"
+WHAT_IF_CASES = ("current", "candidate")
+REPLAY_DECKS = tuple(f"{case}/model/0/optics.{suffix}"
+                     for case in WHAT_IF_CASES for suffix in ("ele", "lte"))
 
 
 def _finite(value, label):
@@ -111,7 +115,8 @@ def run_what_if(context, request, output_root):
     request_path = directory / "request.json"
     request_data = request.as_metadata()
     manifest = {"schema": "digital_shadow_run_v1", "kind": WHAT_IF_KIND, "run_id": directory.name,
-                "status": "running", "artifacts": {}, "model_line": request.model_line}
+                "status": "running", "artifacts": {}, "model_line": request.model_line,
+                "started_at": datetime.now(timezone.utc).isoformat()}
     write_runtime_state(manifest_path, manifest)
     try:
         write_runtime_state(request_path, request_data)
@@ -142,10 +147,12 @@ def run_what_if(context, request, output_root):
                                                              - cases["current"]["sigma_x_mm"])}
         write_runtime_state(directory / "result.json", result)
         manifest["artifacts"]["result.json"] = file_digest(directory / "result.json")
-        manifest["status"] = "complete"
+        manifest["artifacts"].update({name: file_digest(directory / name) for name in REPLAY_DECKS})
+        manifest.update(status="complete", finished_at=datetime.now(timezone.utc).isoformat())
         write_runtime_state(manifest_path, manifest)
         return {**result, "run_dir": str(directory)}
     except (RuntimeError, ValueError, TypeError, KeyError, OSError) as error:
-        manifest.update(status="failed", error={"message": str(error)})
+        manifest.update(status="failed", finished_at=datetime.now(timezone.utc).isoformat(),
+                        error={"message": str(error)})
         write_runtime_state(manifest_path, manifest)
         raise

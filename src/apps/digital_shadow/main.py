@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
 import signal
 import sys
 import uuid
@@ -22,7 +23,7 @@ from PyQt5.QtCore import Qt, QTimer, QUrl
 from PyQt5.QtGui import QDesktopServices
 from PyQt5.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QHeaderView,
-    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QPlainTextEdit,
+    QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QPlainTextEdit,
     QPushButton, QScrollArea, QSplitter, QTableWidget, QTableWidgetItem,
     QTabWidget, QToolButton, QVBoxLayout, QWidget,
 )
@@ -42,7 +43,10 @@ from half_linac.src.shared.digital_shadow.particle_model import (
 )
 from half_linac.src.shared.digital_shadow.pipeline import prepare_model
 from half_linac.src.shared.digital_shadow.what_if import (
-    FrozenHorizontalBeam, WHAT_IF_COMMAND, WHAT_IF_KIND, WHAT_IF_SCHEMA, WhatIfRequest,
+    FrozenHorizontalBeam, REPLAY_DECKS, WHAT_IF_COMMAND, WHAT_IF_KIND, WHAT_IF_SCHEMA, WhatIfRequest,
+)
+from half_linac.src.shared.digital_shadow.what_if_archive import (
+    ARCHIVE_COMMANDS, ARCHIVE_KINDS, COMPARE_COMMAND, COMPARE_KIND, REPLAY_COMMAND, REPLAY_KIND, archive_directory,
 )
 from half_linac.src.shared.digital_shadow.vm_capture import build_vm_capture_plan
 from half_linac.src.shared.digital_shadow.real_capture import build_real_capture_plan, verify_real_evidence
@@ -468,17 +472,27 @@ class DigitalShadowWindow(QMainWindow):
         page = QWidget(self)
         layout = QVBoxLayout(page)
         toolbar = QHBoxLayout()
-        for label, action in (("Refresh", self.refresh_history), ("Open archive…", self._open_archive_dialog),
+        for label, action in (("Refresh", self.refresh_history),
                               ("Open snapshot…", self._open_snapshot_dialog), ("Open directory", self.open_directory)):
             button = QPushButton(label, page)
             button.clicked.connect(action)
             toolbar.addWidget(button)
+        toolbar.insertWidget(1, self._archive_picker("Open archive…", self._open_archive_dialog, page))
         toolbar.addStretch()
         self.use_inputs_button = QPushButton("Use archived inputs for replay", page)
         self.use_inputs_button.setEnabled(False)
         self.use_inputs_button.clicked.connect(self._use_archive_inputs)
         toolbar.addWidget(self.use_inputs_button)
         layout.addLayout(toolbar)
+        archive_actions = QHBoxLayout()
+        self.import_scan_button = self._archive_picker("Import Emittance scan…", self._import_measurement, page)
+        self.replay_prediction_button = QPushButton("Replay archived prediction", page)
+        self.replay_prediction_button.clicked.connect(self._replay_prediction)
+        for button in (self.import_scan_button, self.replay_prediction_button):
+            button.setEnabled(False)
+            archive_actions.addWidget(button)
+        archive_actions.addStretch()
+        layout.addLayout(archive_actions)
         splitter = QSplitter(page)
         self.history = QListWidget(splitter)
         self.history_details = QPlainTextEdit(splitter)
@@ -487,6 +501,15 @@ class DigitalShadowWindow(QMainWindow):
         splitter.setSizes([380, 820])
         layout.addWidget(splitter)
         self.tabs.addTab(page, "History")
+
+    @staticmethod
+    def _archive_picker(label, action, parent):
+        button = QPushButton(label, parent)
+        menu = QMenu(button)
+        menu.addAction("Directory…", lambda: action(False))
+        menu.addAction("ZIP…", lambda: action(True))
+        button.setMenu(menu)
+        return button
 
     def _path_row(self, edit, action):
         widget = QWidget(self)
@@ -800,6 +823,8 @@ class DigitalShadowWindow(QMainWindow):
         self.stop_button.setEnabled(busy and state != "Stopping")
         if busy:
             self.use_inputs_button.setEnabled(False)
+            self.import_scan_button.setEnabled(False)
+            self.replay_prediction_button.setEnabled(False)
         self.status_label.setText(state)
 
     def _job_completed(self, record):
@@ -811,6 +836,8 @@ class DigitalShadowWindow(QMainWindow):
             archive = self.show_archive(record["job_dir"])
             if record["mode"] == CAPTURE_COMMAND and record["status"] == "complete":
                 self._use_particle_snapshot(archive)
+            elif record["mode"] in ARCHIVE_COMMANDS:
+                self._select_history(record["job_dir"])
         except (ValueError, KeyError, TypeError, OSError) as error:
             self._error(error)
         if record.get("error") and record["status"] == "failed":
@@ -842,6 +869,16 @@ class DigitalShadowWindow(QMainWindow):
                            f"Candidate K₁ {candidate['k1_m2']:g} m⁻² · σx {candidate['sigma_x_mm']:.5f} mm\n"
                            f"Predicted change {result['delta_sigma_x_um']:+.1f} µm")
             self.result_banner.setText(summary)
+            self.result_banner.setToolTip("")
+            self.images_toggle.hide()
+            self.image_results.hide()
+            self._show_comparison_rows()
+            self.details.setPlainText(json.dumps(archive, indent=2, ensure_ascii=False))
+            self.status_label.setText("Archive loaded · " + archive["status"])
+            return archive
+        if manifest.get("kind") in ARCHIVE_KINDS or (archive.get("job") or {}).get("mode") in ARCHIVE_COMMANDS:
+            self.result_title.setText(f"QT02 → PRF08 · {archive['status']}")
+            self.result_banner.setText(_what_if_archive_summary(result))
             self.result_banner.setToolTip("")
             self.images_toggle.hide()
             self.image_results.hide()
@@ -938,7 +975,9 @@ class DigitalShadowWindow(QMainWindow):
 
     def _show_comparison_rows(self, *args):
         archive = self.current_archive or {}
-        what_if = _is_what_if(archive) or (not archive and self.mode.currentData() == WHAT_IF_COMMAND)
+        what_if = (_is_what_if(archive) or (archive.get("manifest") or {}).get("kind") in ARCHIVE_KINDS
+                   or (archive.get("job") or {}).get("mode") in ARCHIVE_COMMANDS
+                   or (not archive and self.mode.currentData() == WHAT_IF_COMMAND))
         result = archive.get("result") or {}
         preinjector = _is_preinjector(archive)
         particle = ((archive.get("manifest") or {}).get("kind") == PARTICLE_RUN_KIND
@@ -1031,6 +1070,8 @@ class DigitalShadowWindow(QMainWindow):
         paths = set(root.glob("job_*/job.json")) | set(root.glob("shadow_*/manifest.json")) if root.is_dir() else set()
         if root.is_dir():
             paths.update(root.glob("job_*/cycles/cycle_*/shadow_model/manifest.json"))
+            paths.update(root.glob("import_*/job.json"))
+            paths.update(root.glob("import_*/manifest.json"))
         directories = {path.parent for path in paths} | self._imported_archives
         self.history.clear()
         for directory in sorted(directories, key=lambda path: str(path), reverse=True):
@@ -1038,6 +1079,9 @@ class DigitalShadowWindow(QMainWindow):
                 archive = read_archive(directory)
                 name = directory.name if directory.name != "shadow_model" else f"{directory.parents[2].name}/{directory.parent.name}"
                 source = "simulated Real" if _is_simulated_particle_capture(archive) else archive["backend"]
+                kind = (archive.get("manifest") or {}).get("kind")
+                source = {WHAT_IF_KIND: "QT02 → PRF08 prediction", COMPARE_KIND: "QT02 → PRF08 comparison",
+                          REPLAY_KIND: "QT02 → PRF08 replay"}.get(kind, source)
                 label = f"{archive['status']} · {source}\n{name}"
             except (ValueError, KeyError, TypeError, OSError) as error:
                 label = f"Unreadable · {directory.name}\n{error}"
@@ -1047,32 +1091,75 @@ class DigitalShadowWindow(QMainWindow):
 
     def _history_selected(self, item, previous=None):
         self.use_inputs_button.setEnabled(False)
+        self.import_scan_button.setEnabled(False)
+        self.replay_prediction_button.setEnabled(False)
+        self.replay_prediction_button.setToolTip("")
         if not item:
+            self.history_details.clear()
             return
         try:
             archive = self.show_archive(item.data(Qt.UserRole))
-            self.history_details.setPlainText(json.dumps(archive, indent=2, ensure_ascii=False))
-            particle = (archive.get("manifest") or {}).get("kind") == PARTICLE_RUN_KIND
+            result = archive.get("result") or {}
+            summary = _what_if_archive_summary(result)
+            self.history_details.setPlainText(summary or json.dumps(archive, indent=2, ensure_ascii=False))
+            kind = (archive.get("manifest") or {}).get("kind")
+            particle = kind == PARTICLE_RUN_KIND
             legacy = (archive["backend"] == "vm" or bool(archive.get("real_evidence_path"))) and bool(archive.get("snapshot_path"))
             reusable = archive["status"] in ("complete", "partial") if particle or _is_what_if(archive) else legacy
             capture = bool(archive.get("particle_evidence_path") and not archive.get("manifest"))
             self.use_inputs_button.setEnabled(not self.controller.busy and (capture or (bool(archive.get("request")) and reusable)))
+            if not self.controller.busy and archive["status"] == "complete" and result:
+                self.import_scan_button.setEnabled(kind == WHAT_IF_KIND)
+                if kind in {WHAT_IF_KIND, *ARCHIVE_KINDS}:
+                    run = Path(archive["run_dir"])
+                    prediction = run if kind == WHAT_IF_KIND else run / "prediction"
+                    has_decks = all((prediction / name).is_file() for name in REPLAY_DECKS)
+                    self.replay_prediction_button.setEnabled(has_decks)
+                    if not has_decks:
+                        self.replay_prediction_button.setToolTip("This archive is missing its ELEGANT input files")
         except (ValueError, KeyError, TypeError, OSError) as error:
             self.history_details.setPlainText(f"Cannot read archive: {error}")
             self._error(error)
 
-    def _open_archive_dialog(self):
-        directory = QFileDialog.getExistingDirectory(self, "Open shadow archive", self.output_edit.text())
-        if directory:
-            self._open_saved(directory)
+    def _select_archive_source(self, zip_file, title):
+        if zip_file:
+            path, _ = QFileDialog.getOpenFileName(self, title, self.output_edit.text(), "ZIP archives (*.zip)")
+            return path
+        return QFileDialog.getExistingDirectory(self, title, self.output_edit.text())
+
+    def _open_archive_dialog(self, zip_file=False):
+        source = self._select_archive_source(zip_file, "Open shadow archive")
+        if source:
+            self._open_saved(source)
+
+    def _import_measurement(self, zip_file=False):
+        if not self.import_scan_button.isEnabled():
+            return
+        source = self._select_archive_source(zip_file, "Import archived Emittance scan")
+        if source:
+            self._start_archive_action(COMPARE_COMMAND, scan=source)
+
+    def _replay_prediction(self):
+        if self.replay_prediction_button.isEnabled():
+            self._start_archive_action(REPLAY_COMMAND)
+
+    def _start_archive_action(self, mode, *, scan=None):
+        try:
+            self.controller.start_archive_action(self.output_edit.text(), mode=mode,
+                                                 prediction=self.current_archive["directory"], scan=scan)
+        except (ValueError, KeyError, TypeError, OSError) as error:
+            self._error(error)
 
     def _open_snapshot_dialog(self):
         filename, _ = QFileDialog.getOpenFileName(self, "View machine snapshot", "", "JSON files (*.json)")
         if filename:
             try:
                 snapshot = load_snapshot(filename)
+                self.history.setCurrentItem(None)
                 self.history_details.setPlainText(json.dumps(read_runtime_state(filename), indent=2))
                 self.use_inputs_button.setEnabled(False)
+                self.import_scan_button.setEnabled(False)
+                self.replay_prediction_button.setEnabled(False)
                 self.current_archive = {"directory": str(Path(filename).parent), "snapshot_path": filename, "backend": snapshot.backend}
                 self.status_label.setText(f"{snapshot.backend.upper()} snapshot · view only · {snapshot.name}")
             except (ValueError, KeyError, TypeError, OSError) as error:
@@ -1080,16 +1167,27 @@ class DigitalShadowWindow(QMainWindow):
 
     def _open_saved(self, directory):
         try:
+            path = Path(directory).resolve()
+            if path.is_file() and path.suffix.lower() == ".zip":
+                with archive_directory(path) as extracted:
+                    read_archive(extracted)
+                    path = Path(self.output_edit.text()).expanduser().resolve() / f"import_{uuid.uuid4().hex}"
+                    shutil.copytree(extracted, path)
+            directory = path
             self.show_archive(directory)
-            self._imported_archives.add(Path(directory).resolve())
+            self._imported_archives.add(directory)
             self.refresh_history()
-            for row in range(self.history.count()):
-                if Path(self.history.item(row).data(Qt.UserRole)) == Path(directory).resolve():
-                    self.history.setCurrentRow(row)
-                    break
-            self.tabs.setCurrentIndex(1)
+            self._select_history(directory)
         except (ValueError, KeyError, TypeError, OSError) as error:
             self._error(error)
+
+    def _select_history(self, directory):
+        directory = Path(directory).resolve()
+        for row in range(self.history.count()):
+            if Path(self.history.item(row).data(Qt.UserRole)).resolve() == directory:
+                self.history.setCurrentRow(row)
+                self.tabs.setCurrentIndex(1)
+                break
 
     def _use_archive_inputs(self):
         archive = self.current_archive
@@ -1137,6 +1235,57 @@ class DigitalShadowWindow(QMainWindow):
             event.ignore()
         else:
             event.accept()
+
+
+def _what_if_archive_summary(result):
+    kind = result.get("kind")
+    if kind == COMPARE_KIND:
+        measurement = result["measurement"]
+        beam = result["prediction"]["beam"]
+        order = {"before_scan": "Prediction archived before the scan",
+                 "not_before_scan": "Prediction time is at or after scan start",
+                 "unverified": "Prediction time unavailable"}[result["prediction_order"]]
+        energy = measurement["energy_setting_mev"]
+        scan_energy = f" · {energy:g} MeV scan setting" if energy is not None else ""
+        lines = [
+            f"Emittance real · {measurement['scan']} · {len(measurement['points'])} points · "
+            f"{measurement['frame_count']} raw frames · {measurement['valid_frames']}/{measurement['sample_count']} usable"
+            f"{scan_energy}",
+            f"ELEGANT prediction {result['prediction']['run_id']} · {order}",
+            f"Frozen entrance beam  {beam['scan']} · {beam['energy_mev']:g} MeV",
+            f"Prediction time  {result['prediction']['finished_at'] or 'Unavailable'}",
+            f"Scan time  {measurement['started_at']} to {measurement['finished_at']}",
+            measurement["method"],
+            measurement["strength_basis"],
+        ]
+        for case, label in (("current", "Current"), ("candidate", "Candidate")):
+            row = result["cases"][case]
+            lines.append(f"{label}   ELEGANT K₁ {row['predicted_k1_m2']:g} m⁻²   σx {row['predicted_sigma_x_mm']:.5f} mm")
+            if row["status"] == "unmatched":
+                lines.append(f"  Unmatched · {row['reason']}")
+            else:
+                measured = (f"σx {row['measured_sigma_x_mm']:.5f} ± {row['measured_sem_mm']:.5f} mm SEM"
+                            if row["measured_sigma_x_mm"] is not None else row["reason"])
+                lines.append(f"  Measured K₁ {row['measured_k1_m2']:g} m⁻² · {row['status']} · "
+                             f"{measured} · {row['valid_frames']} valid frames")
+        lines.append(f"Predicted change  {result['predicted_delta_mm']:+.5f} mm")
+        if result["measured_delta_mm"] is None:
+            lines.append(f"Measured change unavailable · {result['reason']}")
+        else:
+            lines.append(f"Measured change  {result['measured_delta_mm']:+.5f} ± {result['measured_delta_sem_mm']:.5f} mm SEM")
+        labels = {"same": "Same direction", "opposite": "Opposite directions",
+                  "unresolved": "Direction unresolved", "unavailable": "Direction unavailable"}
+        lines.append(labels[result["direction"]])
+        return "\n".join(lines)
+    if kind == REPLAY_KIND:
+        lines = [f"Replayed original ELEGANT prediction {result['prediction']['run_id']}"]
+        for case, label in (("current", "Current"), ("candidate", "Candidate")):
+            row = result["cases"][case]
+            lines.append(f"{label} K₁ {row['k1_m2']:g} m⁻²   Original {row['original_sigma_x_mm']:.8f} mm   "
+                         f"Replay {row['sigma_x_mm']:.8f} mm   Difference {row['difference_mm']:+.3g} mm")
+        lines.append(f"ELEGANT SHA-256  {result['engine_sha256']}")
+        return "\n".join(lines)
+    return ""
 
 
 def _is_preinjector(archive):

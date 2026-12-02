@@ -127,6 +127,9 @@ def test_qt02_what_if_loads_frozen_fit_runs_and_reopens(gui, tmp_path, monkeypat
     assert result["delta_sigma_x_um"] == pytest.approx(1000 * (candidate["sigma_x_mm"] - current["sigma_x_mm"]))
     assert result["delta_sigma_x_um"] != 0
     assert "Predicted change" in window.result_banner.text()
+    from half_linac.src.shared.digital_shadow.what_if import REPLAY_DECKS
+    assert set(REPLAY_DECKS) <= window.current_archive["manifest"]["artifacts"].keys()
+    assert not Path(window.current_archive["job"]["run_dir"]).is_absolute()
 
     fit.unlink()
     window.history.setCurrentRow(0)
@@ -135,6 +138,14 @@ def test_qt02_what_if_loads_frozen_fit_runs_and_reopens(gui, tmp_path, monkeypat
     assert window.mode.currentData() == "what-if"
     assert window.current_k1.text() == "1.12"
     assert window._current_request().beam.scan == "example_QT02_PRF08"
+    window.tabs.setCurrentIndex(1)
+    window.replay_prediction_button.click()
+    wait_for(app, lambda: not window.controller.busy)
+    assert window.controller.record["status"] == "complete", window.log.toPlainText()
+    replay = window.current_archive["result"]
+    assert replay["kind"] == "qt02_prf08_replay"
+    assert all(abs(row["difference_mm"]) < 1e-12 for row in replay["cases"].values())
+    assert "ELEGANT SHA-256" in window.history_details.toPlainText()
 
 
 @pytest.mark.parametrize("action", ["stop", "close"])

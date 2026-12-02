@@ -12,6 +12,7 @@ def run_elegant_input(
     log_name: str,
     *,
     workdir: str | Path,
+    executable: str | Path = "elegant",
     timeout_s: float | None = None,
     env: Mapping[str, str] | None = None,
     stop_requested=None,
@@ -25,7 +26,7 @@ def run_elegant_input(
 
     try:
         with log_path.open("w", encoding="utf-8") as log_file:
-            command = ["elegant", ele_name]
+            command = [str(executable), ele_name]
             options = {"cwd": str(workdir_path), "stdout": log_file, "stderr": subprocess.STDOUT}
             if env is not None:
                 options["env"] = env

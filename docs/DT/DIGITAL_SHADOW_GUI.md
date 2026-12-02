@@ -44,7 +44,12 @@ python3 src/apps/digital_shadow/main.py --machine half
 
 仓库附带 [2026-12-01 PRF08 冻结拟合](qt02_prf08/20261201/frozen_fit.json) 和 [配套计划](qt02_prf08/20261201/plan.json)。在文件选择窗口从仓库根目录进入 `docs/DT/qt02_prf08/20261201/`，打开 `frozen_fit.json`。这份拟合使用 `1201.zip` 第二组 PRF08 扫描的归档设定值，覆盖 1.05–1.25 m⁻²。
 
-计算用同一份冻结的横向入口二阶矩。结果归档保存束流来源、两个输入和各自的传输矩阵。可以通过 **History → Use archived inputs for replay** 恢复输入。
+计算使用同一份冻结的横向入口二阶矩。预测归档保存束流来源、两个输入、传输矩阵和 ELEGANT 输入文件的 SHA-256。可用 **History → Use archived inputs for replay** 把参数载回试调表单。
+
+1. 在 **History → Open archive…** 打开预测的 ZIP 或作业目录。12 月 2 日旧预测的绝对路径可随原作业目录搬移。
+2. 选中已完成的预测，用 **Import Emittance scan…** 导入带原始帧的 HALF 实机 QT02 → PRF08 扫描。比较采用归档绝对设定值（本分析约定 `K1_total = K1`）。优先精确配对。预测值在扫描范围内且距唯一最近测点不超过半步时，标为近似配对，并显示两个 K1。
+3. 在比较结果中查看时间先后、两个端点的横向 RMS 均值、SEM、有效帧数和变化方向。测量按局部平面背景扣除后的 4σ 窗口重算，每个端点至少需两帧。用 **Open directory** 找到生成的作业文件夹。整目录包含预测、测量原始帧、拒绝原因和文件摘要，可打包带走后在 History 重新打开。
+4. 在预测或比较上点 **Replay archived prediction**。重放从归档读取原来的两组 ELEGANT 输入文件与冻结的横向入口矩，在新作业中记录原值、重放值和本机 ELEGANT 的 SHA-256。旧归档若缺输入摘要，会标明摘要计算于导入时。重放需要本机可运行 ELEGANT，全程离线。
 
 ## 全线快照与 Follow
 
@@ -86,7 +91,7 @@ VM runtime JSON 留空时使用本 worktree 的默认路径；VM 在其他工作
 | worker.pgid、stdout.log、stderr.log | 本任务进程组标记和日志 |
 | shadow_<uuid>/ | 原后台的模型输入输出、result、manifest 和追溯文件 |
 
-History 的 **Open archive** 支持既有数字影子 run 或 GUI job 目录。**Use archived inputs for replay** 自动载入请求、快照和同目录证据，仍需显式运行。新 real 归档需配套 real_capture_evidence.json，重放不再连接设备；旧 real 档案没有该证据时保持 view only。普通 VM 重放没有 VM 证据时继续执行原有诊断年龄限制。
+History 的 **Open archive…** 支持既有数字影子 run 或 GUI job 的目录和 ZIP。**Use archived inputs for replay** 自动载入请求、快照和同目录证据，仍需显式运行。新 real 归档需配套 real_capture_evidence.json，重放不再连接设备；旧 real 档案没有该证据时保持 view only。普通 VM 重放没有 VM 证据时继续执行原有诊断年龄限制。
 
 **Open snapshot** 只读查看 MachineStateSnapshot。缺少 real_capture_evidence 的旧 real 档案不能执行；历史发射度扫描 metadata、多屏 JSON 不自动转换。归档读取检查结果与 manifest 对应关系及所展示输入/结果的已记录哈希；坏档案显示错误，不可比较项保留空残差与原因。
 
