@@ -1,0 +1,3 @@
+# Keep the original CRLF field maps on checkout and avoid multi-million-line diffs.
+*.T7 text eol=crlf -diff
+CombineSolenoid.m text eol=crlf
