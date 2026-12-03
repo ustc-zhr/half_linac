@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -243,6 +243,17 @@ def build_profile_signature(profile: MachineProfile, backend: str) -> str:
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def matches_replay_profile(profile: MachineProfile, snapshot: MachineStateSnapshot) -> bool:
+    """Recognize HALF archives made before the read-only gun channel was added."""
+    if snapshot.profile_signature == build_profile_signature(profile, snapshot.backend):
+        return True
+    if (profile.machine.id != "half" or snapshot.backend != "real"
+            or any(entry.element_id == "EGUN_HV" for entry in snapshot.entries)):
+        return False
+    previous = replace(profile, elements=tuple(element for element in profile.elements if element.id != "EGUN_HV"))
+    return snapshot.profile_signature == build_profile_signature(previous, "real")
 
 
 def build_capture_plan(

@@ -10,7 +10,7 @@ import uuid
 from half_linac.src.shared.machine_profile.models import ControlBackendConfig
 from half_linac.src.shared.machine_profile.resolver import resolve_channel
 from half_linac.src.shared.machine_state import (
-    CapturePoint, MachineStateSnapshot, SampleQuality, StateClass, build_profile_signature,
+    CapturePoint, MachineStateSnapshot, SampleQuality, StateClass, build_profile_signature, matches_replay_profile,
     save_snapshot, snapshot_to_dict,
 )
 from half_linac.src.shared.pv_connection import PvEndpoint
@@ -83,7 +83,7 @@ def verify_particle_capture(context, state, snapshot, evidence):
     context = _backend_context(context, source)
     if (evidence.get("schema") != CAPTURE_SCHEMA or evidence.get("model_line") != MODEL_LINE
             or snapshot.machine_id != context.machine.id or snapshot.backend != context.control_backend.name
-            or snapshot.profile_signature != build_profile_signature(context.profile, snapshot.backend)
+            or not matches_replay_profile(context.profile, snapshot)
             or evidence.get("snapshot_hash") != digest(snapshot_to_dict(snapshot))):
         raise ValueError("Particle capture evidence does not match this snapshot and model")
     fields = quadrupole_fields(state)

@@ -6,8 +6,10 @@ import argparse
 from dataclasses import replace
 import json
 from pathlib import Path
+import shutil
 import signal
 import sys
+from tempfile import TemporaryDirectory
 from threading import Event
 import uuid
 
@@ -72,7 +74,37 @@ def _particle_live(args, context):
     return 130 if stop.is_set() else 0
 
 
+def _prepare_solenoids(args):
+    from half_linac.src.shared.digital_shadow.session import file_digest
+    from half_linac.src.shared.digital_shadow.solenoid_map import MAP_NAME, snapshot_currents, write_solenoid_map
+    from half_linac.src.shared.machine_state import load_snapshot
+    from half_linac.src.shared.runtime_state import write_runtime_state
+
+    if args.output_dir.exists():
+        raise ValueError(f"Choose a new output directory: {args.output_dir}")
+    args.output_dir.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=args.output_dir.parent) as staging:
+        prepared = Path(staging) / "field"
+        prepared.mkdir()
+        if args.snapshot:
+            saved = prepared / "machine_snapshot.json"
+            shutil.copyfile(args.snapshot, saved)
+            snapshot = load_snapshot(saved)
+            currents = snapshot_currents(snapshot)
+        else:
+            currents = json.loads(args.currents.read_text(encoding="utf-8"))
+        field = write_solenoid_map(prepared / MAP_NAME, currents)
+        if args.snapshot:
+            field.update(source="saved snapshot · offline", snapshot_id=snapshot.snapshot_id,
+                         snapshot_consistency=snapshot.consistency, snapshot_sha256=file_digest(saved))
+        write_runtime_state(prepared / "solenoid_field.json", field)
+        prepared.rename(args.output_dir)
+    print(json.dumps(field, indent=2, allow_nan=False))
+    return 0
+
+
 def main(argv=None):
+    from half_linac.src.shared.digital_shadow.gun_voltage import GUN_CAPTURE
     from half_linac.src.shared.digital_shadow.what_if_archive import COMPARE_COMMAND, REPLAY_COMMAND
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -105,6 +137,16 @@ def main(argv=None):
     particle.add_argument("--beam-path", type=Path, help="Override the particle input path from the request")
     particle.add_argument("--impact-handoff", type=Path,
                           help="IMPACT-T native-plane metadata for archived beam and VM snapshot replay")
+    particle.add_argument("--gun-snapshot", type=Path, help="Use the DC gun readback from a saved HALF real snapshot")
+    gun_capture = commands.add_parser(GUN_CAPTURE, help="Read the HALF DC gun voltage once and save its snapshot")
+    gun_capture.add_argument("--connect-real", action="store_true", required=True)
+    gun_capture.add_argument("--output-root", type=Path, required=True)
+    gun_capture.add_argument("--capture-timeout", type=float, default=5.0)
+    solenoids = commands.add_parser("prepare-solenoids", help="Generate the offline IMPACT-T solenoid field without tracking")
+    source = solenoids.add_mutually_exclusive_group(required=True)
+    source.add_argument("--currents", type=Path, help="JSON object mapping five coil names to amperes")
+    source.add_argument("--snapshot", type=Path, help="Saved HALF snapshot containing five real-profile current readbacks")
+    solenoids.add_argument("--output-dir", required=True, type=Path, help="New directory for 1T2.T7 and its provenance")
     _particle_live_commands(commands)
     capture = commands.add_parser("run-vm", help="Read a VM working point once, then calculate and compare; never access real PV mappings")
     capture.add_argument("--machine", default="half")
@@ -129,6 +171,18 @@ def main(argv=None):
         command_parser.add_argument("--image-backgrounds", type=Path, help="Optional per-screen background path/provenance JSON")
     args = parser.parse_args(argv)
     try:
+        if args.command == GUN_CAPTURE:
+            from half_linac.src.shared.digital_shadow.gun_voltage import capture_gun_voltage, gun_readback_kv
+            from half_linac.src.shared.machine_state import save_snapshot
+            snapshot = capture_gun_voltage(allow_live=args.connect_real, timeout_s=args.capture_timeout)
+            directory = args.output_root.resolve() / snapshot.snapshot_id
+            directory.mkdir(parents=True, exist_ok=False)
+            path = directory / "machine_snapshot.json"
+            save_snapshot(path, snapshot)
+            print(json.dumps({"status": "complete", "snapshot_path": str(path), "gun_voltage_kv": gun_readback_kv(snapshot)}))
+            return 0
+        if args.command == "prepare-solenoids":
+            return _prepare_solenoids(args)
         if args.command == "example":
             if args.real_demo:
                 from half_linac.src.shared.digital_shadow.real_demo import demo_request
@@ -173,6 +227,10 @@ def main(argv=None):
             )
             request = ParticleModelRequest.from_dict(json.loads(args.request.read_text(encoding="utf-8")),
                                                      base=args.request.resolve().parent)
+            if args.gun_snapshot is not None:
+                from half_linac.src.shared.machine_state import snapshot_to_dict
+                request = replace(request, gun_voltage_kv=None,
+                                  gun_voltage_snapshot=snapshot_to_dict(load_snapshot(args.gun_snapshot)))
             if args.beam_path is not None:
                 request = replace(request, beam_path=str(args.beam_path.expanduser().resolve()))
             if args.impact_handoff is not None:

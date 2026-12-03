@@ -15,7 +15,7 @@ def main():
     (job_dir / "worker.pgid").write_text(str(os.getpgrp()))
     arguments = sys.argv[2:]
     if not arguments or arguments[0] not in {"replay", "run-vm", "demo-real", "run-real", "run-model", "what-if",
-                                              "capture-particle-snapshot", "follow-particle",
+                                              "capture-particle-snapshot", "follow-particle", "capture-gun-voltage",
                                               "compare-emittance", "replay-what-if"}:
         raise ValueError("Unsupported shadow worker mode")
     if arguments[0] == "replay":
@@ -28,7 +28,7 @@ def main():
             raise ValueError("Real or non-HALF snapshots are view-only in this GUI")
     elif arguments[0] in {"run-vm", "demo-real", "run-real"} and arguments[arguments.index("--machine") + 1] != "half":
         raise ValueError("This GUI supports HALF only")
-    if arguments[0] == "run-real" and "--connect-real" not in arguments:
+    if arguments[0] in {"run-real", "capture-gun-voltage"} and "--connect-real" not in arguments:
         raise ValueError("Real reads require explicit --connect-real")
     root = next(parent for parent in Path(__file__).resolve().parents if (parent / "repo_bootstrap.py").is_file())
     cli = runpy.run_path(str(root / "scripts/run_digital_shadow.py"))

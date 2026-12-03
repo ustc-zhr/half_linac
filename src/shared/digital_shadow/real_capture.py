@@ -11,7 +11,7 @@ from half_linac.src.shared.machine_profile.loader import machine_root
 from half_linac.src.shared.machine_profile.resolver import resolve_channel
 from half_linac.src.shared.machine_state import (
     CapturePoint, MachineStateSnapshot, SampleQuality, StateClass, SnapshotEntry,
-    build_profile_signature, snapshot_to_dict, value_type,
+    build_profile_signature, matches_replay_profile, snapshot_to_dict, value_type,
 )
 from half_linac.src.shared.pv_connection import PvEndpoint
 from half_linac.src.shared.pv_sampling import sample_capture_points
@@ -165,7 +165,7 @@ def verify_real_evidence(context, snapshot, request, evidence):
         raise ValueError("Real capture evidence requires a real snapshot")
     if context.control_backend.name != "real" or context.machine.id != snapshot.machine_id:
         raise ValueError("Real evidence context mismatch")
-    if snapshot.profile_signature != build_profile_signature(context.profile, "real"):
+    if not matches_replay_profile(context.profile, snapshot):
         raise ValueError("Real snapshot profile signature mismatch")
     if evidence.get("snapshot_hash") != digest(snapshot_to_dict(snapshot)):
         raise ValueError("Real evidence does not belong to this snapshot")

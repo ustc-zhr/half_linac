@@ -1,4 +1,8 @@
 {
+  "dc_gun_voltage": {
+    "unit": "kV",
+    "unit_source": "HALF operator confirmation 2026-12-03"
+  },
   "real_observations": {
     "unit": "mm",
     "unit_source": "User confirmations 2026-11-17 and 2026-11-18",

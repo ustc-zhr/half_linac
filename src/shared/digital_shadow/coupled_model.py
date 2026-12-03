@@ -62,7 +62,8 @@ def run_coupled(context, request, output_root, *, progress=None):
         write_runtime_state(request_path, archived_request.as_metadata())
         upstream_request = ParticleModelRequest(scope="preinjector", impact_benchmark_dir=request.impact_benchmark_dir,
             impact_library_dir=request.impact_library_dir, model_timeout_s=request.model_timeout_s,
-            impact_variant=request.impact_variant)
+            impact_variant=request.impact_variant, solenoid_currents_a=request.solenoid_currents_a,
+            gun_voltage_kv=request.gun_voltage_kv, gun_voltage_snapshot=request.gun_voltage_snapshot)
         active = stages["upstream"]
         active["status"] = "running"
         write_runtime_state(manifest_path, manifest)

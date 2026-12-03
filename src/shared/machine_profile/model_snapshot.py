@@ -150,7 +150,7 @@ def build_model_snapshot_from_machine_state(
     setpoint mapping used by existing applications.
     """
     from half_linac.src.shared.machine_state import (
-        SampleQuality, build_profile_signature, snapshot_to_dict,
+        SampleQuality, matches_replay_profile, snapshot_to_dict,
     )
 
     if app_context.model_backend is None:
@@ -160,7 +160,7 @@ def build_model_snapshot_from_machine_state(
         raise MachineProfileError("Machine-state snapshot machine mismatch.")
     if snapshot.backend != app_context.control_backend.name:
         raise MachineProfileError("Machine-state snapshot control backend mismatch.")
-    if snapshot.profile_signature != build_profile_signature(app_context.profile, snapshot.backend):
+    if not matches_replay_profile(app_context.profile, snapshot):
         raise MachineProfileError("Machine-state snapshot profile signature mismatch.")
     if snapshot.capture_status not in {"complete", "partial"}:
         raise MachineProfileError(f"Cannot model a {snapshot.capture_status!r} capture.")

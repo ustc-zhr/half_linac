@@ -16,7 +16,7 @@ from PyQt5.QtWidgets import QApplication, QFileDialog, QTreeView
 from half_linac.src.apps.digital_shadow.forms import moments_to_twiss, twiss_to_moments
 from half_linac.src.apps.digital_shadow.main import DigitalShadowWindow
 from half_linac.src.shared.digital_shadow.example import write_example
-from half_linac.src.shared.digital_shadow.impact_model import IMPACT_L01B_PROBE, IMPACT_NOMINAL
+from half_linac.src.shared.digital_shadow.impact_model import IMPACT_L01B_PROBE, IMPACT_NOMINAL, IMPACT_SOLENOIDS
 from half_linac.src.shared.digital_shadow.models import Diagnostic, ShadowRequest
 from half_linac.src.shared.digital_shadow.particle_model import PARTICLE_REQUEST_SCHEMA, ParticleModelRequest
 from half_linac.src.shared.digital_shadow.session import file_digest
@@ -221,8 +221,15 @@ def test_coupled_request_uses_fresh_upstream_particles_and_saved_vm_inputs(windo
     window.impact_variant.setCurrentIndex(window.impact_variant.findData(IMPACT_NOMINAL))
     window.load_request_file(request_path)
     assert window._current_request() == probe_request
+    currents = {"SS01": 4.8, "SS02": 5.3, "SM01": 42.8, "SL01-1": 49.7, "SL01-2": 50.8}
+    write_runtime_state(request_path, {**probe_request.as_metadata(), "impact_variant": IMPACT_SOLENOIDS,
+                                      "solenoid_currents_a": currents})
+    window.load_request_file(request_path)
+    assert not window.solenoid_row.isHidden()
+    assert window._current_request().solenoid_currents_a == currents
     window.particle_scope.setCurrentIndex(window.particle_scope.findData("downstream"))
     assert window.impact_variant.isHidden()
+    assert window.solenoid_row.isHidden()
     assert window._current_request().model_timeout_s == 120
     assert not window.controller.busy
 
@@ -242,11 +249,53 @@ def test_preinjector_import_keeps_its_paths_and_timeout_separate(window, tmp_pat
         scope="preinjector", impact_benchmark_dir=str(tmp_path / "final-benchmark"),
         impact_library_dir=str(tmp_path / "lib"), model_timeout_s=7200,
     )
+    assert not window.gun_voltage_row.isHidden()
+    window.gun_voltage.setText("0")
+    assert window._current_request().as_metadata()["gun_voltage_kv"] == 0
+    window.load_request_file(request_path)
+    assert not window.gun_voltage.text() and window._current_request().gun_voltage_kv is None
     window.particle_scope.setCurrentIndex(window.particle_scope.findData("downstream"))
+    assert window.gun_voltage_row.isHidden()
     assert window.run_button.text() == "Run particle model"
     assert "ELEGANT" in window.context_label.text()
     assert window.impact_benchmark_row.isHidden() and window.impact_library_row.isHidden()
     assert window._current_request() == ParticleModelRequest()
+
+
+def test_gun_capture_returns_to_particle_form_and_freezes_readback(window, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from half_linac.src.shared.digital_shadow.gun_voltage import GUN_CAPTURE, capture_gun_voltage
+    from half_linac.src.shared.machine_state import save_snapshot, snapshot_to_dict
+
+    window.mode.setCurrentIndex(window.mode.findData("run-model"))
+    window.particle_scope.setCurrentIndex(window.particle_scope.findData("preinjector"))
+    window.impact_benchmark.setText(str(tmp_path / "p0"))
+    window.impact_library.setText(str(tmp_path / "lib"))
+    start = Mock()
+    monkeypatch.setattr(window.controller, "start_gun_capture", start)
+    window.read_gun_button.click()
+    start.assert_called_once_with(Path(window.output_edit.text()))
+    pv = Mock(connected=True, count=1, units="kV")
+    pv.get_with_metadata.return_value = {"value": -87.5, "severity": 0, "status": 0, "timestamp": 1700000000.0}
+    snapshot = capture_gun_voltage(pv_factory=lambda _: pv, poll_function=lambda _: None)
+    directory = Path(window.output_edit.text()) / "job_gun_test"
+    run = directory / "gun_hv_test"
+    run.mkdir(parents=True)
+    save_snapshot(run / "machine_snapshot.json", snapshot)
+    job = {"schema": "digital_shadow_gui_job_v1", "status": "complete", "mode": GUN_CAPTURE,
+           "backend": "real", "run_dir": run.name}
+    write_runtime_state(directory / "job.json", job)
+    window._job_completed({**job, "job_dir": str(directory)})
+    assert "Readback -87.5 kV" in window.result_banner.text()
+    assert window._current_request().gun_voltage_snapshot == snapshot_to_dict(snapshot)
+    archived_request = tmp_path / "request.json"
+    write_runtime_state(archived_request, window._current_request().as_metadata())
+    window.gun_voltage.setText("75")
+    assert window._current_request().gun_voltage_kv == 75
+    assert window._current_request().gun_voltage_snapshot is None
+    window.load_request_file(archived_request)
+    assert window._current_request().gun_voltage_snapshot == snapshot_to_dict(snapshot)
+    assert window.gun_voltage.text() == "87.5"
 
 
 def test_particle_archive_history_opens_predictions_and_loads_saved_inputs(window, tmp_path):

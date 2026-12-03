@@ -9,12 +9,19 @@ import pytest
 
 from half_linac.src.apps.digital_shadow.jobs import read_archive
 from half_linac.src.shared.digital_shadow import impact_model
+from half_linac.src.shared.digital_shadow import gun_voltage
+from half_linac.src.shared.digital_shadow import solenoid_map
 from half_linac.src.shared.digital_shadow.beam_state import (
     BeamBoundary, BeamParticles, BeamProvenance, BeamReference, BeamState6D, RFReference,
     load_beam_state, save_beam_state,
 )
 from half_linac.src.shared.digital_shadow.particle_model import ParticleModelRequest, run_particle_model
 from half_linac.src.shared.digital_shadow.session import file_digest
+from half_linac.src.shared.machine_profile import load_profile
+from half_linac.src.shared.machine_state import (
+    MachineStateSnapshot, SampleQuality, SnapshotEntry, StateClass, build_profile_signature, matches_replay_profile,
+    save_snapshot, snapshot_to_dict,
+)
 from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state
 
 
@@ -26,9 +33,11 @@ def benchmark(tmp_path, monkeypatch):
     inputs.mkdir(parents=True)
     deck = inputs / "ImpactT.in"
     deck.write_text("1 1\n1e-12 42000 1\n6 40000\n\n\n\n\n\n1.4919 60\n"
+                    "0.065 1 1 112 0 1 0 0 1 0.03 /\n"
                     "0.1 0 0 112 5.9 2.25 2856000000 0 28\n"
                     "0.1 0 0 112 6.2 2.25 2856000000 90 28\n"
                     "0.1 0 0 112 9.1994809 2.25 2856000000 0 28\n")
+    (inputs / "1T1.T7").write_text("0 6.5 2\n0\n0 1 1\n-1 0\n-2 0\n-3 0\n9 0\n9 0\n9 0\n")
     (inputs / "aperture-control.in").write_text("3 1\n9.2994809 0.03\n")
     write_runtime_state(inputs / "screen-map.json", {"0": 1})
     manifest = impact / "inputs.sha256"
@@ -123,6 +132,165 @@ def test_probe_patches_only_staged_deck_amplitude_and_archives_it(benchmark, tmp
     deck.write_text(original)
     with pytest.raises(ValueError, match="Archive integrity check failed: ImpactT.in"):
         read_archive(run, verify_particle_inputs=True)
+
+
+def test_real_gun_readback_and_offline_replay(benchmark, tmp_path, monkeypatch):
+    from scripts.run_digital_shadow import main
+    from half_linac.src.shared.machine_state import load_snapshot
+
+    reads = []
+    class GunPV:
+        connected = True
+        count = 1
+
+        def __init__(self, name):
+            assert name == "HALF:EG:HV:voltage:ai"
+
+        def get_with_metadata(self, **kwargs):
+            reads.append(kwargs)
+            return {"value": -80.25, "severity": 0, "status": 0, "timestamp": 1700000000.0, "units": "kV"}
+
+    with pytest.raises(ValueError, match="connect-real"):
+        gun_voltage.capture_gun_voltage()
+    snapshot = gun_voltage.capture_gun_voltage(pv_factory=GunPV, poll_function=lambda _: None)
+    assert len(reads) == 1 and reads[0]["use_monitor"] is False
+    monkeypatch.setattr(gun_voltage, "capture_gun_voltage", lambda **kwargs: snapshot)
+    assert main(["capture-gun-voltage", "--connect-real", "--output-root", str(tmp_path / "captures")]) == 0
+    path, = (tmp_path / "captures").glob("*/machine_snapshot.json")
+    assert load_snapshot(path) == snapshot
+    saved = replace(benchmark, impact_variant=impact_model.IMPACT_L01B_PROBE)
+    request_path = tmp_path / "request.json"
+    write_runtime_state(request_path, saved.as_metadata())
+    monkeypatch.setattr(gun_voltage, "capture_gun_voltage", lambda **kw: pytest.fail("Unexpected live read"))
+    assert main(["run-model", "--request", str(request_path), "--gun-snapshot", str(path),
+                 "--output-root", str(tmp_path / "runs")]) == 0
+    run, = (tmp_path / "runs").glob("shadow_*")
+    archive = read_archive(run, verify_particle_inputs=True)
+    original = Path(benchmark.impact_benchmark_dir) / "impact-t/input/ImpactT.in"
+    expected = original.read_text().replace("112 0 1 0", f"112 0 {80.25 / 130} 0").replace("6.2 2.25", "6.2 2.2725")
+    assert (run / "impact/ImpactT.in").read_text() == expected
+    assert archive["request"]["gun_voltage_snapshot"] == snapshot_to_dict(snapshot)
+    assert archive["request"]["gun_voltage_kv"] == 80.25
+    gun = archive["manifest"]["dc_gun"]
+    assert gun == archive["manifest"]["impact_handoff"]["upstream"]["dc_gun"]
+    assert gun["snapshot_id"] == snapshot.snapshot_id and gun["unscaled_axis_integral_kv"] == -130
+    entry, = snapshot.entries
+    for unit in ("kV", None):
+        assert gun_voltage.gun_readback_kv(replace(snapshot, entries=(replace(entry, unit=unit, value=0),))) == 0
+    for change in ({"unit": "V"}, {"quality": SampleQuality.DISCONNECTED}, {"alarm_severity": 1},
+                   {"source_timestamp": None}, {"native_count": 2}, {"pv_name": "HALF:EG:HV:voltage:ao"}):
+        with pytest.raises(ValueError):
+            gun_voltage.gun_readback_kv(replace(snapshot, entries=(replace(entry, **change),)))
+    with pytest.raises(ValueError, match="differs"):
+        replace(benchmark, gun_voltage_snapshot=snapshot_to_dict(snapshot), gun_voltage_kv=40)
+    with pytest.raises(ValueError, match="IMPACT-T scope"):
+        ParticleModelRequest(gun_voltage_kv=80)
+    profile = load_profile("half")
+    previous = replace(profile, elements=tuple(element for element in profile.elements if element.id != "EGUN_HV"))
+    legacy = replace(snapshot, profile_signature=build_profile_signature(previous, "real"), entries=())
+    assert matches_replay_profile(profile, legacy)
+    assert not matches_replay_profile(profile, replace(legacy, profile_signature="wrong"))
+    assert not matches_replay_profile(profile, replace(legacy, entries=(entry,)))
+
+
+def test_solenoid_currents_reach_staged_map_and_handoff(benchmark, tmp_path, monkeypatch):
+    currents = {"SS01": 4.8, "SS02": 5.3, "SM01": 42.8, "SL01-1": 49.7, "SL01-2": 50.8}
+    request = replace(benchmark, impact_variant=impact_model.IMPACT_SOLENOIDS, solenoid_currents_a=currents)
+    # Use two distinguishable off-axis field components without serializing a 231 MiB map in unit tests.
+    def small_blocks(settings, shapes):
+        yield np.array([[[settings["SL01-1"]["peak_t"], settings["SL01-2"]["peak_t"]]]])
+
+    monkeypatch.setattr(solenoid_map, "_load_shapes", lambda: ({}, {}))
+    monkeypatch.setattr(solenoid_map, "field_blocks", small_blocks)
+    result = run_particle_model(None, request, tmp_path / "runs")
+    run = Path(result["run_dir"])
+    archive = read_archive(run, verify_particle_inputs=True)
+    assert archive["request"]["solenoid_currents_a"] == currents
+    field = archive["manifest"]["solenoid_field"]
+    assert field["coils"]["SL01-2"]["current_a"] == 50.8
+    assert field["coils"]["SL01-1"]["current_a"] == 49.7
+    saved = run / "impact/1T2.T7"
+    assert field["map_sha256"] == file_digest(saved) == archive["manifest"]["impact_handoff"]["upstream"]["solenoid_map_sha256"]
+    np.testing.assert_allclose(np.loadtxt(saved, skiprows=2),
+                               [field["coils"][name]["peak_t"] for name in ("SL01-1", "SL01-2")])
+    saved.write_text("wrong field")
+    with pytest.raises(ValueError, match="1T2.T7"):
+        read_archive(run, verify_particle_inputs=True)
+
+
+@pytest.mark.parametrize("invalid", [True, float("nan"), -1, 120])
+def test_invalid_individual_coil_does_not_replace_field(tmp_path, invalid):
+    path = tmp_path / solenoid_map.MAP_NAME
+    path.write_text("baseline")
+    currents = dict.fromkeys(solenoid_map.COILS, 5.0)
+    currents["SL01-2"] = invalid
+    with pytest.raises(ValueError, match="SL01-2"):
+        solenoid_map.write_solenoid_map(path, currents)
+    assert path.read_text() == "baseline"
+    del currents["SL01-2"]
+    with pytest.raises(ValueError, match="SL01-2"):
+        solenoid_map.write_solenoid_map(path, currents)
+
+
+def test_middle_coil_overlap_and_radial_extension():
+    currents = dict.fromkeys(solenoid_map.COILS, 5.0)
+    currents.update({"SL01-1": 40, "SL01-2": 55})
+    settings = solenoid_map.coil_settings(currents)
+    # A z ramp for Bz distinguishes coils even when they use the same shape.
+    shape = np.empty((10001, 151, 2))
+    shape[:, :, 0] = np.arange(151)
+    shape[:, :, 1] = np.arange(10001)[:, None] / 10000
+    fields = {"MIDDLE3.T7": shape, "SHORT3.T7": shape[:2001]}
+    plane = (345 + 10) * 50
+    for index, block in enumerate(solenoid_map.field_blocks(settings, fields)):
+        if index == plane // 256:
+            left = settings["SL01-1"]["peak_t"]
+            right = settings["SL01-2"]["peak_t"]
+            values = block[plane % 256]
+            np.testing.assert_allclose(values[:, 0], np.minimum(np.arange(311), 150) * (left + right))
+            np.testing.assert_allclose(values[:, 1], left * (345 - 324 + 100) / 200
+                                       + right * (345 - 365 + 100) / 200)
+            break
+    else:
+        pytest.fail("Type-3 grid did not include the overlap")
+
+
+def test_prepare_offline_snapshot_checks_readback_and_archives_source(tmp_path, monkeypatch):
+    from scripts.run_digital_shadow import main
+
+    profile = load_profile("half")
+    instant = "2026-12-03T00:00:00+00:00"
+    entries = []
+    for name in solenoid_map.COILS:
+        element = profile.get_element(name)
+        entries.append(SnapshotEntry(
+            key=f"{name}/current_readback", element_id=name, element_kind="solenoid", element_order=element.order,
+            display_name=name, logical_channel="current_readback", pv_name=element.channels["current_readback"]["real"],
+            state_class=StateClass.READBACK, value=5.0, value_type="number", unit="A", source_timestamp=1796256000.0,
+            received_at=instant, alarm_status=0, alarm_severity=0, native_count=1, quality=SampleQuality.OK))
+    snapshot = MachineStateSnapshot(snapshot_id="synthetic_readbacks", name="Offline test", operator_note="synthetic",
+        machine_id="half", machine_display_name="HALF", backend="real", profile_schema_version=profile.schema_version,
+        profile_signature=build_profile_signature(profile, "real"), capture_started_at=instant,
+        capture_finished_at=instant, capture_status="complete", hostname="test", consistency="synthetic",
+        requested_count=5, entries=tuple(entries))
+    source = tmp_path / "snapshot.json"
+    output = tmp_path / "field"
+    args = ["prepare-solenoids", "--snapshot", str(source), "--output-dir", str(output)]
+    for invalid in ({"unit": "mA"}, {"pv_name": profile.get_element("SS01").channels["current_set"]["real"]},
+                    {"quality": SampleQuality.DISCONNECTED}):
+        bad = replace(entries[0], **invalid)
+        save_snapshot(source, replace(snapshot, entries=(bad, *entries[1:])))
+        assert main(args) == 1
+        assert not output.exists()
+    save_snapshot(source, snapshot)
+    monkeypatch.setattr(solenoid_map, "_load_shapes", lambda: ({}, {}))
+    monkeypatch.setattr(solenoid_map, "field_blocks", lambda *_: [np.zeros((1, 1, 2))])
+    assert main(args) == 0
+    field = read_runtime_state(output / "solenoid_field.json")
+    assert field["snapshot_id"] == snapshot.snapshot_id
+    assert field["snapshot_sha256"] == file_digest(source) == file_digest(output / "machine_snapshot.json")
+    assert field["coils"]["SL01-2"]["current_a"] == 5
+    assert main(args) == 1
 
 
 @pytest.mark.parametrize(("behavior", "error"), [

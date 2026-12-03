@@ -3039,6 +3039,17 @@
       ]
     },
     {
+      "id": "EGUN_HV",
+      "kind": "electron_gun",
+      "display_name": "Electron gun HV",
+      "order": 399,
+      "tags": [],
+      "limits": {},
+      "logical_channels": [
+        "voltage_readback"
+      ]
+    },
+    {
       "id": "TM_EGUN",
       "kind": "timing",
       "display_name": "Electron gun timing",

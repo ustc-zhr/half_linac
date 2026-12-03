@@ -11,7 +11,7 @@ from half_linac.src.shared.digital_shadow.beam_state import (
     BeamBoundary, BeamParticles, BeamProvenance, BeamReference, BeamState6D, RFReference, save_beam_state,
 )
 from half_linac.src.shared.digital_shadow.example import write_example
-from half_linac.src.shared.digital_shadow.impact_model import IMPACT_L01B_PROBE, IMPACT_NOMINAL
+from half_linac.src.shared.digital_shadow.impact_model import IMPACT_L01B_PROBE, IMPACT_NOMINAL, IMPACT_SOLENOIDS
 from half_linac.src.shared.digital_shadow.particle_model import ParticleModelRequest, run_particle_model
 from half_linac.src.shared.digital_shadow.session import file_digest
 from half_linac.src.shared.elegant_backend.beam_sdds import read_elegant_particles
@@ -241,19 +241,25 @@ def test_coupled_rejects_incomplete_or_real_snapshot_before_tracking(model, engi
     assert read_runtime_state(manifest)["stages"]["upstream"]["status"] == "pending"
 
 
-@pytest.mark.parametrize("downstream_outcome", ["complete", "failed", "interrupted"])
+@pytest.mark.parametrize(("downstream_outcome", "variant"), [
+    ("complete", IMPACT_L01B_PROBE), ("failed", IMPACT_L01B_PROBE), ("interrupted", IMPACT_L01B_PROBE),
+    ("complete", IMPACT_SOLENOIDS),
+])
 def test_coupled_uses_current_upstream_and_prefrozen_snapshot(model, engine, entrance, monkeypatch, tmp_path,
-                                                            downstream_outcome):
+                                                            downstream_outcome, variant):
     beam, _ = entrance
     source = write_example(tmp_path / "snapshot", vm=True) / "machine_snapshot.json"
     snapshot = load_snapshot(source)
     monkeypatch.setattr(coupled_model, "load_impact_reference", lambda *args: ({}, beam))
     reported = []
+    currents = {"SS01": 5, "SS02": 5, "SM01": 43, "SL01-1": 45, "SL01-2": 52} if variant == IMPACT_SOLENOIDS else None
 
     def upstream(request, output_root, *, directory, progress):
         assert request.scope == "preinjector"
         assert request.model_timeout_s == 30
-        assert request.impact_variant == IMPACT_L01B_PROBE
+        assert request.impact_variant == variant
+        assert request.solenoid_currents_a == currents
+        assert request.gun_voltage_kv == 82
         assert load_snapshot(output_root / "machine_snapshot.json") == snapshot
         source.unlink()
         directory.mkdir()
@@ -280,7 +286,7 @@ def test_coupled_uses_current_upstream_and_prefrozen_snapshot(model, engine, ent
     request = ParticleModelRequest(scope="coupled", parameter_source="snapshot", snapshot_path=str(source),
                                    impact_benchmark_dir=str(tmp_path / "benchmark"),
                                    impact_library_dir=str(tmp_path / "lib"), model_timeout_s=30, elegant_timeout_s=6,
-                                   impact_variant=IMPACT_L01B_PROBE)
+                                   impact_variant=variant, solenoid_currents_a=currents, gun_voltage_kv=82)
     runs = tmp_path / "runs"
     if downstream_outcome == "failed":
         with pytest.raises(RuntimeError, match="downstream fixture error"):
@@ -295,7 +301,7 @@ def test_coupled_uses_current_upstream_and_prefrozen_snapshot(model, engine, ent
     assert manifest["status"] == manifest["stages"]["downstream"]["status"] == downstream_outcome
     assert manifest["stages"]["upstream"]["status"] == "complete"
     assert manifest["snapshot_id"] == snapshot.snapshot_id
-    assert (manifest["impact_variant"], manifest["deck_sha256"]) == (IMPACT_L01B_PROBE, "probe-sha")
+    assert (manifest["impact_variant"], manifest["deck_sha256"]) == (variant, "probe-sha")
     assert (manifest_path.parent / "upstream/current-run.json").is_file()
     assert (manifest_path.parent / "result.json").exists() == (downstream_outcome == "complete")
     assert reported[-1].startswith("ELEGANT · Tracking")

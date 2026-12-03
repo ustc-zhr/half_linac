@@ -18,15 +18,18 @@ from half_linac.src.shared.runtime_state import read_runtime_state, write_runtim
 
 from .beam_state import C_M_S, BeamParticles, load_beam_state, save_beam_state
 from .session import digest, file_digest
+from .solenoid_map import MAP_NAME, write_solenoid_map
 
 
 WORKING_POINT = Path(__file__).resolve().parents[3] / "configs/machines/half/benchmarks/digital_shadow_p1.json"
 DECK = Path("ImpactT.in")
 IMPACT_NOMINAL = "nominal"
 IMPACT_L01B_PROBE = "l01b-amplitude-plus1pct"
+IMPACT_SOLENOIDS = "solenoid-currents"
 IMPACT_VARIANT_LABELS = {
     IMPACT_NOMINAL: "P0 nominal working point",
     IMPACT_L01B_PROBE: "P1 · L01B field amplitude +1%",
+    IMPACT_SOLENOIDS: "Five solenoid currents · offline",
 }
 _STEP = re.compile(r"^\s*i,t,<z>:\s*(\d+)\s+([\d.eEdD+-]+)", re.MULTILINE)
 
@@ -76,7 +79,7 @@ def l01b_probe_deck(text, probe):
 
 
 def stage_impact(benchmark, directory, working_point, *, variant=IMPACT_NOMINAL):
-    _require(variant in IMPACT_VARIANT_LABELS, "Choose a supported IMPACT-T working point")
+    _require(variant in (IMPACT_NOMINAL, IMPACT_L01B_PROBE), "Choose a reference IMPACT-T deck")
     source = benchmark / "impact-t"
     impact = directory / "impact"
     impact.mkdir(parents=True, exist_ok=False)
@@ -89,6 +92,41 @@ def stage_impact(benchmark, directory, working_point, *, variant=IMPACT_NOMINAL)
         deck = impact / DECK
         deck.write_text(l01b_probe_deck(deck.read_text(), working_point["l01b_probe"]))
     return impact
+
+
+def apply_dc_gun_voltage(impact, voltage_kv):
+    """Scale the static gun card against the signed on-axis integral of its verified P0 field map."""
+    deck = impact / DECK
+    lines = deck.read_text().splitlines(keepends=True)
+    matches = []
+    for index, line in enumerate(lines[9:], 9):
+        tokens = line.split()
+        if len(tokens) >= 9 and tokens[3:5] == ["112", "0"] and tokens[6:9] == ["0", "0", "1"]:
+            matches.append(index)
+    _require(len(matches) == 1, "Expected one static IMPACT-T gun card at z=0 using field map 1")
+    index = matches[0]
+    tokens = list(re.finditer(r"\S+", lines[index]))
+    field = impact / "1T1.T7"
+    with field.open() as stream:
+        z_start_cm, z_end_cm, intervals = stream.readline().split()
+        frequency = float(stream.readline())
+        r_start_cm = float(stream.readline().split()[0])
+        nz = int(intervals)
+        _require(frequency == 0 and r_start_cm == 0 and float(z_start_cm) == 0 and nz > 0
+                 and np.isclose(float(z_end_cm) * 0.01, float(tokens[0].group()), rtol=0, atol=1e-12),
+                 "Unexpected DC gun map geometry or frequency")
+        ez = np.loadtxt(stream, usecols=0, max_rows=nz + 1)
+    # The P0 SUPERFISH file starts with the longitudinal trace at r=0.
+    # Ez [MV/m] times dz [cm] times 10 gives kV.
+    reference_kv = float(np.sum((ez[:-1] + ez[1:]) * 0.5) * float(z_end_cm) * 10 / nz)
+    _require(len(ez) == nz + 1 and np.isfinite(reference_kv) and reference_kv < 0,
+             "Expected a finite, negative on-axis DC gun field integral")
+    scale = voltage_kv / abs(reference_kv)
+    lo, hi = tokens[5].span()
+    lines[index] = lines[index][:lo] + str(scale) + lines[index][hi:]
+    deck.write_text("".join(lines))
+    return {"voltage_magnitude_kv": voltage_kv, "map": field.name, "map_sha256": file_digest(field),
+            "unscaled_axis_integral_kv": reference_kv, "field_scale": scale}
 
 
 def _wait_for_impact(process, log_path, deadline, progress):
@@ -238,28 +276,49 @@ def run_preinjector(request, output_root, *, progress=None, directory=None):
         working_point = read_runtime_state(WORKING_POINT)
         handoff, frozen = load_impact_reference(benchmark, working_point)
         variant = request.impact_variant
-        impact = stage_impact(benchmark, directory, working_point, variant=variant)
+        reference_deck = IMPACT_NOMINAL if variant == IMPACT_SOLENOIDS else variant
+        impact = stage_impact(benchmark, directory, working_point, variant=reference_deck)
+        if variant == IMPACT_SOLENOIDS:
+            progress("Preparing field from five offline solenoid currents")
+            manifest["solenoid_field"] = write_solenoid_map(impact / MAP_NAME, request.solenoid_currents_a)
+        if request.gun_voltage_kv is not None:
+            gun = apply_dc_gun_voltage(impact, request.gun_voltage_kv)
+            snapshot = request.gun_voltage_snapshot
+            gun["source"] = "snapshot" if snapshot else "manual"
+            if snapshot:
+                gun["snapshot_id"] = snapshot["snapshot_id"]
+            manifest["dc_gun"] = gun
         deck_sha256 = file_digest(impact / DECK)
         manifest.update(working_point=working_point["id"], engine={
             "name": "IMPACT-T", "version": working_point["impact_version"],
             "executable": "ImpactTexe", "sha256": working_point["engine_sha256"],
         }, inputs_manifest_sha256=working_point["inputs_manifest_sha256"], deck_sha256=deck_sha256)
-        manifest["input_hash"] = digest({
+        inputs = {
             "working_point_sha256": file_digest(WORKING_POINT),
             "request": request.as_metadata(), "implementation": file_digest(__file__), "deck_sha256": deck_sha256,
-        })
+        }
+        if variant == IMPACT_SOLENOIDS:
+            inputs["solenoid_field"] = manifest["solenoid_field"]
+        manifest["input_hash"] = digest(inputs)
         write_runtime_state(manifest_path, manifest)
-        progress("Tracking P0 working point" if variant == IMPACT_NOMINAL else f"Tracking {IMPACT_VARIANT_LABELS[variant]}")
+        label = "Tracking P0 working point" if variant == IMPACT_NOMINAL else f"Tracking {IMPACT_VARIANT_LABELS[variant]}"
+        progress(label if request.gun_voltage_kv is None else f"{label} · DC gun {request.gun_voltage_kv:g} kV")
         run_impact(directory, library_dir, timeout_s=request.model_timeout_s, progress=progress)
         ensure_impact_finished(impact)
         progress("Exporting native-plane beam")
         detail = frozen.provenance.detail
-        if variant == IMPACT_L01B_PROBE:
+        if variant != IMPACT_NOMINAL:
             detail += f" {IMPACT_VARIANT_LABELS[variant]}."
+        if request.gun_voltage_kv is not None:
+            detail += f" DC gun {request.gun_voltage_kv:g} kV ({manifest['dc_gun']['source']})."
         beam, handoff = beam_at_boundary(impact, handoff, frozen, detail,
                                         stage="Digital Shadow pre-injector tracking")
-        if variant == IMPACT_L01B_PROBE:
+        if variant != IMPACT_NOMINAL or request.gun_voltage_kv is not None:
             handoff["upstream"] = {"working_point": working_point["id"], "variant": variant, "deck_sha256": deck_sha256}
+            if request.gun_voltage_kv is not None:
+                handoff["upstream"]["dc_gun"] = manifest["dc_gun"]
+            if variant == IMPACT_SOLENOIDS:
+                handoff["upstream"]["solenoid_map_sha256"] = manifest["solenoid_field"]["map_sha256"]
         beam_path = save_beam_state(beam, directory / "entrance.json")
         handoff_path = directory / "handoff.json"
         write_runtime_state(handoff_path, handoff)

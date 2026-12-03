@@ -10,7 +10,9 @@ import uuid
 from PyQt5.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, pyqtSignal
 
 from half_linac.src.shared.digital_shadow.beam_state import load_beam_state
-from half_linac.src.shared.digital_shadow.impact_model import DECK
+from half_linac.src.shared.digital_shadow.gun_voltage import GUN_CAPTURE
+from half_linac.src.shared.digital_shadow.impact_model import DECK, IMPACT_SOLENOIDS
+from half_linac.src.shared.digital_shadow.solenoid_map import MAP_NAME
 from half_linac.src.shared.digital_shadow.particle_capture import CAPTURE_COMMAND, CAPTURE_SOURCES, EVIDENCE_FILE, FOLLOW_COMMAND
 from half_linac.src.shared.digital_shadow.particle_follow import FOLLOW_EVENT
 from half_linac.src.shared.digital_shadow.particle_model import PARTICLE_RUN_KIND, PROGRESS_PREFIX, ParticleModelRequest
@@ -80,6 +82,14 @@ def read_archive(directory, *, verify_particle_inputs=False):
                 if not expected or file_digest(path) != expected:
                     raise ValueError(f"Archive integrity check failed: {path.name}")
             if particle_request.scope == "preinjector" and result:
+                if particle_request.gun_voltage_kv is not None:
+                    gun_map = run / "impact/1T1.T7"
+                    if file_digest(gun_map) != manifest.get("dc_gun", {}).get("map_sha256"):
+                        raise ValueError(f"Archive integrity check failed: {gun_map.name}")
+                if particle_request.impact_variant == IMPACT_SOLENOIDS:
+                    recorded = manifest.get("solenoid_field", {}).get("map_sha256")
+                    if not recorded or file_digest(run / "impact" / MAP_NAME) != recorded:
+                        raise ValueError(f"Archive integrity check failed: {MAP_NAME}")
                 if "deck_sha256" in manifest and (
                     manifest.get("impact_variant") != particle_request.impact_variant
                     or file_digest(run / "impact" / DECK) != manifest["deck_sha256"]
@@ -240,6 +250,13 @@ class ShadowJobController(QObject):
         scope = request.scope if mode == "run-model" else None
         return self._launch(directory, arguments, mode=mode, backend=backend, scope=scope)
 
+    def start_gun_capture(self, output_root):
+        if self.busy:
+            raise ValueError("A shadow task is already running")
+        directory = self._create_job_directory(output_root)
+        return self._launch(directory, [GUN_CAPTURE, "--connect-real", "--output-root", str(directory)],
+                            mode=GUN_CAPTURE, backend="real")
+
     def start_archive_action(self, output_root, *, mode, prediction, scan=None):
         if self.busy:
             raise ValueError("A shadow task is already running")
@@ -395,6 +412,10 @@ class ShadowJobController(QObject):
         stopped = self._stopping or (mode in {CAPTURE_COMMAND, FOLLOW_COMMAND} and code == 130)
         self.record.update(status="interrupted" if stopped else "failed", exit_code=code,
                            finished_at=datetime.now(timezone.utc).isoformat())
+        if mode == GUN_CAPTURE and not stopped and code == 0:
+            captures = list(self.job_dir.glob("gun_hv_*/machine_snapshot.json"))
+            if len(captures) == 1:
+                self.record.update(run_dir=captures[0].parent.name, status="complete")
         if mode == CAPTURE_COMMAND and not stopped and code == 0:
             captures = list(self.job_dir.glob("capture_*/machine_snapshot.json"))
             if len(captures) == 1 and (captures[0].parent / EVIDENCE_FILE).is_file():

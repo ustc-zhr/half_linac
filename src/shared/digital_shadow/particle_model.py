@@ -2,7 +2,7 @@
 
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
-from math import isclose
+from math import isclose, isfinite
 import os
 from pathlib import Path
 import shutil
@@ -16,7 +16,7 @@ from half_linac.src.shared.machine_profile.model_snapshot import (
     build_model_snapshot_from_machine_state, save_model_snapshot,
 )
 from half_linac.src.shared.machine_profile.models import ControlBackendConfig
-from half_linac.src.shared.machine_state import load_snapshot, snapshot_to_dict
+from half_linac.src.shared.machine_state import load_snapshot, snapshot_from_dict, snapshot_to_dict
 from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state
 from half_linac.src.virtual_machine.beam_source import (
     BUNCHED_BEAM, SDDS_BEAM, apply_preferred_beam_source, normalize_beam_source_config,
@@ -24,10 +24,12 @@ from half_linac.src.virtual_machine.beam_source import (
 )
 
 from .beam_state import C_M_S, BeamBoundary, BeamParticles, load_beam_state_archive, save_beam_state
-from .impact_model import IMPACT_NOMINAL, IMPACT_VARIANT_LABELS
+from .gun_voltage import gun_readback_kv
+from .impact_model import IMPACT_NOMINAL, IMPACT_SOLENOIDS, IMPACT_VARIANT_LABELS
 from .models import positive, text, timestamp
 from .real_capture import normalized_real_input
 from .session import digest, file_digest
+from .solenoid_map import validate_currents
 
 
 PARTICLE_REQUEST_SCHEMA = "digital_shadow_particle_request_v1"
@@ -57,6 +59,9 @@ class ParticleModelRequest:
     elegant_timeout_s: float | None = None
     impact_variant: str = IMPACT_NOMINAL
     capture_evidence_path: str | None = None
+    solenoid_currents_a: dict[str, float] | None = None
+    gun_voltage_kv: float | None = None
+    gun_voltage_snapshot: dict | None = None
 
     def __post_init__(self):
         if self.scope not in ("downstream", "preinjector", "coupled"):
@@ -67,6 +72,19 @@ class ParticleModelRequest:
             raise ValueError("Choose design settings or a saved snapshot")
         if self.impact_variant not in tuple(IMPACT_VARIANT_LABELS):
             raise ValueError("Choose a supported IMPACT-T working point")
+        voltage = self.gun_voltage_kv
+        if voltage is not None and (isinstance(voltage, bool) or not isinstance(voltage, (int, float))
+                                    or not isfinite(voltage) or voltage < 0):
+            raise ValueError("DC gun voltage magnitude must be finite and non-negative (kV)")
+        if self.gun_voltage_snapshot is not None:
+            captured = gun_readback_kv(snapshot_from_dict(self.gun_voltage_snapshot))
+            if voltage is not None and voltage != captured:
+                raise ValueError("DC gun voltage differs from the saved readback")
+            object.__setattr__(self, "gun_voltage_kv", captured)
+        if self.impact_variant == IMPACT_SOLENOIDS:
+            validate_currents(self.solenoid_currents_a)
+        elif self.solenoid_currents_a is not None:
+            raise ValueError("Select the five solenoid currents working point to use currents")
         if self.scope in ("preinjector", "coupled"):
             text(self.impact_benchmark_dir, "P0 benchmark directory")
             text(self.impact_library_dir, "IMPACT-T library directory")
@@ -75,7 +93,7 @@ class ParticleModelRequest:
             if self.scope == "preinjector" and self.parameter_source != "design":
                 raise ValueError("Pre-injector tracking uses the P0 design settings")
         elif (self.impact_benchmark_dir is not None or self.impact_library_dir is not None
-              or self.impact_variant != IMPACT_NOMINAL):
+              or self.impact_variant != IMPACT_NOMINAL or self.gun_voltage_kv is not None):
             raise ValueError("IMPACT-T settings require an IMPACT-T scope")
         if self.scope == "coupled":
             if self.parameter_source != "snapshot":
@@ -121,7 +139,7 @@ class ParticleModelRequest:
     def as_metadata(self):
         fields = asdict(self)
         for key in ("handoff_path", "impact_benchmark_dir", "impact_library_dir", "elegant_timeout_s",
-                    "capture_evidence_path"):
+                    "capture_evidence_path", "solenoid_currents_a", "gun_voltage_kv", "gun_voltage_snapshot"):
             if fields[key] is None:
                 del fields[key]
         if self.scope == "downstream":
