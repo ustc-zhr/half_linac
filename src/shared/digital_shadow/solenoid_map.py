@@ -1,4 +1,4 @@
-"""Generate the HALF P0 type-3 IMPACT-T field from five independent offline currents."""
+"""Generate the HALF type-3 IMPACT-T field from five coil currents or signed axial peaks."""
 
 from math import isfinite
 from pathlib import Path
@@ -119,6 +119,17 @@ def write_solenoid_map(path, currents_a):
     settings = coil_settings(currents_a)
     if calibration_hash != file_digest(default_calibration_path()):
         raise ValueError("Solenoid calibration changed while mapping currents")
+    return {**_write_field_map(path, settings), "source": "offline supplied currents",
+            "polarity": "P0 positive field convention", "calibration_sha256": calibration_hash}
+
+
+def write_peak_field_map(path, settings):
+    """Apply the five signed axial peaks directly, using the same normalized Br/Bz grids."""
+    return {**_write_field_map(path, settings), "source": "snapshot B setpoints",
+            "polarity": "signed along beam +z"}
+
+
+def _write_field_map(path, settings):
     shapes, hashes = _load_shapes()
     path = Path(path)
     stream = NamedTemporaryFile(dir=path.parent, prefix=".solenoid-", delete=False)
@@ -132,6 +143,4 @@ def write_solenoid_map(path, currents_a):
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
-    return {"map": path.name, "map_sha256": map_hash, "coils": settings,
-            "source": "offline supplied currents", "polarity": "P0 positive field convention",
-            "template_sha256": hashes, "calibration_sha256": calibration_hash}
+    return {"map": path.name, "map_sha256": map_hash, "coils": settings, "template_sha256": hashes}

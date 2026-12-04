@@ -8,16 +8,19 @@ import numpy as np
 import pytest
 
 from half_linac.src.apps.digital_shadow.jobs import read_archive
-from half_linac.src.shared.digital_shadow import impact_model
+from half_linac.src.shared.digital_shadow import coupled_model, impact_model
 from half_linac.src.shared.digital_shadow import gun_voltage
 from half_linac.src.shared.digital_shadow import solenoid_map
 from half_linac.src.shared.digital_shadow.beam_state import (
-    BeamBoundary, BeamParticles, BeamProvenance, BeamReference, BeamState6D, RFReference,
+    BeamParticles, BeamProvenance, BeamReference, BeamState6D, RFReference,
     load_beam_state, save_beam_state,
 )
-from half_linac.src.shared.digital_shadow.particle_model import ParticleModelRequest, run_particle_model
+from half_linac.src.shared.digital_shadow.coupled_capture import capture_coupled
+from half_linac.src.shared.digital_shadow.particle_capture import EVIDENCE_FILE, archive_particle_capture
+from half_linac.src.shared.digital_shadow.particle_model import ParticleModelRequest, downstream_sources, downstream_state, run_particle_model
 from half_linac.src.shared.digital_shadow.session import file_digest
 from half_linac.src.shared.machine_profile import load_profile
+from half_linac.src.shared.machine_profile.loader import load_model_context
 from half_linac.src.shared.machine_state import (
     MachineStateSnapshot, SampleQuality, SnapshotEntry, StateClass, build_profile_signature, matches_replay_profile,
     save_snapshot, snapshot_to_dict,
@@ -38,6 +41,7 @@ def benchmark(tmp_path, monkeypatch):
                     "0.1 0 0 112 6.2 2.25 2856000000 90 28\n"
                     "0.1 0 0 112 9.1994809 2.25 2856000000 0 28\n")
     (inputs / "1T1.T7").write_text("0 6.5 2\n0\n0 1 1\n-1 0\n-2 0\n-3 0\n9 0\n9 0\n9 0\n")
+    (inputs / "1T2.T7").write_text("fixture baseline solenoid map\n")
     (inputs / "aperture-control.in").write_text("3 1\n9.2994809 0.03\n")
     write_runtime_state(inputs / "screen-map.json", {"0": 1})
     manifest = impact / "inputs.sha256"
@@ -68,8 +72,9 @@ print(" before  destruct4:", flush=True)
 ''')
     engine.chmod(0o755)
     case = root / "comparison/impact-elegant-offline"
+    _, _, boundary = downstream_state(*downstream_sources(load_model_context("half")))
     reference = BeamState6D(
-        BeamBoundary("ELEGANT_ENTRANCE", "half", "0" * 64, "ALL_MAIN", "C", 1, "entrance"),
+        boundary,
         BeamReference(114.0, 1e-9, "fixture clock", "fixture bunch", "test",
                       (RFReference("S band", 2856e6, None),)),
         BeamProvenance("engine", "Fixture IMPACT-T", model_version="fixture"),
@@ -92,10 +97,48 @@ print(" before  destruct4:", flush=True)
                        "field_map_ids": [28], "cards": 1, "amplitude_scale": "1.01"},
     })
     monkeypatch.setattr(impact_model, "WORKING_POINT", working_point)
+    monkeypatch.setattr(coupled_model, "WORKING_POINT", working_point)
     library = tmp_path / "lib"
     library.mkdir()
     return ParticleModelRequest(scope="preinjector", impact_benchmark_dir=str(root), impact_library_dir=str(library),
                                 model_timeout_s=0.5)
+
+
+def test_full_line_prepare_writes_reusable_inputs_without_tracking(benchmark, tmp_path, monkeypatch):
+    from scripts.run_digital_shadow import main
+
+    context = load_model_context("half")
+    snapshot, evidence = capture_coupled(context, synthetic=True)
+    snapshot_path, evidence_path = archive_particle_capture(tmp_path / "capture", snapshot, evidence)
+    request = replace(benchmark, scope="coupled", impact_variant=impact_model.IMPACT_SNAPSHOT, parameter_source="snapshot",
+                      snapshot_path=str(snapshot_path), capture_evidence_path=str(evidence_path))
+    monkeypatch.setattr(impact_model, "run_impact", lambda *a, **kw: pytest.fail("Prepare started IMPACT-T"))
+    monkeypatch.setattr(coupled_model, "run_downstream", lambda *a, **kw: pytest.fail("Prepare started ELEGANT"))
+    monkeypatch.setattr(solenoid_map, "load_calibrations", lambda: pytest.fail("B setpoints reached a current calibration"))
+    monkeypatch.setattr(solenoid_map, "_load_shapes", lambda: ({}, {}))
+    monkeypatch.setattr(solenoid_map, "field_blocks",
+                        lambda fields, _: [np.array([[[fields["SS01"]["peak_t"], 0.0]]])])
+    directory = tmp_path / "runs"
+    source = tmp_path / "capture/request.json"
+    write_runtime_state(source, request.as_metadata())
+    assert main(["run-model", "--prepare-only", "--request", str(source), "--output-root", str(directory)]) == 0
+    run, = directory.iterdir()
+    archive = read_archive(run, verify_particle_inputs=True)
+    assert archive["status"] == "prepared" and archive["result"] is None
+    assert archive["manifest"]["snapshot_hash"] == evidence["snapshot_hash"]
+    applied = read_runtime_state(run / "applied_inputs.json")
+    assert len(applied["solenoids"]) == 5 and len(applied["quadrupoles_m2"]) == 63
+    diff = read_runtime_state(run / "input_diff.json")
+    assert diff["snapshot_id"] == snapshot.snapshot_id
+    assert diff["impact_inputs"]["1T2.T7"]["changed"] and diff["impact_inputs"]["ImpactT.in"]["changed"]
+    assert diff["lattice_sha256"] == file_digest(run / "downstream/tracking.lte")
+    assert not (run / "upstream/entrance.json").exists()
+    saved = ParticleModelRequest.from_file(run / "request.json")
+    assert saved.snapshot_path == str(run / "machine_snapshot.json")
+    assert saved.capture_evidence_path == str(run / EVIDENCE_FILE)
+    write_runtime_state(run / EVIDENCE_FILE, {**evidence, "field_mapping": {}})
+    with pytest.raises(ValueError, match=EVIDENCE_FILE):
+        ParticleModelRequest.from_file(run / "request.json")
 
 
 def test_single_impact_exports_native_beam_and_reopens_archive(benchmark, tmp_path):

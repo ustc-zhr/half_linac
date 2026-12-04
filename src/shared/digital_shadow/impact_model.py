@@ -15,10 +15,11 @@ import numpy as np
 
 from half_linac.src.shared.beam_matrix import ELECTRON_REST_ENERGY_MEV as MASS_MEV
 from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state
+from half_linac.src.shared.machine_state import load_snapshot, save_snapshot
 
 from .beam_state import C_M_S, BeamParticles, load_beam_state, save_beam_state
 from .session import digest, file_digest
-from .solenoid_map import MAP_NAME, write_solenoid_map
+from .solenoid_map import MAP_NAME, write_peak_field_map, write_solenoid_map
 
 
 WORKING_POINT = Path(__file__).resolve().parents[3] / "configs/machines/half/benchmarks/digital_shadow_p1.json"
@@ -26,10 +27,12 @@ DECK = Path("ImpactT.in")
 IMPACT_NOMINAL = "nominal"
 IMPACT_L01B_PROBE = "l01b-amplitude-plus1pct"
 IMPACT_SOLENOIDS = "solenoid-currents"
+IMPACT_SNAPSHOT = "coupled-snapshot"
 IMPACT_VARIANT_LABELS = {
     IMPACT_NOMINAL: "P0 nominal working point",
     IMPACT_L01B_PROBE: "P1 · L01B field amplitude +1%",
     IMPACT_SOLENOIDS: "Five solenoid currents · offline",
+    IMPACT_SNAPSHOT: "Full-line snapshot · gun HV and solenoid B",
 }
 _STEP = re.compile(r"^\s*i,t,<z>:\s*(\d+)\s+([\d.eEdD+-]+)", re.MULTILINE)
 
@@ -252,8 +255,8 @@ def load_impact_reference(benchmark, working_point):
     return read_runtime_state(handoff_path), load_beam_state(beam_path)
 
 
-def run_preinjector(request, output_root, *, progress=None, directory=None):
-    from .particle_model import PARTICLE_RUN_KIND, _artifacts
+def run_preinjector(request, output_root, *, progress=None, directory=None, prepare_only=False, context=None):
+    from .particle_model import PARTICLE_RUN_KIND, _artifacts, downstream_sources, downstream_state
 
     if directory is None:
         directory = Path(output_root).resolve() / f"shadow_{uuid.uuid4().hex}"
@@ -272,21 +275,45 @@ def run_preinjector(request, output_root, *, progress=None, directory=None):
         benchmark = Path(request.impact_benchmark_dir).resolve()
         library_dir = Path(request.impact_library_dir).resolve()
         progress("Preparing P0 inputs")
-        _require(library_dir.is_dir(), f"IMPACT-T library directory does not exist: {library_dir}")
+        if not prepare_only:
+            _require(library_dir.is_dir(), f"IMPACT-T library directory does not exist: {library_dir}")
         working_point = read_runtime_state(WORKING_POINT)
         handoff, frozen = load_impact_reference(benchmark, working_point)
         variant = request.impact_variant
-        reference_deck = IMPACT_NOMINAL if variant == IMPACT_SOLENOIDS else variant
+        binding = None
+        voltage = request.gun_voltage_kv
+        if variant == IMPACT_SNAPSHOT:
+            from half_linac.src.shared.machine_profile.loader import load_model_context
+            from .coupled_capture import coupled_inputs
+            from .particle_capture import EVIDENCE_FILE
+            snapshot = load_snapshot(request.snapshot_path)
+            evidence = read_runtime_state(request.capture_evidence_path)
+            context = context or load_model_context("half")
+            _, state, _ = downstream_state(*downstream_sources(context))
+            binding = coupled_inputs(context, state, snapshot, evidence)
+            voltage = binding["gun_voltage_kv"]
+            save_snapshot(directory / "machine_snapshot.json", snapshot)
+            write_runtime_state(directory / EVIDENCE_FILE, evidence)
+            request = replace(request, snapshot_path="machine_snapshot.json", capture_evidence_path=EVIDENCE_FILE)
+            write_runtime_state(directory / "request.json", request.as_metadata())
+            manifest.update(snapshot_id=snapshot.snapshot_id, snapshot_hash=binding["snapshot_hash"],
+                            capture_source=binding["source"], captured_at=binding["captured_at"])
+        reference_deck = IMPACT_L01B_PROBE if variant == IMPACT_L01B_PROBE else IMPACT_NOMINAL
         impact = stage_impact(benchmark, directory, working_point, variant=reference_deck)
+        if prepare_only:
+            manifest["reference_inputs"] = {path.name: sha for path, sha in
+                _input_checksums(directory / "inputs.sha256", working_point).items()
+                if path in (DECK, Path(MAP_NAME))}
         if variant == IMPACT_SOLENOIDS:
             progress("Preparing field from five offline solenoid currents")
             manifest["solenoid_field"] = write_solenoid_map(impact / MAP_NAME, request.solenoid_currents_a)
-        if request.gun_voltage_kv is not None:
-            gun = apply_dc_gun_voltage(impact, request.gun_voltage_kv)
-            snapshot = request.gun_voltage_snapshot
-            gun["source"] = "snapshot" if snapshot else "manual"
-            if snapshot:
-                gun["snapshot_id"] = snapshot["snapshot_id"]
+        if binding:
+            manifest["solenoid_field"] = write_peak_field_map(impact / MAP_NAME, binding["solenoids"])
+        if voltage is not None:
+            gun = apply_dc_gun_voltage(impact, voltage)
+            gun["source"] = "snapshot" if binding or request.gun_voltage_snapshot else "manual"
+            if gun["source"] == "snapshot":
+                gun["snapshot_id"] = binding["snapshot_id"] if binding else request.gun_voltage_snapshot["snapshot_id"]
             manifest["dc_gun"] = gun
         deck_sha256 = file_digest(impact / DECK)
         manifest.update(working_point=working_point["id"], engine={
@@ -297,27 +324,36 @@ def run_preinjector(request, output_root, *, progress=None, directory=None):
             "working_point_sha256": file_digest(WORKING_POINT),
             "request": request.as_metadata(), "implementation": file_digest(__file__), "deck_sha256": deck_sha256,
         }
-        if variant == IMPACT_SOLENOIDS:
+        if "solenoid_field" in manifest:
             inputs["solenoid_field"] = manifest["solenoid_field"]
+        if binding:
+            inputs["capture"] = binding["evidence_hash"]
         manifest["input_hash"] = digest(inputs)
         write_runtime_state(manifest_path, manifest)
+        if prepare_only:
+            manifest.update(status="prepared", artifacts=_artifacts(directory))
+            return {"status": "prepared", "deck_sha256": deck_sha256, "input_hash": manifest["input_hash"],
+                    "run_dir": str(directory)}
         label = "Tracking P0 working point" if variant == IMPACT_NOMINAL else f"Tracking {IMPACT_VARIANT_LABELS[variant]}"
-        progress(label if request.gun_voltage_kv is None else f"{label} · DC gun {request.gun_voltage_kv:g} kV")
+        progress(label if voltage is None else f"{label} · DC gun {voltage:g} kV")
         run_impact(directory, library_dir, timeout_s=request.model_timeout_s, progress=progress)
         ensure_impact_finished(impact)
         progress("Exporting native-plane beam")
         detail = frozen.provenance.detail
         if variant != IMPACT_NOMINAL:
             detail += f" {IMPACT_VARIANT_LABELS[variant]}."
-        if request.gun_voltage_kv is not None:
-            detail += f" DC gun {request.gun_voltage_kv:g} kV ({manifest['dc_gun']['source']})."
+        if voltage is not None:
+            detail += f" DC gun {voltage:g} kV ({manifest['dc_gun']['source']})."
         beam, handoff = beam_at_boundary(impact, handoff, frozen, detail,
                                         stage="Digital Shadow pre-injector tracking")
-        if variant != IMPACT_NOMINAL or request.gun_voltage_kv is not None:
+        if variant != IMPACT_NOMINAL or voltage is not None:
             handoff["upstream"] = {"working_point": working_point["id"], "variant": variant, "deck_sha256": deck_sha256}
-            if request.gun_voltage_kv is not None:
+            if binding:
+                handoff["upstream"].update(snapshot_id=binding["snapshot_id"], snapshot_hash=binding["snapshot_hash"],
+                                           evidence_hash=binding["evidence_hash"])
+            if voltage is not None:
                 handoff["upstream"]["dc_gun"] = manifest["dc_gun"]
-            if variant == IMPACT_SOLENOIDS:
+            if "solenoid_field" in manifest:
                 handoff["upstream"]["solenoid_map_sha256"] = manifest["solenoid_field"]["map_sha256"]
         beam_path = save_beam_state(beam, directory / "entrance.json")
         handoff_path = directory / "handoff.json"

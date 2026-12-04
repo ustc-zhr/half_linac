@@ -11,7 +11,8 @@ from PyQt5.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, pyqtSig
 
 from half_linac.src.shared.digital_shadow.beam_state import load_beam_state
 from half_linac.src.shared.digital_shadow.gun_voltage import GUN_CAPTURE
-from half_linac.src.shared.digital_shadow.impact_model import DECK, IMPACT_SOLENOIDS
+from half_linac.src.shared.digital_shadow.impact_model import DECK, IMPACT_SNAPSHOT, IMPACT_SOLENOIDS
+from half_linac.src.shared.digital_shadow.coupled_capture import RUN_REAL
 from half_linac.src.shared.digital_shadow.solenoid_map import MAP_NAME
 from half_linac.src.shared.digital_shadow.particle_capture import CAPTURE_COMMAND, CAPTURE_SOURCES, EVIDENCE_FILE, FOLLOW_COMMAND
 from half_linac.src.shared.digital_shadow.particle_follow import FOLLOW_EVENT
@@ -66,13 +67,15 @@ def read_archive(directory, *, verify_particle_inputs=False):
             read_prediction(run)
         else:
             for name in ("machine_snapshot.json", "request.json", "result.json", "vm_capture_evidence.json",
-                         "real_capture_evidence.json", "image_index.json", "image_comparisons.json", EVIDENCE_FILE):
+                         "real_capture_evidence.json", "image_index.json", "image_comparisons.json", EVIDENCE_FILE,
+                         "applied_inputs.json", "input_diff.json"):
                 expected = manifest.get("artifacts", {}).get(name)
                 if expected and file_digest(run / name) != expected:
                     raise ValueError(f"Archive integrity check failed: {name}")
         if verify_particle_inputs and manifest.get("kind") == PARTICLE_RUN_KIND and request:
             particle_request = ParticleModelRequest.from_dict(request, base=run)
-            for input_path in (particle_request.beam_path, particle_request.handoff_path, particle_request.capture_evidence_path):
+            for input_path in (particle_request.beam_path, particle_request.handoff_path, particle_request.capture_evidence_path,
+                               particle_request.snapshot_path):
                 if input_path is None:
                     continue
                 path = Path(input_path)
@@ -81,12 +84,13 @@ def read_archive(directory, *, verify_particle_inputs=False):
                 expected = manifest["artifacts"].get(path.relative_to(run).as_posix())
                 if not expected or file_digest(path) != expected:
                     raise ValueError(f"Archive integrity check failed: {path.name}")
-            if particle_request.scope == "preinjector" and result:
-                if particle_request.gun_voltage_kv is not None:
+            prepared = manifest.get("status") == "prepared"
+            if particle_request.scope == "preinjector" and (result or prepared):
+                if particle_request.gun_voltage_kv is not None or particle_request.impact_variant == IMPACT_SNAPSHOT:
                     gun_map = run / "impact/1T1.T7"
                     if file_digest(gun_map) != manifest.get("dc_gun", {}).get("map_sha256"):
                         raise ValueError(f"Archive integrity check failed: {gun_map.name}")
-                if particle_request.impact_variant == IMPACT_SOLENOIDS:
+                if particle_request.impact_variant in (IMPACT_SOLENOIDS, IMPACT_SNAPSHOT):
                     recorded = manifest.get("solenoid_field", {}).get("map_sha256")
                     if not recorded or file_digest(run / "impact" / MAP_NAME) != recorded:
                         raise ValueError(f"Archive integrity check failed: {MAP_NAME}")
@@ -95,6 +99,7 @@ def read_archive(directory, *, verify_particle_inputs=False):
                     or file_digest(run / "impact" / DECK) != manifest["deck_sha256"]
                 ):
                     raise ValueError(f"Archive integrity check failed: {DECK}")
+            if particle_request.scope == "preinjector" and result:
                 for field in ("beam_path", "handoff_path"):
                     path = (run / result[field]).resolve()
                     if not path.is_relative_to(run):
@@ -103,8 +108,10 @@ def read_archive(directory, *, verify_particle_inputs=False):
                     if not expected or file_digest(path) != expected:
                         raise ValueError(f"Archive integrity check failed: {path.name}")
                 load_beam_state(run / result["beam_path"])
-            if particle_request.scope == "coupled" and result:
-                for name in ("upstream", "downstream"):
+            if particle_request.scope == "coupled" and (result or prepared):
+                if prepared and file_digest(run / "downstream/tracking.lte") != manifest.get("lattice_sha256"):
+                    raise ValueError("Archive integrity check failed: downstream/tracking.lte")
+                for name in (("upstream",) if prepared else ("upstream", "downstream")):
                     stage = (run / name).resolve()
                     key = f"{name}/manifest.json"
                     if stage != run / name or manifest["stages"][name]["directory"] != name:
@@ -112,6 +119,10 @@ def read_archive(directory, *, verify_particle_inputs=False):
                     if file_digest(stage / "manifest.json") != manifest["artifacts"].get(key):
                         raise ValueError(f"Archive integrity check failed: {key}")
                     stage_archive = read_archive(stage, verify_particle_inputs=True)
+                    if particle_request.impact_variant == IMPACT_SNAPSHOT and (
+                            snapshot is None or stage_archive["manifest"].get("snapshot_hash") != manifest.get("snapshot_hash")
+                            or stage_archive["snapshot"] != snapshot_to_dict(snapshot)):
+                        raise ValueError(f"Coupled snapshot differs in {name}")
                     if name == "upstream" and "deck_sha256" in manifest and (
                         stage_archive["manifest"].get("impact_variant") != particle_request.impact_variant
                         or stage_archive["manifest"].get("deck_sha256") != manifest["deck_sha256"]
@@ -256,6 +267,20 @@ class ShadowJobController(QObject):
         directory = self._create_job_directory(output_root)
         return self._launch(directory, [GUN_CAPTURE, "--connect-real", "--output-root", str(directory)],
                             mode=GUN_CAPTURE, backend="real")
+
+    def start_coupled_action(self, output_root, *, benchmark, library, impact_timeout, elegant_timeout, request=None):
+        if self.busy:
+            raise ValueError("A shadow task is already running")
+        directory = self._create_job_directory(output_root)
+        if request is None:
+            args = [RUN_REAL, "--connect-real", "--impact-benchmark-dir", benchmark, "--impact-library-dir", library,
+                    "--model-timeout", str(impact_timeout), "--elegant-timeout", str(elegant_timeout)]
+        else:
+            path = directory / "request.json"
+            write_runtime_state(path, request.as_metadata())
+            args = ["run-model", "--prepare-only", "--request", str(path)]
+        return self._launch(directory, [*args, "--output-root", str(directory)], mode=args[0],
+                            backend="real" if request is None else "offline", scope="coupled")
 
     def start_archive_action(self, output_root, *, mode, prediction, scan=None):
         if self.busy:
@@ -423,11 +448,13 @@ class ShadowJobController(QObject):
         manifests = sorted(self.job_dir.glob("shadow_*/manifest.json"))
         if len(manifests) == 1:
             run = manifests[0].parent
-            self.record["run_dir"] = run.name if mode in {WHAT_IF_COMMAND, *ARCHIVE_COMMANDS} else str(run)
+            self.record["run_dir"] = run.name if mode in {WHAT_IF_COMMAND, RUN_REAL, *ARCHIVE_COMMANDS} or self.record.get("scope") == "coupled" else str(run)
             try:
                 archive = read_archive(run)
                 if not self._stopping and code in (0, 2) and archive["status"] in {"complete", "partial"} and archive["result"]:
                     self.record["status"] = archive["status"]
+                elif not self._stopping and code == 0 and archive["status"] == "prepared":
+                    self.record["status"] = "prepared"
                 elif archive["manifest"]:
                     self.record["error"] = archive["manifest"].get("error", {}).get("message", "Worker did not complete")
             except (ValueError, KeyError, TypeError, OSError) as error:

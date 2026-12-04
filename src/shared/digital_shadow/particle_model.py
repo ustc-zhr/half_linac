@@ -25,7 +25,7 @@ from half_linac.src.virtual_machine.beam_source import (
 
 from .beam_state import C_M_S, BeamBoundary, BeamParticles, load_beam_state_archive, save_beam_state
 from .gun_voltage import gun_readback_kv
-from .impact_model import IMPACT_NOMINAL, IMPACT_SOLENOIDS, IMPACT_VARIANT_LABELS
+from .impact_model import IMPACT_NOMINAL, IMPACT_SNAPSHOT, IMPACT_SOLENOIDS, IMPACT_VARIANT_LABELS
 from .models import positive, text, timestamp
 from .real_capture import normalized_real_input
 from .session import digest, file_digest
@@ -72,6 +72,10 @@ class ParticleModelRequest:
             raise ValueError("Choose design settings or a saved snapshot")
         if self.impact_variant not in tuple(IMPACT_VARIANT_LABELS):
             raise ValueError("Choose a supported IMPACT-T working point")
+        if self.impact_variant == IMPACT_SNAPSHOT:
+            if (self.scope not in ("preinjector", "coupled") or self.parameter_source != "snapshot"
+                    or not self.capture_evidence_path or self.gun_voltage_kv is not None or self.gun_voltage_snapshot is not None):
+                raise ValueError("Full-line snapshot inputs require the saved capture and its evidence; gun HV comes from the capture")
         voltage = self.gun_voltage_kv
         if voltage is not None and (isinstance(voltage, bool) or not isinstance(voltage, (int, float))
                                     or not isfinite(voltage) or voltage < 0):
@@ -90,7 +94,7 @@ class ParticleModelRequest:
             text(self.impact_library_dir, "IMPACT-T library directory")
             if self.beam_source != "generated" or self.beam_path is not None or self.handoff_path is not None:
                 raise ValueError("IMPACT-T tracking uses the P0 benchmark inputs")
-            if self.scope == "preinjector" and self.parameter_source != "design":
+            if self.scope == "preinjector" and self.parameter_source != "design" and self.impact_variant != IMPACT_SNAPSHOT:
                 raise ValueError("Pre-injector tracking uses the P0 design settings")
         elif (self.impact_benchmark_dir is not None or self.impact_library_dir is not None
               or self.impact_variant != IMPACT_NOMINAL or self.gun_voltage_kv is not None):
@@ -113,7 +117,7 @@ class ParticleModelRequest:
             raise ValueError("Select saved snapshot parameters to use a snapshot")
         if self.capture_evidence_path is not None:
             text(self.capture_evidence_path, "Particle capture evidence JSON")
-            if self.scope != "downstream" or self.parameter_source != "snapshot":
+            if (self.scope != "downstream" and self.impact_variant != IMPACT_SNAPSHOT) or self.parameter_source != "snapshot":
                 raise ValueError("Particle capture evidence requires downstream tracking with a saved snapshot")
         if self.handoff_path is not None:
             text(self.handoff_path, "IMPACT-T handoff JSON")
@@ -123,6 +127,25 @@ class ParticleModelRequest:
         if timeout is None:
             timeout = 120.0 if self.scope == "downstream" else DEFAULT_IMPACT_TIMEOUT_S
         object.__setattr__(self, "model_timeout_s", positive(timeout, "Model timeout"))
+
+    @classmethod
+    def from_file(cls, path):
+        path = Path(path).resolve()
+        request = cls.from_dict(read_runtime_state(path), base=path.parent)
+        manifest_path = path.parent / "manifest.json"
+        if path.name == "request.json" and manifest_path.is_file():
+            manifest = read_runtime_state(manifest_path)
+            if not isinstance(manifest, dict):
+                raise ValueError("Expected a particle model archive manifest")
+            if (manifest.get("impact_variant") == IMPACT_SNAPSHOT
+                    and manifest.get("status") in ("complete", "partial", "prepared")):
+                artifacts = manifest.get("artifacts")
+                if not isinstance(artifacts, dict):
+                    raise ValueError("Missing particle model archive artifact index")
+                for saved in (path, request.snapshot_path, request.capture_evidence_path):
+                    if not saved or Path(saved).parent != path.parent or artifacts.get(Path(saved).name) != file_digest(saved):
+                        raise ValueError(f"Archive integrity check failed: {saved}")
+        return request
 
     @classmethod
     def from_dict(cls, payload, *, base):
@@ -374,16 +397,28 @@ def run_downstream(context, request, directory, *, environment=None, stop_reques
             manifest["beam_file"] = Path(request.beam_path).name
         if request.snapshot_path:
             snapshot = load_snapshot(request.snapshot_path)
-            synthetic = False
+            handoff_allowed = snapshot.backend == "vm"
             if request.capture_evidence_path:
                 from .particle_capture import EVIDENCE_FILE, verify_particle_capture
 
                 evidence = read_runtime_state(request.capture_evidence_path)
-                verify_particle_capture(context, state, snapshot, evidence)
-                synthetic = evidence["source"] == "demo-real"
+                from .coupled_capture import COUPLED_SCHEMA, coupled_inputs
+                if not isinstance(evidence, dict):
+                    raise ValueError("Expected particle capture evidence JSON object")
+                if evidence.get("schema") == COUPLED_SCHEMA:
+                    binding = coupled_inputs(context, state, snapshot, evidence)
+                    if request.handoff_path:
+                        upstream = read_runtime_state(request.handoff_path).get("upstream", {})
+                        if any(upstream.get(key) != binding[key] for key in ("snapshot_id", "snapshot_hash", "evidence_hash")):
+                            raise ValueError("IMPACT-T handoff and downstream capture do not share the same snapshot")
+                    manifest.update(snapshot_hash=binding["snapshot_hash"], captured_at=binding["captured_at"])
+                    handoff_allowed = True
+                else:
+                    verify_particle_capture(context, state, snapshot, evidence)
+                    handoff_allowed = handoff_allowed or evidence["source"] == "demo-real"
                 write_runtime_state(directory / EVIDENCE_FILE, evidence)
                 manifest["capture_source"] = evidence["source"]
-            if request.handoff_path and snapshot.backend != "vm" and not synthetic:
+            if request.handoff_path and not handoff_allowed:
                 raise ValueError("An IMPACT-T handoff requires a saved VM snapshot")
             manifest["snapshot_id"] = _apply_saved_quadrupoles(context, state, snapshot, directory)
         beam_path = _stage_beam(request, state, boundary, inputs, workdir, manifest)

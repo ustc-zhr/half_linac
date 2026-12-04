@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import shutil
 import signal
@@ -103,8 +104,44 @@ def _prepare_solenoids(args):
     return 0
 
 
+def _coupled_action(args):
+    from half_linac.src.shared.digital_shadow.coupled_capture import capture_coupled
+    from half_linac.src.shared.digital_shadow.coupled_model import run_coupled
+    from half_linac.src.shared.digital_shadow.impact_model import IMPACT_SNAPSHOT
+    from half_linac.src.shared.digital_shadow.particle_capture import EVIDENCE_FILE, archive_particle_capture
+    from half_linac.src.shared.digital_shadow.particle_model import PROGRESS_PREFIX, ParticleModelRequest
+    from half_linac.src.shared.machine_profile.loader import load_model_context
+    from half_linac.src.shared.runtime_state import write_runtime_state
+    if not args.impact_benchmark_dir or not args.impact_library_dir:
+        raise ValueError("Provide --impact-benchmark-dir and --impact-library-dir or set HALF_IMPACT_BENCHMARK and HALF_IMPACT_LIB_DIR")
+    context = load_model_context("half")
+    request = ParticleModelRequest(scope="coupled", parameter_source="snapshot", impact_variant=IMPACT_SNAPSHOT,
+        snapshot_path="machine_snapshot.json", capture_evidence_path=EVIDENCE_FILE,
+        impact_benchmark_dir=str(Path(args.impact_benchmark_dir).expanduser().resolve()),
+        impact_library_dir=str(Path(args.impact_library_dir).expanduser().resolve()),
+        model_timeout_s=getattr(args, "model_timeout", None), elegant_timeout_s=getattr(args, "elegant_timeout", None))
+    if args.command == "example":
+        directory = args.output_dir.resolve()
+        if directory.exists() and any(directory.iterdir()):
+            raise ValueError("Choose an empty output directory for the synthetic coupled example")
+        archive_particle_capture(directory, *capture_coupled(context, synthetic=True))
+        write_runtime_state(directory / "request.json", request.as_metadata())
+        print(json.dumps({"synthetic": True, "request": str(directory / "request.json")}))
+        return 0
+    previous = signal.signal(signal.SIGTERM, _interrupt)
+    try:
+        result = run_coupled(context, request, args.output_root,
+            capture=lambda: capture_coupled(context, allow_live=args.connect_real, timeout_s=args.capture_timeout),
+            progress=lambda message: print(PROGRESS_PREFIX + message, file=sys.stderr, flush=True))
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    print(json.dumps(result, allow_nan=False))
+    return 130 if result["status"] == "interrupted" else (0 if result["status"] == "complete" else 2)
+
+
 def main(argv=None):
     from half_linac.src.shared.digital_shadow.gun_voltage import GUN_CAPTURE
+    from half_linac.src.shared.digital_shadow.coupled_capture import RUN_REAL
     from half_linac.src.shared.digital_shadow.what_if_archive import COMPARE_COMMAND, REPLAY_COMMAND
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -113,6 +150,7 @@ def main(argv=None):
     example.add_argument("--output-dir", type=Path, required=True, help="New directory for synthetic inputs")
     examples = example.add_mutually_exclusive_group()
     examples.add_argument("--vm", action="store_true", help="Generate a QT02 to PRF06 VM request and synthetic VM snapshot")
+    examples.add_argument("--coupled", action="store_true", help="Generate a synthetic 69-channel coupled snapshot and request")
     examples.add_argument("--real-demo", action="store_true", help="Generate a four-screen synthetic request for demo-real; no PV access")
     replay = commands.add_parser("replay", help="Run Elegant using only saved inputs; no PV access")
     replay.add_argument("--snapshot", type=Path, required=True)
@@ -138,6 +176,16 @@ def main(argv=None):
     particle.add_argument("--impact-handoff", type=Path,
                           help="IMPACT-T native-plane metadata for archived beam and VM snapshot replay")
     particle.add_argument("--gun-snapshot", type=Path, help="Use the DC gun readback from a saved HALF real snapshot")
+    particle.add_argument("--prepare-only", action="store_true", help="Generate coupled inputs without tracking")
+    coupled = commands.add_parser(RUN_REAL, help="Capture one full HALF working point and run both particle trackers")
+    coupled.add_argument("--connect-real", action="store_true", required=True)
+    coupled.add_argument("--output-root", type=Path, required=True)
+    coupled.add_argument("--capture-timeout", type=float, default=5.0)
+    coupled.add_argument("--model-timeout", type=float, default=7200.0)
+    coupled.add_argument("--elegant-timeout", type=float, default=300.0)
+    for command in (coupled, example):
+        command.add_argument("--impact-benchmark-dir", default=os.environ.get("HALF_IMPACT_BENCHMARK"))
+        command.add_argument("--impact-library-dir", default=os.environ.get("HALF_IMPACT_LIB_DIR"))
     gun_capture = commands.add_parser(GUN_CAPTURE, help="Read the HALF DC gun voltage once and save its snapshot")
     gun_capture.add_argument("--connect-real", action="store_true", required=True)
     gun_capture.add_argument("--output-root", type=Path, required=True)
@@ -171,6 +219,8 @@ def main(argv=None):
         command_parser.add_argument("--image-backgrounds", type=Path, help="Optional per-screen background path/provenance JSON")
     args = parser.parse_args(argv)
     try:
+        if args.command == RUN_REAL or (args.command == "example" and args.coupled):
+            return _coupled_action(args)
         if args.command == GUN_CAPTURE:
             from half_linac.src.shared.digital_shadow.gun_voltage import capture_gun_voltage, gun_readback_kv
             from half_linac.src.shared.machine_state import save_snapshot
@@ -225,8 +275,9 @@ def main(argv=None):
             from half_linac.src.shared.digital_shadow.particle_model import (
                 PROGRESS_PREFIX, ParticleModelRequest, run_particle_model,
             )
-            request = ParticleModelRequest.from_dict(json.loads(args.request.read_text(encoding="utf-8")),
-                                                     base=args.request.resolve().parent)
+            request = ParticleModelRequest.from_file(args.request)
+            if args.prepare_only and request.scope != "coupled":
+                raise ValueError("--prepare-only requires a coupled request")
             if args.gun_snapshot is not None:
                 from half_linac.src.shared.machine_state import snapshot_to_dict
                 request = replace(request, gun_voltage_kv=None,
@@ -239,8 +290,13 @@ def main(argv=None):
                 previous = signal.signal(signal.SIGTERM, _interrupt)
                 try:
                     context = load_model_context("half") if request.scope == "coupled" else None
-                    result = run_particle_model(context, request, args.output_root,
-                        progress=lambda message: print(PROGRESS_PREFIX + message, file=sys.stderr, flush=True))
+                    def progress(message):
+                        print(PROGRESS_PREFIX + message, file=sys.stderr, flush=True)
+                    if args.prepare_only:
+                        from half_linac.src.shared.digital_shadow.coupled_model import run_coupled
+                        result = run_coupled(context, request, args.output_root, progress=progress, prepare_only=True)
+                    else:
+                        result = run_particle_model(context, request, args.output_root, progress=progress)
                 finally:
                     signal.signal(signal.SIGTERM, previous)
             else:
@@ -248,7 +304,7 @@ def main(argv=None):
             print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
             if result["status"] == "interrupted":
                 return 130
-            return 0 if result["status"] == "complete" else 2
+            return 0 if result["status"] in ("complete", "prepared") else 2
 
         request = ShadowRequest.from_dict(json.loads(args.request.read_text(encoding="utf-8")))
         real_evidence = None

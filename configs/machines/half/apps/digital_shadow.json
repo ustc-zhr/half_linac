@@ -1,4 +1,11 @@
 {
+  "solenoid_field_setpoints": {
+    "SS01": {"pv": null, "direction": null},
+    "SS02": {"pv": null, "direction": null},
+    "SM01": {"pv": null, "direction": null},
+    "SL01-1": {"pv": null, "direction": null},
+    "SL01-2": {"pv": null, "direction": null}
+  },
   "dc_gun_voltage": {
     "unit": "kV",
     "unit_source": "HALF operator confirmation 2026-12-03"

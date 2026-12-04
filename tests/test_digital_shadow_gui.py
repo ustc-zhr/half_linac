@@ -16,7 +16,7 @@ from PyQt5.QtWidgets import QApplication, QFileDialog, QTreeView
 from half_linac.src.apps.digital_shadow.forms import moments_to_twiss, twiss_to_moments
 from half_linac.src.apps.digital_shadow.main import DigitalShadowWindow
 from half_linac.src.shared.digital_shadow.example import write_example
-from half_linac.src.shared.digital_shadow.impact_model import IMPACT_L01B_PROBE, IMPACT_NOMINAL, IMPACT_SOLENOIDS
+from half_linac.src.shared.digital_shadow.impact_model import IMPACT_L01B_PROBE, IMPACT_NOMINAL, IMPACT_SNAPSHOT, IMPACT_SOLENOIDS
 from half_linac.src.shared.digital_shadow.models import Diagnostic, ShadowRequest
 from half_linac.src.shared.digital_shadow.particle_model import PARTICLE_REQUEST_SCHEMA, ParticleModelRequest
 from half_linac.src.shared.digital_shadow.session import file_digest
@@ -232,6 +232,35 @@ def test_coupled_request_uses_fresh_upstream_particles_and_saved_vm_inputs(windo
     assert window.solenoid_row.isHidden()
     assert window._current_request().model_timeout_s == 120
     assert not window.controller.busy
+
+
+def test_coupled_snapshot_actions_use_frozen_inputs_or_explicit_site_mapping(window, tmp_path, monkeypatch):
+    from scripts.run_digital_shadow import main
+    from half_linac.src.shared.digital_shadow.solenoid_map import COILS
+
+    example = tmp_path / "example"
+    monkeypatch.setattr("half_linac.src.apps.digital_shadow.main.site_field_mapping", lambda: {name: {} for name in COILS})
+    assert main(["example", "--coupled", "--output-dir", str(example),
+                 "--impact-benchmark-dir", str(tmp_path / "p0"), "--impact-library-dir", str(tmp_path / "lib")]) == 0
+    window.show_archive(example)
+    assert "SYNTHETIC" in window.result_title.text()
+    window._use_archive_inputs()
+    assert window.impact_variant.currentData() == IMPACT_SNAPSHOT
+    assert window.gun_voltage_row.isHidden() and window.solenoid_row.isHidden()
+    assert not window.coupled_actions.isHidden() and window.prepare_coupled.isEnabled()
+    assert not window.capture_coupled.isEnabled() and "SS01" in window.capture_coupled.toolTip()
+    calls = []
+    monkeypatch.setattr(window.controller, "start_coupled_action", lambda output, **kw: calls.append(kw))
+    window.prepare_coupled.click()
+    request = ParticleModelRequest.from_file(example / "request.json")
+    assert calls[-1]["request"] == window._current_request() == request
+    mapping = {name: {"pv": f"TEST:{name}:B", "direction": "signed_z"} for name in COILS}
+    monkeypatch.setattr("half_linac.src.apps.digital_shadow.main.site_field_mapping", lambda: mapping)
+    window._particle_options_changed()
+    assert window.capture_coupled.isEnabled()
+    window.capture_coupled.click()
+    assert len(calls) == 2 and calls[-1]["request"] is None
+    assert calls[-1]["benchmark"] == request.impact_benchmark_dir and calls[-1]["library"] == request.impact_library_dir
 
 
 def test_preinjector_import_keeps_its_paths_and_timeout_separate(window, tmp_path):

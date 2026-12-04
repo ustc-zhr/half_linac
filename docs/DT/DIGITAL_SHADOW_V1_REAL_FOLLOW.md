@@ -15,7 +15,7 @@ V1 提供两种只读操作。**单次捕获**记录一个真机工作点，用�
 | --- | --- | --- |
 | 枪和发射 | 把热阴极 DC 枪电压映射到枪场幅度。区分阴极发射电荷、时间分布和下游测量的电荷。缺少直接测量的发射分布可采用有来源的固定分布 | 记录电压极性、单位、参考幅度和分布来源。逐项标出由真机驱动的参数和固定假设 |
 | RF | 将预聚束器、主聚束器及 L01A/L01B 的可用幅相读回映射到对应 IMPACT‑T 卡。记录名义参考、相位零点及相对幅相的换算 | 保留 KLY1/LLRF01 公共源与各段相对读数的关系，避免将同一变化施加两次。无法确定参考的读数标为仅监视 |
-| 螺线管 | 每路电流经本磁铁的励磁曲线换算为峰值，按极性缩放短螺或中螺的二维场型，在各自中心叠加 Br、Bz。跟踪保留横向耦合 | 两份原始场型与五个名义中心已复现 P0 总场。真机侧需核对电源读回和束线坐标下的场方向。峰值、单位和转换见下节。[现有励磁数据](../../configs/machines/half/calibrations/solenoids.json) |
+| 螺线管 | 读取五路轴上峰值 B 设定（G），乘以 10⁻⁴ 并按束线方向缩放各自的二维场型，再叠加 Br、Bz。现场程序负责从 B 换算电源电流 | 两份原始场型与五个名义中心已复现 P0 总场。现场需补齐 B 设定 PV 全名和束线坐标下的场方向。峰值、单位和转换见下节。[现有励磁数据](../../configs/machines/half/calibrations/solenoids.json) |
 | 上下游交接 | 沿用原生过面 `z = 9.2994809 m`、已有选窗和六维粒子契约，记录电荷、时钟和参考动量。末端 RF 后的 100 mm 已计入上游，额外漂移采用名义 0 mm | 校验送入 ELEGANT 的粒子与本次 IMPACT‑T 输出匹配，并保留实物基准待核的说明。[交接定义](IMPACT_ELEGANT_DIGITAL_SHADOW_HANDOFF_20261119.md) |
 | 下游四极铁 | 按实际格架和机器 profile 推导所需元件。当前有 63 个独立的 `K1_total` 真机映射，用 m⁻² 写入 ELEGANT 的对应 `K1` | 核对读回或派生量的含义、单位、极性、更新时间与最终格架。其余沿用的名义格架参数列为固定输入 |
 | 真机诊断 | 可选记录屏幕标量、原图或电荷，附采集时间、来源和宽度定义 | 测量缺失时仍可出模型结果。时间或宽度定义不匹配时分列展示，残差留空 |
@@ -54,7 +54,7 @@ V1 提供两种只读操作。**单次捕获**记录一个真机工作点，用�
 
 **复核结果。** 用两份单磁铁原图和表中名义值重建，与既有归档逐点比较。PARMELA 总图（51,001 × 151 个 z、r 点）的 Br、Bz 最大绝对差均约 5 × 10⁻⁶ G。转换后的 IMPACT‑T 总图（25,501 × 311 点）与归档 `1T2.T7` 的两个分量最大绝对差均约 5 × 10⁻¹⁰ T，与文本输出舍入一致。该项验收覆盖场图输入，未运行粒子跟踪。
 
-**五路独立输入。** 原脚本用 `Mscale3 = Mscale2` 让最后两块中螺在名义工况下等强。V1 保留这组数值做回归，由 SL01-1、SL01-2 各自的电流读回和各自的励磁曲线计算运行时峰值。励磁曲线直接给出 T，用该峰值乘归一化场型即可得到 IMPACT‑T 需要的 T。仅在从 PARMELA 的 G 格式转换时乘以 10⁻⁴。离线验收时分别只改变一路，检查总场差等于该线圈平移后的归一化场型乘以峰值改变量，覆盖两个场重叠的区域。现场核对五路电流及安装极性，并把超出已有励磁数据范围的读回标明。[真机读回](../../configs/machines/half/control_backends/real.json) · [五路励磁曲线](../../configs/machines/half/calibrations/solenoids.json)
+**五路独立输入。** 原脚本用 `Mscale3 = Mscale2` 让最后两块中螺在名义工况下等强。现场单次工况分别读取五路 B 设定值，将 G 换为 T，并按各自的束线方向缩放场型。离线电流工况通过每块线圈的励磁曲线得到以 T 为单位的峰值。两条路径共用场型平移和叠加步骤。可逐路检查总场差是否等于该线圈平移后的归一化场型乘以峰值改变量，包括中螺重叠区域。[现场配置](../../configs/machines/half/apps/digital_shadow.json) · [离线励磁曲线](../../configs/machines/half/calibrations/solenoids.json)
 
 ### 使用五路电流生成 IMPACT‑T 输入
 
@@ -82,7 +82,25 @@ python3 scripts/run_digital_shadow.py prepare-solenoids --currents runs/solenoid
 
 ## 3. 从现有实现到现场验收
 
-现有局部 `run-real` 已有显式只读入口。全线离线串联已验证 P0 名义工况、P1 的 L01B 幅度扰动及上下游粒子交接。现有全线粒子采集与 Follow 支持 VM 和模拟真机，GUI 的 **Capture snapshot** 只保存快照。开发时需要把真实来源接到全线采集、证据校验和操作入口，并让单次作业从快照生成上游输入。[操作说明](DIGITAL_SHADOW_GUI.md) · [IMPACT‑T 执行器](../../src/shared/digital_shadow/impact_model.py) · [命令入口](../../scripts/run_digital_shadow.py)
+### 使用同一快照准备输入、跟踪和重放
+
+在 **Offline particle model → Coupled → Full-line snapshot · gun HV and solenoid B** 选择快照文件，点击 **Prepare inputs** 检查输入，或点击 **Run coupled model** 跟踪。导入归档的 `request.json` 可恢复快照和采集证据路径。GUI 的 **Capture real and run** 在五路现场映射齐备后可用，单击后在同一读取窗口采集枪压、五路 B 设定和格架需要的 63 项 K1_total，共 69 项。枪压和四极铁的来源是读回，磁场的来源是设定值；RF 与发射分布使用 P0。每路保存 IOC 源时间、接收时间、质量和单位。窗口是有界的顺序或并批采集，未建立共同脉冲的对应关系。
+
+现场在 HALF 的 `apps/digital_shadow.json` 填写 `solenoid_field_setpoints` 的五项 `pv` 和 `direction`。若 B 已含沿束流 +z 的符号，方向填 `"signed_z"`；若界面显示非负幅值，填整数 `1` 或 `-1`。B 通道须提供 G 或 Gauss 工程单位。五路 PV 全名和方向目前留空。错误映射、缺项、告警或单位冲突会使本次作业失败；采集到的快照与失败原因可在归档检查。[HALF 配置](../../configs/machines/half/apps/digital_shadow.json)
+
+在 HALF Python 环境中运行下列命令。示例从环境变量 `HALF_IMPACT_BENCHMARK` 和 `HALF_IMPACT_LIB_DIR` 获取 P0 算例与运行库目录，也可给 `example` 和 `run-coupled-real` 传入 `--impact-benchmark-dir`、`--impact-library-dir`。
+
+```sh
+python3 scripts/run_digital_shadow.py example --coupled --output-dir runs/coupled-example
+python3 scripts/run_digital_shadow.py run-model --request runs/coupled-example/request.json --prepare-only --output-root runs/coupled-preview
+python3 scripts/run_digital_shadow.py run-model --request runs/coupled-example/request.json --output-root runs/coupled-tracking
+```
+
+准备归档中，`applied_inputs.json` 列出实际使用的峰值、方向、四极铁强度及固定假设；`input_diff.json` 比较 P0 输入和设计格架。生成文件位于 `upstream/impact/ImpactT.in`、`upstream/impact/1T2.T7` 和 `downstream/tracking.lte`。预览时入口电荷和参考动量待上游跟踪确定。正式计算依次运行两段，两段共享快照 ID、内容摘要和交接证据。用 `run-model --request <归档>/request.json --output-root <新目录>` 可在具有相同模型资源的主机上断开 EPICS 重放。
+
+现场单次入口为 `python3 scripts/run_digital_shadow.py run-coupled-real --connect-real --output-root runs/coupled-real`。下游 Follow 继续使用 VM 或模拟真机入口，真机 Follow 留待取得单次归档后的下一阶段。[GUI 操作](DIGITAL_SHADOW_GUI.md)
+
+2026-12-04 完成离线验收。隔离的本机 IOC 在一次采集中返回了全部 69 项。用合成快照逐项扰动时，枪压仅改变 P0 枪输入卡，QT02 仅改变格架中的 QT02。五路 B 各自增加 1 G 后，整张 Br、Bz 差场与单线圈预期差场的最大绝对差均小于 10⁻¹⁰ T。用 800 个宏粒子和 16 × 16 × 16 的 PIC 网格运行实际 IMPACT‑T 和 ELEGANT，再用同一归档重复运行，交接束流统计和 13 个屏幕的 26 个横纵 RMS 逐项相同。生产 P0 采用 40,000 个宏粒子，本轮全线重放使用了较小的算例。现场验收仍需五路映射及一份真机归档。[采集回归测试](../../tests/test_digital_shadow_coupled_capture.py)
 
 | 顺序 | 交付物 | 通过条件 |
 | --- | --- | --- |
@@ -94,15 +112,15 @@ python3 scripts/run_digital_shadow.py prepare-solenoids --currents runs/solenoid
 
 初期可用于班次交接、工作点差异定位和异常后复盘。例如，比较两轮归档就能查明 QT02 的真实读回是否进入格架，以及更早的预注入器变化是否已反映在当前使用的入口束流中。这些结论可由时间、快照和模型输入直接核查。
 
-### 首批开发从哪一项开始
+### 离线基准和后续现场核对
 
-**第一项交付选“给定一份离线快照，能检查它生成的两个跟踪器输入”。** 复用已有的 L01B 和 QT02 算例，准备三份有明确模拟来源的快照。A 取名义工况，B 仅将 L01B 的模型场幅提高 1%，C 仅改变 QT02 的归一化强度。先比较生成文件，A → B 应只改变 L01B 指定的 172 张 RF 卡的幅度，A → C 应保持上游输入逐字节相同且只改变下游 QT02 的 `K1`。然后用已有 P0/P1 归档复核交接和 13 屏结果。L01B 的 1% 是离线模型输入，用真机 RF 信号驱动这项参数还需确定拾取通道和幅度参考。[L01B 基准](../../configs/machines/half/benchmarks/digital_shadow_p1.json) · [归档复验脚本](../../scripts/check_digital_shadow_coupled.py)
+**RF 离线基准。** L01B 的模型场幅提高 1% 时，应只改变指定的 172 张 RF 卡的幅度。已有 P0/P1 归档可用于复核交接和 13 屏结果。用真机 RF 信号驱动这项参数还需确定拾取通道和幅度参考。[L01B 基准](../../configs/machines/half/benchmarks/digital_shadow_p1.json) · [归档复验脚本](../../scripts/check_digital_shadow_coupled.py)
 
-开发这项功能时可并行推进以下三项。
+现场核对涉及以下三类信号。
 
-- **螺线管。** 用已复现的两类场型和五个名义中心做单线圈扰动测试，同时核对五路 `current_readback` 与安装极性。保存每路原始电流、换算峰值、场型版本和本轮合成场图摘要。[磁测原件](../../configs/machines/half/references/solenoid/)
+- **螺线管。** 用已复现的两类场型和五个名义中心做单线圈扰动测试，同时核对五路 B 设定及方向。现场归档保存原始 Gauss、采用的有符号峰值、场型版本和本轮合成场图摘要。[磁测原件](../../configs/machines/half/references/solenoid/)
 - **RF。** 核对 L01B 拾取信号、单位、名义幅度参考，以及它与 LLRF01 公共源的关系。相位接入时另核对符号与零点。可先归档未确认的读数，并标为仅监视。[现有 RF 核对记录](IMPACT_ELEGANT_DIGITAL_SHADOW_HANDOFF_20261119.md#5-p1-离线上游重算)
-- **枪压。** `HALF:EG:HV:voltage:ai` 是 DC 枪电压读回，现场确认工程单位为 kV。在粒子模型的 Pre-injector 或 Coupled 页面点击 **Read real PV**，核对采集时间和幅值后运行。也可以手动输入非负 kV 进行离线试算，留空使用原 P0 输入。读取只涉及枪压这一点；Coupled 的下游仍使用单独选择的 VM 快照。整线同窗采集是后续验收项。[真机配置](../../configs/machines/half/control_backends/real.json)
+- **枪压。** `HALF:EG:HV:voltage:ai` 是 DC 枪电压读回，现场确认工程单位为 kV。在粒子模型的 Pre-injector 或 Coupled 页面点击 **Read real PV**，核对采集时间和幅值后运行。也可以手动输入非负 kV 进行离线试算，留空使用原 P0 输入。该按钮只读取枪压。现场整线作业使用上文的 **Capture real and run**。[真机配置](../../configs/machines/half/control_backends/real.json)
 
 枪压换算采用 P0 枪场图 `1T1.T7` 的轴上纵向电场积分，约 −99.992688 kV。程序将电压幅值除以积分绝对值，只更新静电枪卡的场幅系数。例如 80 kV 对应约 0.800059。快照保留原始符号和时间戳；若 IOC 未返回单位，采用 HALF 配置中的 kV，若返回冲突单位则提示核对。请求和交接记录可追溯到同一份已保存的读数。
 

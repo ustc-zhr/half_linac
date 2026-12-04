@@ -37,7 +37,8 @@ from half_linac.src.apps.digital_shadow.jobs import read_archive, read_object, S
 from half_linac.src.shared.app_theme import resolve_initial_theme
 from half_linac.src.shared.digital_shadow.example import write_example
 from half_linac.src.shared.digital_shadow.gun_voltage import GUN_CAPTURE, GUN_KEY, gun_readback_kv
-from half_linac.src.shared.digital_shadow.impact_model import IMPACT_NOMINAL, IMPACT_SOLENOIDS, IMPACT_VARIANT_LABELS
+from half_linac.src.shared.digital_shadow.impact_model import IMPACT_NOMINAL, IMPACT_SNAPSHOT, IMPACT_SOLENOIDS, IMPACT_VARIANT_LABELS
+from half_linac.src.shared.digital_shadow.coupled_capture import COUPLED_SCHEMA, field_points, site_field_mapping
 from half_linac.src.shared.digital_shadow.models import ShadowRequest, timestamp
 from half_linac.src.shared.digital_shadow.particle_capture import CAPTURE_COMMAND, CAPTURE_SOURCES, EVIDENCE_FILE, FOLLOW_COMMAND
 from half_linac.src.shared.digital_shadow.particle_model import (
@@ -466,6 +467,15 @@ class DigitalShadowWindow(QMainWindow):
         self.impact_variant.currentTextChanged.connect(self.impact_variant.setToolTip)
         for value, label in IMPACT_VARIANT_LABELS.items():
             self.impact_variant.addItem(label, value)
+        self.coupled_actions = QWidget(self.particle_form)
+        coupled_layout = QHBoxLayout(self.coupled_actions)
+        coupled_layout.setContentsMargins(0, 0, 0, 0)
+        self.prepare_coupled = QPushButton("Prepare inputs", self.coupled_actions)
+        self.capture_coupled = QPushButton("Capture real and run", self.coupled_actions)
+        for button in (self.prepare_coupled, self.capture_coupled):
+            coupled_layout.addWidget(button)
+        self.prepare_coupled.clicked.connect(lambda: self._start_coupled_action(live=False))
+        self.capture_coupled.clicked.connect(lambda: self._start_coupled_action(live=True))
         self.gun_voltage_row = QWidget(self.particle_form)
         gun_layout = QHBoxLayout(self.gun_voltage_row)
         gun_layout.setContentsMargins(0, 0, 0, 0)
@@ -503,6 +513,7 @@ class DigitalShadowWindow(QMainWindow):
         form.addRow("Capture source", self.particle_capture_controls)
         form.addRow("IMPACT-T handoff JSON", self.particle_handoff_row)
         form.addRow("Upstream case", self.impact_variant)
+        form.addRow(self.coupled_actions)
         form.addRow("DC gun HV [kV]", self.gun_voltage_row)
         form.addRow("Coil currents [A]", self.solenoid_row)
         form.addRow("P0 benchmark directory", self.impact_benchmark_row)
@@ -532,9 +543,10 @@ class DigitalShadowWindow(QMainWindow):
             visible = active and (field is not self.particle_path_row or self.particle_source.currentData() != "generated")
             field.setVisible(visible)
             form.labelForField(field).setVisible(visible)
-        snapshot = coupled or (active and self.particle_parameter_source.currentData() == "snapshot")
+        full_line = (preinjector or coupled) and self.impact_variant.currentData() == IMPACT_SNAPSHOT
+        snapshot = coupled or full_line or (active and self.particle_parameter_source.currentData() == "snapshot")
         snapshot_label = form.labelForField(self.particle_snapshot_row)
-        snapshot_label.setText("VM snapshot JSON" if coupled else "Snapshot JSON")
+        snapshot_label.setText("Full-line snapshot" if full_line else "VM snapshot JSON" if coupled else "Snapshot JSON")
         snapshot_label.setVisible(snapshot)
         self.particle_snapshot_row.setVisible(snapshot)
         handoff = active and snapshot and self.particle_source.currentData() == "archived"
@@ -551,6 +563,18 @@ class DigitalShadowWindow(QMainWindow):
         for row in (self.impact_variant, self.gun_voltage_row, self.impact_benchmark_row, self.impact_library_row):
             form.labelForField(row).setVisible(preinjector or coupled)
             row.setVisible(preinjector or coupled)
+        if full_line:
+            self.gun_voltage_row.hide()
+            form.labelForField(self.gun_voltage_row).hide()
+        self.coupled_actions.setVisible(full_line and coupled)
+        mapping_error = ""
+        if full_line and coupled:
+            try:
+                field_points(self.context.profile, site_field_mapping())
+            except (KeyError, ValueError, OSError) as error:
+                mapping_error = str(error)
+            self.capture_coupled.setEnabled(not mapping_error)
+            self.capture_coupled.setToolTip(mapping_error or "Read all model inputs once, then track IMPACT-T → ELEGANT")
         solenoids = (preinjector or coupled) and self.impact_variant.currentData() == IMPACT_SOLENOIDS
         self.solenoid_row.setVisible(solenoids)
         form.labelForField(self.solenoid_row).setVisible(solenoids)
@@ -565,8 +589,13 @@ class DigitalShadowWindow(QMainWindow):
             hint = "Native screen at z = 9.2994809 m\nAllow about 1–1.5 hours for tracking."
         if coupled:
             hint = "ALL_MAIN · C#1 entrance\n0 mm nominal handoff · Physical datum pending verification"
+        if full_line:
+            hint = "Frozen gun HV and K1 readbacks · five B setpoints [G] · P0 RF and emission"
+            if mapping_error:
+                hint += f"\nReal capture unavailable · {mapping_error}"
         engine = {"preinjector": "IMPACT-T", "coupled": "IMPACT-T → ELEGANT", "downstream": "ELEGANT"}[scope]
-        self.context_label.setText(f"HALF · {engine} · Offline particle model · READ ONLY")
+        mode_label = "Full-line snapshot" if coupled and full_line else "Offline particle model"
+        self.context_label.setText(f"HALF · {engine} · {mode_label} · READ ONLY")
         self.particle_hint.setText(hint)
         self.run_button.setText({"preinjector": "Run IMPACT-T", "coupled": "Run coupled model",
                                  "downstream": "Run particle model"}[scope])
@@ -591,7 +620,13 @@ class DigitalShadowWindow(QMainWindow):
                 "impact_variant": self.impact_variant.currentData(),
                 "model_timeout_s": self.impact_timeout_s,
             }
-            if self.gun_voltage.text().strip():
+            if values["impact_variant"] == IMPACT_SNAPSHOT:
+                path = self.particle_snapshot.text().strip()
+                selected, evidence = self._particle_evidence_selection
+                if (selected != path or not evidence) and path:
+                    evidence = str(Path(path).parent / EVIDENCE_FILE)
+                values.update(parameter_source="snapshot", snapshot_path=path, capture_evidence_path=evidence)
+            elif self.gun_voltage.text().strip():
                 try:
                     values["gun_voltage_kv"] = float(self.gun_voltage.text())
                 except ValueError:
@@ -804,7 +839,7 @@ class DigitalShadowWindow(QMainWindow):
             self._set_status("Offline what-if request loaded")
             return
         if data.get("schema") == PARTICLE_REQUEST_SCHEMA:
-            request = ParticleModelRequest.from_dict(data, base=Path(path).resolve().parent)
+            request = ParticleModelRequest.from_file(path)
             self.mode.setCurrentIndex(self.mode.findData("run-model"))
             for widget, value in ((self.particle_scope, request.scope), (self.particle_source, request.beam_source),
                                   (self.particle_parameter_source, request.parameter_source)):
@@ -950,6 +985,28 @@ class DigitalShadowWindow(QMainWindow):
         self._set_gun_voltage(voltage, snapshot)
         self._set_status(f"Loaded DC gun readback · {voltage:g} kV")
 
+    def _start_coupled_action(self, *, live):
+        try:
+            output = self.output_edit.text().strip()
+            benchmark, library = self.impact_benchmark.text().strip(), self.impact_library.text().strip()
+            if not output or not benchmark or not library:
+                raise ValueError("Select the output, benchmark and IMPACT-T library directories")
+            if live:
+                field_points(self.context.profile, site_field_mapping())
+            request = None if live else self._current_request()
+            self.controller.start_coupled_action(Path(output).expanduser(), benchmark=benchmark, library=library,
+                impact_timeout=self.coupled_impact_timeout_s, elegant_timeout=self.coupled_elegant_timeout_s, request=request)
+            self.current_archive = None
+            self.results.setRowCount(0)
+            self.details.clear()
+            self.image_results.hide()
+            self.images_toggle.hide()
+            self._show_comparison_rows()
+            self.result_title.setText("Capturing real working point" if live else "Preparing coupled inputs")
+            self.result_banner.setText("Gun HV · five solenoid B setpoints · ALL_MAIN quadrupoles")
+        except (ValueError, TypeError, KeyError, OSError) as error:
+            self._error(error)
+
     def _read_gun_voltage(self):
         try:
             output = self.output_edit.text().strip()
@@ -1019,8 +1076,11 @@ class DigitalShadowWindow(QMainWindow):
         self._set_status(" · ".join(parts))
 
     def _use_particle_snapshot(self, archive):
+        full_line = read_object(archive["particle_evidence_path"]).get("schema") == COUPLED_SCHEMA
         self.mode.setCurrentIndex(self.mode.findData("run-model"))
-        self.particle_scope.setCurrentIndex(self.particle_scope.findData("downstream"))
+        self.particle_scope.setCurrentIndex(self.particle_scope.findData("coupled" if full_line else "downstream"))
+        if full_line:
+            self.impact_variant.setCurrentIndex(self.impact_variant.findData(IMPACT_SNAPSHOT))
         self.particle_parameter_source.setCurrentIndex(self.particle_parameter_source.findData("snapshot"))
         self._particle_evidence_selection = (archive["snapshot_path"], archive["particle_evidence_path"])
         self.particle_snapshot.setText(archive["snapshot_path"])
@@ -1079,7 +1139,7 @@ class DigitalShadowWindow(QMainWindow):
         result, snapshot = archive.get("result") or {}, archive.get("snapshot") or {}
         manifest = archive.get("manifest") or {}
         backend = archive["backend"]
-        source_label = "REAL SIMULATION" if _is_simulated_particle_capture(archive) else backend.upper()
+        source_label = _archive_source(archive).upper()
         self.result_title.setText(f"{source_label} · {archive['status'].capitalize()}")
         self.result_title.setToolTip(str(directory))
         if _is_what_if(archive):
@@ -1140,6 +1200,10 @@ class DigitalShadowWindow(QMainWindow):
                 lines.append(f"End particles {count:,}")
             if manifest.get("capture_source") == "demo-real":
                 lines.insert(0, "SYNTHETIC · Real readbacks · NO PV")
+            if manifest.get("capture_source") in ("real", "synthetic"):
+                lines.insert(0, f"{manifest['capture_source'].upper()} · {manifest.get('captured_at', '')}")
+            if archive["status"] == "prepared":
+                lines.append("Prepared inputs · see input_diff.json for changes against P0 and the design lattice")
             if manifest.get("capture_source") and (beam_hash := (manifest.get("particle_input") or {}).get("source_npz_sha256")):
                 lines.append(f"Entrance beam SHA-256 {beam_hash[:12]}…")
             if isinstance(handoff, dict) and handoff.get("extra_drift_m") == 0:
@@ -1170,10 +1234,12 @@ class DigitalShadowWindow(QMainWindow):
             self._show_comparison_rows()
             return archive
         if archive.get("particle_evidence_path") and not result and not manifest:
-            source = read_object(archive["particle_evidence_path"])["source"]
+            evidence = read_object(archive["particle_evidence_path"])
+            source = evidence["source"]
+            label = source.upper() if evidence.get("schema") == COUPLED_SCHEMA else CAPTURE_SOURCES[source]
             self.images_toggle.hide()
             self.image_results.hide()
-            self.result_banner.setText(f"{CAPTURE_SOURCES[source]} · full-line snapshot · {snapshot['snapshot_id']}")
+            self.result_banner.setText(f"{label} · full-line snapshot · {snapshot['snapshot_id']}")
             self.details.setPlainText(json.dumps(archive, indent=2, ensure_ascii=False))
             self._show_comparison_rows()
             return archive
@@ -1360,7 +1426,7 @@ class DigitalShadowWindow(QMainWindow):
             try:
                 archive = read_archive(directory)
                 name = directory.name if directory.name != "shadow_model" else f"{directory.parents[2].name}/{directory.parent.name}"
-                source = "simulated Real" if _is_simulated_particle_capture(archive) else archive["backend"]
+                source = _archive_source(archive)
                 kind = (archive.get("manifest") or {}).get("kind")
                 source = {WHAT_IF_KIND: "QT02 → PRF08 prediction", COMPARE_KIND: "QT02 → PRF08 comparison",
                           REPLAY_KIND: "QT02 → PRF08 replay"}.get(kind, source)
@@ -1387,7 +1453,7 @@ class DigitalShadowWindow(QMainWindow):
             kind = (archive.get("manifest") or {}).get("kind")
             particle = kind == PARTICLE_RUN_KIND
             legacy = (archive["backend"] == "vm" or bool(archive.get("real_evidence_path"))) and bool(archive.get("snapshot_path"))
-            reusable = archive["status"] in ("complete", "partial") if particle or _is_what_if(archive) else legacy
+            reusable = archive["status"] in ("complete", "partial", "prepared") if particle or _is_what_if(archive) else legacy
             capture = bool(archive.get("particle_evidence_path") and not archive.get("manifest"))
             gun_capture = (archive.get("job") or {}).get("mode") == GUN_CAPTURE and bool(archive.get("snapshot"))
             self.use_inputs_button.setEnabled(not self.controller.busy and (capture or gun_capture or
@@ -1493,7 +1559,10 @@ class DigitalShadowWindow(QMainWindow):
                 self.tabs.setCurrentIndex(0)
                 return
             if archive.get("particle_evidence_path") and not archive.get("manifest"):
-                self._use_particle_snapshot(archive)
+                if (archive.get("request") or {}).get("schema") == PARTICLE_REQUEST_SCHEMA:
+                    self.load_request_file(Path(archive["run_dir"]) / "request.json")
+                else:
+                    self._use_particle_snapshot(archive)
                 self.tabs.setCurrentIndex(0)
                 return
             if not archive.get("request"):
@@ -1503,7 +1572,7 @@ class DigitalShadowWindow(QMainWindow):
                 self.tabs.setCurrentIndex(0)
                 return
             if (archive.get("manifest") or {}).get("kind") == PARTICLE_RUN_KIND:
-                if _is_preinjector(archive) and archive["status"] != "complete":
+                if _is_preinjector(archive) and archive["status"] not in ("complete", "prepared"):
                     return
                 read_archive(archive["run_dir"], verify_particle_inputs=True)
                 self.load_request_file(Path(archive["run_dir"]) / "request.json")
@@ -1596,8 +1665,15 @@ def _is_what_if(archive):
             or (archive.get("job") or {}).get("mode") == WHAT_IF_COMMAND)
 
 
-def _is_simulated_particle_capture(archive):
-    return (archive.get("snapshot") or {}).get("snapshot_id", "").startswith("synthetic_real_particle_")
+def _archive_source(archive):
+    snapshot_id = (archive.get("snapshot") or {}).get("snapshot_id", "")
+    if snapshot_id.startswith("synthetic_real_particle_"):
+        return "simulated Real"
+    if snapshot_id.startswith("synthetic_coupled_"):
+        return "synthetic capture"
+    if snapshot_id.startswith("real_coupled_"):
+        return "real capture"
+    return archive["backend"]
 
 
 def main(argv=None):

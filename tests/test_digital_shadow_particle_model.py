@@ -254,7 +254,8 @@ def test_coupled_uses_current_upstream_and_prefrozen_snapshot(model, engine, ent
     reported = []
     currents = {"SS01": 5, "SS02": 5, "SM01": 43, "SL01-1": 45, "SL01-2": 52} if variant == IMPACT_SOLENOIDS else None
 
-    def upstream(request, output_root, *, directory, progress):
+    def upstream(request, output_root, *, directory, progress, context, prepare_only):
+        assert not prepare_only
         assert request.scope == "preinjector"
         assert request.model_timeout_s == 30
         assert request.impact_variant == variant

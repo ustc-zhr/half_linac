@@ -71,7 +71,7 @@ def _real_values(entries, points, started_at, finished_at):
                 or not math.isfinite(float(entry.value)) or entry.source_timestamp is None
                 or not math.isfinite(entry.source_timestamp) or entry.source_timestamp > end
                 or entry.received_at is None or not start <= timestamp(entry.received_at) <= end):
-            raise ValueError(f"Missing or invalid Real readback {point.key}")
+            raise ValueError(f"Missing or invalid Real readback {point.key} ({point.endpoint.pv_name})")
         values[entry.key] = float(entry.value)
     return values
 

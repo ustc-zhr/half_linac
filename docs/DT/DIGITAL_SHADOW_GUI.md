@@ -38,7 +38,7 @@ python3 src/apps/digital_shadow/main.py --machine half
 
 线路、参考元件和 VM 诊断由模型与 profile 推导。部分线路包含 RF/弯转，仍由现有 prepare_model 检查所选局部段，不代表整条线路均可用于首版预测。
 
-**Offline particle model** 提供 **Pre-injector only**（P0 IMPACT‑T）、**Downstream only**（ELEGANT）和 **Coupled**（IMPACT‑T → ELEGANT）。**Coupled** 读取 P0 算例与保存的 HALF VM 快照，自动把本次上游粒子送入 `ALL_MAIN`。输入路径、名义交接和逐屏验收见[全线离线运行](IMPACT_ELEGANT_DIGITAL_SHADOW_HANDOFF_20261119.md#8-全线离线运行)。
+**Offline particle model** 提供 **Pre-injector only**（P0 IMPACT‑T）、**Downstream only**（ELEGANT）和 **Coupled**（IMPACT‑T → ELEGANT）。**Coupled** 支持保存的 VM 工况和全线单次快照，都会将本次生成的入口粒子送入 ELEGANT。上游工况选择 **Full-line snapshot · gun HV and solenoid B** 后，**Prepare inputs** 生成可检查的两段输入，**Run coupled model** 重放已保存的快照。五路 B 设定 PV 与方向在 HALF 配置中补齐后，**Capture real and run** 可直接只读采集并计算。[现场配置与归档说明](DIGITAL_SHADOW_V1_REAL_FOLLOW.md#使用同一快照准备输入跟踪和重放)
 
 ## QT02 → PRF08 离线试调
 
