@@ -44,6 +44,14 @@ QHeaderView::section {{ background-color:{summary_bg}; color:{muted_fg}; border:
 QPushButton,QComboBox {{ background:{input_bg}; color:{input_fg}; border:1px solid {input_border}; border-radius:6px; padding:4px 8px; }}
 QPushButton:hover,QComboBox:hover {{ background:{summary_bg}; }}
 QComboBox QAbstractItemView {{ background:{input_bg}; color:{input_fg}; selection-background-color:{summary_bg}; selection-color:{input_fg}; border:1px solid {input_border}; }}
+QFileDialog, QMessageBox {{ background-color:{window_bg}; color:{window_fg}; }}
+QFileDialog QLabel, QMessageBox QLabel {{ background:transparent; color:{window_fg}; }}
+QFileDialog QAbstractItemView, QFileDialog QLineEdit {{
+    background-color:{input_bg}; alternate-background-color:{panel_bg}; color:{input_fg};
+    selection-background-color:{input_border}; selection-color:{input_fg};
+}}
+QFileDialog QToolButton {{ background-color:{window_bg}; color:{window_fg}; }}
+QFileDialog QToolButton:hover, QFileDialog QToolButton:checked {{ background-color:{input_border}; }}
 QStatusBar {{ background-color:{status_bg}; color:{status_fg}; }}""".format_map(palette)
 
 class myWindow(QMainWindow):

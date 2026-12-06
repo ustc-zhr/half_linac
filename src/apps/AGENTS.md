@@ -9,6 +9,7 @@
 - Shared plotting helpers usually live in `mplwidget.py`.
 
 ## Editing Rules
+- For PyQt dialog changes, follow the [dialog styling and verification guidance](../../docs/platform/gui_style.md#弹窗配色与验收).
 - Prefer changing behavior in the app entry script instead of large manual edits to generated `gui.py`.
 - If a UI change requires editing generated Python, keep the paired `.ui` file in mind and avoid broad formatting churn.
 - Keep subprocess launch behavior consistent with the Control Room app in `launcher/`: `shell=False`, explicit working directories, and clean shutdown where possible.
