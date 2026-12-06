@@ -1,0 +1,185 @@
+"""VM beam-source controls for a configured tracking chain."""
+from PyQt5.QtCore import pyqtSignal
+from PyQt5.QtWidgets import QCheckBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QToolButton, QVBoxLayout, QWidget
+
+from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state
+from half_linac.src.virtual_machine.workbench_data import observation_dir
+from .chain import load_adapter, resolve_settings
+from .jobs import ACTIVE, PENDING, clear_request, configuration, on_line, submit
+
+
+def _read(path):
+    try:
+        return read_runtime_state(path)
+    except (OSError, ValueError):
+        return {}
+
+
+class TrackingPanel(QWidget):
+    layout_changed = pyqtSignal()
+
+    def __init__(self, runtime, parent=None):
+        super().__init__(parent)
+        self.runtime = runtime
+        self.config = configuration(runtime)
+        self.root = observation_dir(runtime.vm.runtime_json) / "tracking"
+        self.form = QFormLayout(self)
+        self.form.setContentsMargins(0, 0, 0, 0)
+        self.form.setRowWrapPolicy(QFormLayout.WrapAllRows)
+        self.form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        self.resources_toggle = QToolButton()
+        self.resources_toggle.setText("Model resource directories")
+        self.resources_toggle.setCheckable(True)
+        self.resources = QWidget()
+        resources = QVBoxLayout(self.resources)
+        resources.setContentsMargins(0, 0, 0, 0)
+        self.form.addRow(self.resources_toggle)
+        self.form.addRow(self.resources)
+        self.resources_toggle.toggled.connect(self.resources.setVisible)
+        self.resources_toggle.toggled.connect(self.layout_changed)
+        self.edits = {}
+        self.overrides = {}
+        self.adapters = {}
+        custom_forms = {}
+        self.load_error = None
+        draft = _read(self.root / "draft.json")
+        for index, stage in enumerate(self.config["stages"]):
+            key = str(index)
+            try:
+                adapter = load_adapter(stage["kind"])
+                if not callable(getattr(adapter, "describe", None)) or not callable(getattr(adapter, "run", None)):
+                    raise ValueError(f"Invalid tracking adapter {stage['kind']}")
+            except (ImportError, ValueError) as error:
+                self.load_error = str(error)
+                break
+            self.adapters[key] = adapter
+            defaults = resolve_settings(stage)
+            for name, label, default, kind in getattr(adapter, "fields", lambda: [])():
+                saved = draft.get(key, {})
+                edit = QLineEdit(str(saved.get(name, defaults.get(name, default))))
+                self.edits[key, name] = edit
+                edit.editingFinished.connect(self.save_draft)
+                if kind == "directory":
+                    resources.addWidget(QLabel(label))
+                    row = QHBoxLayout()
+                    row.addWidget(edit, 1)
+                    browse = QToolButton()
+                    browse.setText("Browse…")
+                    browse.setMinimumWidth(82)
+                    browse.clicked.connect(lambda _, e=edit: self.browse(e))
+                    row.addWidget(browse)
+                    resources.addLayout(row)
+                else:
+                    if key not in self.overrides:
+                        override = QCheckBox("Custom working point")
+                        override.setChecked(bool(saved.get("_custom")))
+                        self.overrides[key] = override
+                        self.form.addRow(override)
+                        override.toggled.connect(self.save_draft)
+                        custom = QWidget()
+                        custom.setVisible(override.isChecked())
+                        custom_form = QFormLayout(custom)
+                        custom_form.setContentsMargins(0, 0, 0, 0)
+                        custom_form.setRowWrapPolicy(QFormLayout.WrapAllRows)
+                        custom_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+                        custom_forms[key] = custom_form
+                        self.form.addRow(custom)
+                        override.toggled.connect(custom.setVisible)
+                    toggle = self.overrides[key]
+                    edit.setEnabled(toggle.isChecked())
+                    toggle.toggled.connect(edit.setEnabled)
+                    edit.setPlaceholderText("Use model default")
+                    field_label = QLabel(label)
+                    custom_forms[key].addRow(field_label, edit)
+                    for widget in (field_label, edit):
+                        widget.setVisible(toggle.isChecked())
+                        toggle.toggled.connect(widget.setVisible)
+                    toggle.toggled.connect(self.layout_changed)
+        self.resources_toggle.setChecked(any(not edit.text().strip() for (index, name), edit in self.edits.items()
+                                             if name in self.config["stages"][int(index)].get("resources", {})))
+        self.resources.setVisible(self.resources_toggle.isChecked())
+        self.status_widget = QWidget()
+        self.status_widget.setObjectName("trackingStatus")
+        status = QFormLayout(self.status_widget)
+        status.setContentsMargins(0, 0, 0, 0)
+        status.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+        self.active = QLabel()
+        self.active.setWordWrap(True)
+        self.pending = QLabel()
+        self.pending.setWordWrap(True)
+        status.addRow("Active beam", self.active)
+        pending_row = QHBoxLayout()
+        pending_row.addWidget(self.pending, 1)
+        self.cancel = QPushButton("Cancel pending job")
+        self.cancel.setStyleSheet("min-height: 24px; padding: 3px 8px; font-size: 12px;")
+        self.cancel.clicked.connect(self.cancel_job)
+        pending_row.addWidget(self.cancel)
+        status.addRow("Upstream job", pending_row)
+        self.form.addRow(self.status_widget)
+        self.token = None
+        self.setToolTip("\n".join(a.HANDOFF_NOTE for a in self.adapters.values() if hasattr(a, "HANDOFF_NOTE")))
+
+    def browse(self, edit):
+        path = QFileDialog.getExistingDirectory(self, "Model resource directory", edit.text())
+        if path:
+            edit.setText(path)
+            self.save_draft()
+
+    def settings(self, *, draft=False):
+        values = {}
+        for (index, name), edit in self.edits.items():
+            if draft or edit.isEnabled():
+                values.setdefault(index, {})[name] = edit.text().strip()
+        if draft:
+            for index, toggle in self.overrides.items():
+                values.setdefault(index, {})["_custom"] = toggle.isChecked()
+        return values
+
+    def save_draft(self):
+        write_runtime_state(self.root / "draft.json", self.settings(draft=True))
+
+    def submit_job(self):
+        settings = self.settings()
+        for index, adapter in self.adapters.items():
+            if hasattr(adapter, "validate"):
+                stage = self.config["stages"][int(index)]
+                adapter.validate(resolve_settings(stage, settings.get(index)))
+        self.save_draft()
+        return submit(self.runtime, settings)
+
+    def cancel_job(self):
+        if self.token:
+            clear_request(self.runtime.vm.runtime_json, self.token)
+
+    def summary(self, record):
+        details = []
+        for index, adapter in self.adapters.items():
+            if hasattr(adapter, "summary"):
+                details.append(adapter.summary(record["settings"].get(index, {})))
+        return " · ".join([record["id"][:8], *details])
+
+    def refresh(self, state, phase=None):
+        active, pending = state.get(ACTIVE), state.get(PENDING)
+        if not state:
+            label = "Waiting for VM state"
+        elif active:
+            label = self.summary(active)
+        elif phase == "Waiting for entrance beam":
+            label = phase
+        else:
+            label = "SDDS beam" if "sdds_beam" in state.get("control", {}) else "Generated bunch"
+        self.active.setText(label)
+        self.token = pending["id"] if pending else None
+        self.cancel.setEnabled(bool(pending))
+        status = _read(self.root / "status.json")
+        if self.load_error:
+            self.pending.setText(self.load_error)
+            return False
+        if pending:
+            message = status.get("message", "") if status.get("id") == self.token else "Queued"
+            self.pending.setText(f"{self.summary(pending)} · {message}")
+        elif status.get("phase") in ("Failed", "Cancelled"):
+            self.pending.setText(f"{status['phase']} · {status['message']}")
+        else:
+            self.pending.setText("Idle")
+        return not pending and on_line(self.config, state)

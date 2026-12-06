@@ -26,6 +26,9 @@ profile 时看平台与机器，需要 app 细节时进入应用目录，历史�
 
 ## 应用说明
 
+- [DT/CURRENT_CAPABILITIES.md](DT/CURRENT_CAPABILITIES.md) — VM 与 Digital Shadow 当前能力、操作入口、工况身份和验收范围
+- [DT/SHARED_TRACKING_RUNTIME.md](DT/SHARED_TRACKING_RUNTIME.md) — 共用粒子跟踪、曲线/相空间查看及完整运行导出
+- [DT/physics_validation/README.md](DT/physics_validation/README.md) — 交接证据、诊断定义、多工况回归及独立留出核验
 - [apps/JOINT_SOLENOID_CENTERING.md](apps/JOINT_SOLENOID_CENTERING.md): 联立螺线管 Centering 的 HALF 试验流程、配置和结果边界
 - [apps/BEAM_DYNAMICS_OPERATION_NOTES.md](apps/BEAM_DYNAMICS_OPERATION_NOTES.md): BBA、Twiss 等束流动力学计算的操作边界说明
 - [apps/DISPERSION_CORRECTION.md](apps/DISPERSION_CORRECTION.md): 色散校正应用运行边界和 commissioning 信息

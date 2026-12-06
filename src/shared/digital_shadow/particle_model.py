@@ -2,14 +2,13 @@
 
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
-from math import isclose, isfinite
+from math import isfinite
 import os
 from pathlib import Path
 import shutil
 import uuid
 
 from half_linac.src.shared.elegant_backend import ElegantParser
-from half_linac.src.shared.elegant_backend.beam_sdds import write_elegant_beam
 from half_linac.src.shared.elegant_backend.parser import _load_watch_rms_from_sdds, _new_legacy_sdds_dataset
 from half_linac.src.shared.elegant_runtime import run_elegant_input
 from half_linac.src.shared.machine_profile.model_snapshot import (
@@ -19,11 +18,15 @@ from half_linac.src.shared.machine_profile.models import ControlBackendConfig
 from half_linac.src.shared.machine_state import load_snapshot, snapshot_from_dict, snapshot_to_dict
 from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state
 from half_linac.src.virtual_machine.beam_source import (
-    BUNCHED_BEAM, SDDS_BEAM, apply_preferred_beam_source, normalize_beam_source_config,
-    reference_momentum_key, unquote_elegant_string,
+    unquote_elegant_string,
 )
 
-from .beam_state import C_M_S, BeamBoundary, BeamParticles, load_beam_state_archive, save_beam_state
+from half_linac.src.shared.tracking.elegant import (
+    stage_beam as _stage_beam, stage_resources as _stage_resources,
+    read_impact_handoff as _read_impact_handoff, prepare_tracking, execute_tracking,
+)
+
+from .beam_state import BeamBoundary
 from .gun_voltage import gun_readback_kv
 from .impact_model import IMPACT_NOMINAL, IMPACT_SNAPSHOT, IMPACT_SOLENOIDS, IMPACT_VARIANT_LABELS
 from .models import positive, text, timestamp
@@ -204,98 +207,7 @@ def _apply_saved_quadrupoles(context, state, snapshot, directory):
     return snapshot.snapshot_id
 
 
-def _read_impact_handoff(path, beam):
-    handoff = read_runtime_state(path)
-    if not isinstance(handoff, dict):
-        raise ValueError("Expected an IMPACT-T handoff metadata object")
-    text(handoff["source"], "IMPACT-T source trajectory")
-    low, high = handoff["gate_phase_deg"]
-    drift = positive(handoff["drift_in_impact_m"], "Drift tracked in IMPACT-T")
-    if handoff["extra_drift_m"] != 0 or not isclose(
-        handoff["native_z_m"] - handoff["rf_end_z_m"], drift, rel_tol=0, abs_tol=1e-12,
-    ):
-        raise ValueError("The IMPACT-T native plane must include the RF exit drift and use zero extra drift")
-    frequency = positive(handoff["frequency_Hz"], "IMPACT-T gate frequency")
-    phase = beam.payload.coordinates[:, 4] * (360 * frequency / C_M_S)
-    if (
-        handoff["selected_particles"] != len(phase)
-        or handoff["p_ref_MeV_c"] != beam.reference.p_ref_mev_c
-        or not isclose(handoff["selected_charge_pC"], abs(beam.bunch_charge_c) * 1e12, rel_tol=1e-12)
-        or handoff["gate_clock_s"] != beam.reference.t_ref_s
-        or frequency not in (rf.frequency_hz for rf in beam.reference.rf)
-        or not ((low < phase) & (phase < high)).all()
-    ):
-        raise ValueError("IMPACT-T handoff metadata disagrees with the frozen particle archive")
-    return handoff
-
-
-def _stage_beam(request, state, boundary, inputs, workdir, manifest):
-    control = state["control"]
-    setup = control["run_setup"]
-    reference_key = reference_momentum_key(control)
-    archived_path = None
-    if request.beam_source == "generated":
-        config = {"selected": BUNCHED_BEAM, BUNCHED_BEAM: control.get(BUNCHED_BEAM),
-                  "twiss_output": control.get("twiss_output"), "run_setup": setup}
-    else:
-        particle_file = inputs / "input.sdds"
-        if request.beam_source == "archived":
-            beam, record = load_beam_state_archive(request.beam_path)
-            if beam.boundary != boundary:
-                raise ValueError("Saved beam does not match the ELEGANT model entrance (line, lattice and edge)")
-            if not isinstance(beam.payload, BeamParticles):
-                raise ValueError("Select saved particles; six-dimensional moments alone cannot be tracked")
-            if beam.bunch_charge_c is None:
-                raise ValueError("Saved beam requires an explicit bunch charge")
-            if request.handoff_path:
-                handoff = _read_impact_handoff(request.handoff_path, beam)
-                write_runtime_state(inputs / "impact-handoff.json", handoff)
-                manifest["impact_handoff"] = handoff
-            archived_path = save_beam_state(beam, inputs / "entrance.json")
-            write_elegant_beam(beam, particle_file)
-            manifest["particle_input"] = {
-                "source_npz_sha256": record["data"]["sha256"],
-                "sdds_sha256": file_digest(particle_file),
-                "count": len(beam.payload.coordinates),
-                "charge_c": beam.bunch_charge_c,
-                "reference_momentum_mev_c": beam.reference.p_ref_mev_c,
-            }
-            reference_key = "p_central_mev"
-            setup = {reference_key: str(beam.reference.p_ref_mev_c)}
-            control["run_setup"]["always_change_p0"] = "0"
-            state["lattice"][boundary.element]["TOTAL"] = str(abs(beam.bunch_charge_c))
-        else:
-            shutil.copyfile(request.beam_path, particle_file)
-            archived_path = particle_file
-        config = {"selected": SDDS_BEAM, "run_setup": setup, SDDS_BEAM: {
-            "input": str(particle_file), "sample_interval": "1", "center_arrival_time": "0",
-            "reuse_bunch": "0", "center_transversely": "0", "reverse_t_sign": "0", "sample_fraction": "1",
-        }}
-    normalized = normalize_beam_source_config(config, elegant_dir=workdir, reference_key=reference_key)
-    apply_preferred_beam_source(control, normalized)
-    if normalized["selected"] == SDDS_BEAM:
-        # Known relative path keeps input deck portable and avoids quoting an arbitrary user filename.
-        control[SDDS_BEAM]["input"] = '"../inputs/input.sdds"'
-    return archived_path
-
-
-def _stage_resources(state, source_directory, workdir, *, environment=None):
-    staged = {}
-    for element_id in dict.fromkeys(state["usedline"]):
-        for key, value in state["lattice"][element_id].items():
-            if key not in ("ZWAKEFILE", "TRWAKEFILE", "WAKEFILE"):
-                continue
-            source = (source_directory / unquote_elegant_string(value)).resolve()
-            if source not in staged:
-                staged[source] = f"wake-{len(staged)}.sdds"
-                shutil.copyfile(source, workdir / staged[source])
-            state["lattice"][element_id][key] = staged[source]
-    environment = os.environ.copy() if environment is None else environment.copy()
-    if environment.get("RPN_DEFNS"):
-        rpn_file = workdir / "defns.rpn"
-        shutil.copyfile(Path(environment["RPN_DEFNS"]).expanduser(), rpn_file)
-        environment["RPN_DEFNS"] = str(rpn_file)
-    return environment
+# Compatibility for existing offline callers and archived request workflows.
 
 
 def _screen_outputs(profile, state):
@@ -421,14 +333,11 @@ def run_downstream(context, request, directory, *, environment=None, stop_reques
             if request.handoff_path and not handoff_allowed:
                 raise ValueError("An IMPACT-T handoff requires a saved VM snapshot")
             manifest["snapshot_id"] = _apply_saved_quadrupoles(context, state, snapshot, directory)
-        beam_path = _stage_beam(request, state, boundary, inputs, workdir, manifest)
-        environment = _stage_resources(state, source.parent, workdir, environment=environment)
         files = _screen_outputs(context.profile, state)
-        control = state["control"]
-        control["run_control"]["n_steps"] = "1"
-        state_path = inputs / "evaluated_state.json"
-        write_runtime_state(state_path, state)
-        parser.json_to_lte_ele(workdir / "tracking.lte", workdir / "tracking.ele", state_path)
+        state["control"]["run_control"]["n_steps"] = "1"
+        beam_path, environment, provenance = prepare_tracking(
+            state, source, template, boundary, request, directory, environment=environment, parser=parser)
+        manifest.update(provenance)
         archived_request = replace(request,
             beam_path=str(beam_path.relative_to(directory)) if beam_path else None,
             snapshot_path="machine_snapshot.json" if request.snapshot_path else None,
@@ -444,9 +353,8 @@ def run_downstream(context, request, directory, *, environment=None, stop_reques
             "implementation": file_digest(__file__),
         })
         write_runtime_state(manifest_path, manifest)
-        cancellation = {} if stop_requested is None else {"stop_requested": stop_requested}
-        run_elegant_input("tracking.ele", "tracking.log", workdir=workdir,
-                          timeout_s=request.model_timeout_s, env=environment, **cancellation)
+        execute_tracking(state, directory, timeout_s=request.model_timeout_s, environment=environment,
+                         stop_requested=stop_requested, runner=run_elegant_input)
         predictions = _read_predictions(files, workdir)
         if stop_requested is not None and stop_requested():
             raise KeyboardInterrupt

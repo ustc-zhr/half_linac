@@ -26,6 +26,66 @@ GUI 在选定输出目录共享 `image_store/<sha256>.npz`，每个 run 保存�
 
 重放校验索引及所有对象，缺失或损坏即拒绝使用；input_hash 绑定索引及引用。图片池路径目前为绝对路径。备份时必须同时保存索引和共享图片池，并保留可解析的池路径；只复制单个 job/run 目录不是完整图片备份。本阶段没有自动搬迁、清理或保留期任务。
 
+## 全线屏幕投影对照
+
+在 DT 打开含原图的归档，点击 **Compare profiles…**，选择已完成的 VM 或 DT 粒子运行目录。粒子归档须包含冻结的跟踪状态与校验通过的 WATCH 文件，支持解压后的运行包。回放按原图索引中的屏幕选择数据。结果页的 **Screen profiles…** 可逐屏查看横纵投影、高斯拟合曲线、毫米单位的 σ 及全粒子 RMS。
+
+模拟粒子使用原图归档的像素间距和 ROI。现场图像按记录翻转并扣除已保存的背景。坐标以相机中心为原点，有相机标定时按记录转换模型原点和两轴方向。缺少对应关系时沿用相机中心作为模型零点，供查看。两侧用同一高斯峰加常数拟合，并显示拟合质量、模拟粒子落在视场和 ROI 的比例。各投影按自身峰值归一化，便于比较形状。
+
+结果标明是否匹配同一个 VM 计算或机器快照，也单独标记合成图像与未配对工况。现场精度评估仍需同工况实测及相机标定。使用 **Export run…** 可导出这次对照所用的 WATCH、原图、背景、快照和拟合结果，解压后可重新打开。已有的粒子和原图归档保持原样。
+
+```bash
+python scripts/run_digital_shadow.py replay-profiles \
+  --particle-run /path/to/particle-run \
+  --image-run /path/to/image-run \
+  --output-root runs/profile-replay
+```
+
+## 离线导入实测原图
+
+在 **History → Open archive… → Import screen images…** 选择导入清单。先为每屏保存一份未裁剪的相机数组，再记录拍摄时间、ROI、标定和对应的机器快照。图片可用 `.npy` 或包含单个 `image` 数组的 `.npz`。清单内文件路径相对清单目录，SHA-256 为原文件的校验值。背景可省略。有背景时保存原生方向的二维数组，并提供来源。
+
+以下为合成演练的单屏示例。实测清单需将 `source` 设为 `real`，使用实际快照和现场标定。按同一结构添加其余屏幕。
+
+```json
+{
+  "schema": "half_profile_images_v1",
+  "source": "synthetic",
+  "snapshot": {"path": "machine_snapshot.json", "sha256": "<snapshot SHA-256>"},
+  "frames": [{
+    "screen": "PRF06",
+    "image": {"path": "PRF06.npy", "sha256": "<image SHA-256>"},
+    "taken_at": "2026-12-06T09:15:01+08:00",
+    "geometry": {
+      "shape": [1440, 1080],
+      "pixel_width_mm": 0.025,
+      "flip_y": true,
+      "default_roi": {"x": 250, "y": 100, "width": 900, "height": 800},
+      "model_to_image_x_sign": 1,
+      "model_to_image_y_sign": 1,
+      "model_zero_mm": [0.10, -0.06]
+    },
+    "calibration_source": "示例像素标定记录",
+    "registration_source": "示例相机与轨道坐标对应记录",
+    "saturation_level": 4095,
+    "background": {
+      "path": "PRF06-dark.npy", "sha256": "<background SHA-256>",
+      "provenance": "示例同曝光背景"
+    }
+  }]
+}
+```
+
+`shape` 按宽、高排列。二维数组为高、宽，平铺图像按行优先顺序读取。ROI 与 `model_zero_mm` 都采用图像翻转后的坐标。后者以相机中心为原点，表示模型零点在图像中的毫米坐标。未校准坐标时可省略 `model_zero_mm`、轴方向和 `registration_source`，未知饱和阈值时可省略 `saturation_level`，两种情况都可查看投影。
+
+导入后的图像归档可直接 **Compare profiles…**。逐平面计算的差值为原图拟合 σ 减去模型拟合 σ。计算差值需真实完整快照与上下游运行的快照一致，图像源时间落在快照记录的采集窗口内，且有相机坐标对应、已知饱和阈值。ROI 内不得有饱和像素，须包含至少 99.9% 的模拟粒子，同时两侧拟合质量须通过。条件不满足时，拟合图下显示原因。逐屏拍摄时间若超出快照窗口，仍可导入与查看。该差值未计入相机点扩散、束流波动等完整误差预算。
+
+```bash
+python scripts/run_digital_shadow.py import-profile-images \
+  --input /path/to/profile-images.json \
+  --output-root runs/screen-image-import
+```
+
 ## 背景与派生 RMS
 
 背景可选，通过 **Backgrounds JSON** 或 CLI 指定逐屏映射，路径相对于该 JSON；必须提供来源，不会把一张背景隐式用于其他屏：

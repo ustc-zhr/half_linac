@@ -100,12 +100,12 @@ class RuntimeTests(unittest.TestCase):
             changed = copy.deepcopy(initial)
             changed['lattice']['Q']['L'] = '2'
             write_runtime_state(live, initial)
-            runtime = SimpleNamespace(profile=object(), vm=SimpleNamespace(
+            runtime = SimpleNamespace(profile=SimpleNamespace(workflows={}), vm=SimpleNamespace(
                 runtime_json=live, bootstrap_lattice=root/'initial.lte',
                 bootstrap_ele=root/'initial.ele', line_name='ALL'))
             parser = SimpleNamespace(lattice={})
             frozen_inputs = []
-            def run(parser, publisher, plan, elegant_dir, frozen):
+            def run(parser, elegant_dir, frozen):
                 snapshot = read_runtime_state(frozen)
                 frozen_inputs.append(snapshot)
                 if len(frozen_inputs) == 1:
@@ -119,7 +119,8 @@ class RuntimeTests(unittest.TestCase):
                   patch.object(start_VM, 'build_vm_publish_plan', return_value=SimpleNamespace(watch_scalar_specs=())),
                   patch.object(start_VM, 'VmPublisher'),
                   patch.object(start_VM, 'describe_runtime_usedline', return_value='ALL'),
-                  patch.object(start_VM, '_update_vm_outputs', side_effect=run),
+                  patch.object(start_VM, '_track_elegant', side_effect=run),
+                  patch.object(start_VM, '_publish_elegant', return_value={'bpm': False}) as publish,
                   patch.object(start_VM, 'collect_results', return_value={'curves': {}, 'screens': {}}),
                   patch.object(start_VM.signal, 'signal')):
                 start_VM._stop_requested = False
@@ -127,6 +128,7 @@ class RuntimeTests(unittest.TestCase):
                     self.assertEqual(start_VM.main(), 0)
                 finally:
                     start_VM._stop_requested = False
+            publish.assert_called_once()
             self.assertEqual([item['lattice']['Q']['L'] for item in frozen_inputs], ['1', '2'])
             self.assertEqual(frozen_inputs[0]['control']['run_setup']['sigma'], '%s.sig')
             self.assertNotIn('sigma', read_runtime_state(live)['control']['run_setup'])
@@ -143,7 +145,7 @@ class RuntimeTests(unittest.TestCase):
             root = Path(temp)
             live = root/'runtime.json'
             write_runtime_state(live, state())
-            runtime = SimpleNamespace(profile=object(), vm=SimpleNamespace(runtime_json=live,
+            runtime = SimpleNamespace(profile=SimpleNamespace(workflows={}), vm=SimpleNamespace(runtime_json=live,
                 bootstrap_lattice=root/'initial.lte', bootstrap_ele=root/'initial.ele', line_name='ALL'))
             def fail(*args):
                 start_VM._stop_requested = True
@@ -152,7 +154,7 @@ class RuntimeTests(unittest.TestCase):
                   patch.object(start_VM, 'ElegantParser'), patch.object(start_VM, 'VmPublisher'),
                   patch.object(start_VM, 'build_vm_publish_plan', return_value=SimpleNamespace(watch_scalar_specs=())),
                   patch.object(start_VM, 'describe_runtime_usedline', return_value='ALL'),
-                  patch.object(start_VM, '_update_vm_outputs', side_effect=fail),
+                  patch.object(start_VM, '_track_elegant', side_effect=fail),
                   patch.object(start_VM.signal, 'signal'), patch.object(start_VM.time, 'sleep')):
                 try:
                     start_VM.main()

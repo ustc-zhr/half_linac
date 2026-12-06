@@ -24,6 +24,8 @@ from half_linac.src.shared.digital_shadow.what_if_archive import (
 )
 from half_linac.src.shared.machine_state import load_snapshot, snapshot_to_dict
 from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state
+from half_linac.src.shared.digital_shadow.profile_replay import COMMAND as PROFILE_COMMAND, KIND as PROFILE_KIND
+from half_linac.src.shared.digital_shadow.profile_images import COMMAND as IMAGE_IMPORT_COMMAND, KIND as IMAGE_IMPORT_KIND
 
 
 def read_archive(directory, *, verify_particle_inputs=False):
@@ -68,7 +70,7 @@ def read_archive(directory, *, verify_particle_inputs=False):
         else:
             for name in ("machine_snapshot.json", "request.json", "result.json", "vm_capture_evidence.json",
                          "real_capture_evidence.json", "image_index.json", "image_comparisons.json", EVIDENCE_FILE,
-                         "applied_inputs.json", "input_diff.json"):
+                         "applied_inputs.json", "input_diff.json", "tracking-view.json", "profile-import.json"):
                 expected = manifest.get("artifacts", {}).get(name)
                 if expected and file_digest(run / name) != expected:
                     raise ValueError(f"Archive integrity check failed: {name}")
@@ -143,6 +145,8 @@ def read_archive(directory, *, verify_particle_inputs=False):
             raise ValueError("Image comparison does not match its archived result")
     images = read_object(image_path) if image_path.exists() else None
     if images:
+        from half_linac.src.shared.tracking.archive import relocated_images
+        images = relocated_images(run, images)
         from dataclasses import replace
         from half_linac.src.shared.machine_profile.loader import load_model_context
         from half_linac.src.shared.machine_profile.models import ControlBackendConfig
@@ -151,7 +155,21 @@ def read_archive(directory, *, verify_particle_inputs=False):
             raise ValueError("Image archive has no bound scalar snapshot")
         context = replace(load_model_context(snapshot.machine_id), control_backend=ControlBackendConfig(snapshot.backend))
         verify_image_bundle(context, snapshot, images)
-    backend = "offline" if (manifest or {}).get("kind") in {WHAT_IF_KIND, PARTICLE_RUN_KIND, *ARCHIVE_KINDS} else (
+    view_path = run / "tracking-view.json"
+    view = read_object(view_path) if view_path.exists() else None
+    if view is not None and (view.get("schema") != "beam_tracking_result_v1" or
+                 (manifest or {}).get("artifacts", {}).get("tracking-view.json") != file_digest(view_path)):
+        raise ValueError("Unverified or unsupported tracking view")
+    kind = (manifest or {}).get("kind")
+    if kind in {PROFILE_KIND, IMAGE_IMPORT_KIND}:
+        names = ["result.json", "image_index.json", "machine_snapshot.json"]
+        if kind == IMAGE_IMPORT_KIND:
+            names.append("profile-import.json")
+        if (not images or not result or result.get("kind") != kind
+                or (kind == PROFILE_KIND and not isinstance(result.get("screens"), list))
+                or not all(manifest["artifacts"].get(name) for name in names)):
+            raise ValueError("Invalid screen image or profile archive")
+    backend = "offline" if kind in {WHAT_IF_KIND, PARTICLE_RUN_KIND, PROFILE_KIND, IMAGE_IMPORT_KIND, *ARCHIVE_KINDS} else (
         snapshot.backend if snapshot else (job or {}).get("backend", "unknown")
     )
     return {"directory": str(directory), "run_dir": str(run), "backend": backend,
@@ -161,7 +179,8 @@ def read_archive(directory, *, verify_particle_inputs=False):
             "request": request, "result": result, "manifest": manifest, "job": job,
             "particle_evidence_path": str(run / EVIDENCE_FILE) if (run / EVIDENCE_FILE).is_file() else None,
             "real_evidence_path": str(real_path) if real_evidence else None,
-            "image_index": images, "image_index_path": str(image_path) if images else None}
+            "image_index": images, "image_index_path": str(image_path) if images else None,
+            "tracking_view": view}
 
 
 class ShadowJobController(QObject):
@@ -281,6 +300,21 @@ class ShadowJobController(QObject):
             args = ["run-model", "--prepare-only", "--request", str(path)]
         return self._launch(directory, [*args, "--output-root", str(directory)], mode=args[0],
                             backend="real" if request is None else "offline", scope="coupled")
+
+    def start_profile_replay(self, output_root, *, particle_run, image_run):
+        if self.busy:
+            raise ValueError("A shadow task is already running")
+        directory = self._create_job_directory(output_root)
+        arguments = [PROFILE_COMMAND, "--output-root", str(directory), "--particle-run", str(Path(particle_run).resolve()),
+                     "--image-run", str(Path(image_run).resolve())]
+        return self._launch(directory, arguments, mode=PROFILE_COMMAND, backend="offline")
+
+    def start_profile_image_import(self, output_root, input_path):
+        if self.busy:
+            raise ValueError("A shadow task is already running")
+        directory = self._create_job_directory(output_root)
+        return self._launch(directory, [IMAGE_IMPORT_COMMAND, "--input", str(Path(input_path).resolve()),
+                            "--output-root", str(directory)], mode=IMAGE_IMPORT_COMMAND, backend="offline")
 
     def start_archive_action(self, output_root, *, mode, prediction, scan=None):
         if self.busy:
@@ -448,7 +482,8 @@ class ShadowJobController(QObject):
         manifests = sorted(self.job_dir.glob("shadow_*/manifest.json"))
         if len(manifests) == 1:
             run = manifests[0].parent
-            self.record["run_dir"] = run.name if mode in {WHAT_IF_COMMAND, RUN_REAL, *ARCHIVE_COMMANDS} or self.record.get("scope") == "coupled" else str(run)
+            self.record["run_dir"] = run.name if mode in {WHAT_IF_COMMAND, RUN_REAL, PROFILE_COMMAND, IMAGE_IMPORT_COMMAND,
+                                                        *ARCHIVE_COMMANDS} or self.record.get("scope") == "coupled" else str(run)
             try:
                 archive = read_archive(run)
                 if not self._stopping and code in (0, 2) and archive["status"] in {"complete", "partial"} and archive["result"]:

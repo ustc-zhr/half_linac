@@ -25,15 +25,18 @@ from PyQt5.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView,
     QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMenu, QPlainTextEdit,
     QPushButton, QScrollArea, QSizePolicy, QSplitter, QTableWidget, QTableWidgetItem,
-    QTabWidget, QToolButton, QVBoxLayout, QWidget,
+    QTabWidget, QToolButton, QVBoxLayout, QWidget, QDialog,
 )
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 from matplotlib.ticker import MaxNLocator
+from half_linac.src.shared.tracking.view import TrackingView
+from half_linac.src.shared.tracking.export_button import ExportRunButton
 
 from half_linac.src.apps.digital_shadow.appearance import BeamMotif, DARK, LIGHT, text_label, style_window
 from half_linac.src.apps.digital_shadow.forms import RequestForm
 from half_linac.src.apps.digital_shadow.jobs import read_archive, read_object, ShadowJobController
+from half_linac.src.apps.digital_shadow.profile_view import PAIRING_LABELS, ProfileReplayView
 from half_linac.src.shared.app_theme import resolve_initial_theme
 from half_linac.src.shared.digital_shadow.example import write_example
 from half_linac.src.shared.digital_shadow.gun_voltage import GUN_CAPTURE, GUN_KEY, gun_readback_kv
@@ -46,6 +49,8 @@ from half_linac.src.shared.digital_shadow.particle_model import (
     SOURCE_LABELS, ParticleModelRequest,
 )
 from half_linac.src.shared.digital_shadow.pipeline import prepare_model
+from half_linac.src.shared.digital_shadow.profile_images import COMMAND as IMAGE_IMPORT_COMMAND, KIND as IMAGE_IMPORT_KIND
+from half_linac.src.shared.digital_shadow.profile_replay import KIND as PROFILE_KIND
 from half_linac.src.shared.digital_shadow.what_if import (
     FrozenHorizontalBeam, REPLAY_DECKS, WHAT_IF_COMMAND, WHAT_IF_KIND, WHAT_IF_SCHEMA, WhatIfRequest,
 )
@@ -185,7 +190,7 @@ class DigitalShadowWindow(QMainWindow):
         setup.setObjectName("panel")
         setup_layout = QVBoxLayout(setup)
         setup_layout.setContentsMargins(12, 12, 12, 10)
-        setup_layout.addWidget(text_label("Run setup", "section"))
+        setup_layout.addWidget(text_label("Draft for next run", "section"))
         self.setup_tabs = QTabWidget(setup)
         self.setup_tabs.setObjectName("setupTabs")
         setup_layout.addWidget(self.setup_tabs, 1)
@@ -281,6 +286,28 @@ class DigitalShadowWindow(QMainWindow):
         self.result_title = text_label("", "caption")
         result_header.addWidget(self.result_title)
         result_layout.addLayout(result_header)
+        self.archive_identity = QLabel("No archived run selected", result_panel)
+        self.archive_identity.setTextFormat(Qt.PlainText)
+        self.archive_identity.setWordWrap(True)
+        self.archive_identity.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        result_layout.addWidget(self.archive_identity)
+        self.load_result_inputs = QPushButton("Load displayed inputs as draft", result_panel)
+        self.load_result_inputs.setEnabled(False)
+        self.load_result_inputs.clicked.connect(self._use_archive_inputs)
+        archive_actions = QHBoxLayout()
+        archive_actions.addWidget(self.load_result_inputs)
+        self.evolution_button = QPushButton("Beam evolution…", result_panel)
+        self.evolution_button.setEnabled(False)
+        self.evolution_button.clicked.connect(self._show_evolution)
+        archive_actions.addWidget(self.evolution_button)
+        self.profile_replay_button = QPushButton("Compare profiles…", result_panel)
+        self.profile_replay_button.clicked.connect(self._start_profile_replay)
+        self.profile_replay_button.hide()
+        archive_actions.addWidget(self.profile_replay_button)
+        self.export_run_button = ExportRunButton(lambda: (self.current_archive or {}).get("run_dir"), result_panel)
+        archive_actions.addWidget(self.export_run_button)
+        archive_actions.addStretch()
+        result_layout.addLayout(archive_actions)
         self.result_banner = QLabel(result_panel)
         self.result_banner.setObjectName("banner")
         self.result_banner.setTextFormat(Qt.PlainText)
@@ -588,7 +615,7 @@ class DigitalShadowWindow(QMainWindow):
         if preinjector:
             hint = "Native screen at z = 9.2994809 m\nAllow about 1–1.5 hours for tracking."
         if coupled:
-            hint = "ALL_MAIN · C#1 entrance\n0 mm nominal handoff · Physical datum pending verification"
+            hint = "ALL_MAIN · C#1 entrance\n0 mm nominal handoff"
         if full_line:
             hint = "Frozen gun HV and K1 readbacks · five B setpoints [G] · P0 RF and emission"
             if mapping_error:
@@ -676,7 +703,9 @@ class DigitalShadowWindow(QMainWindow):
             button = QPushButton(label, page)
             button.clicked.connect(action)
             toolbar.addWidget(button)
-        toolbar.insertWidget(1, self._archive_picker("Open archive…", self._open_archive_dialog, page))
+        archives = self._archive_picker("Open archive…", self._open_archive_dialog, page)
+        self.import_profile_images_action = archives.menu().addAction("Import screen images…", self._import_profile_images)
+        toolbar.insertWidget(1, archives)
         toolbar.addStretch()
         self.use_inputs_button = QPushButton("Use archived inputs for replay", page)
         self.use_inputs_button.setEnabled(False)
@@ -763,7 +792,7 @@ class DigitalShadowWindow(QMainWindow):
         label = {"run-vm": "VM capture", "run-real": "REAL PV READS · explicit action", "demo-real": "SYNTHETIC · NO PV",
                  "replay": "Offline replay", "run-model": "Offline particle model",
                  WHAT_IF_COMMAND: "Offline QT02 → PRF08"}[mode]
-        self.context_label.setText("HALF · ELEGANT · " + label + " · READ ONLY")
+        self.context_label.setText("Draft · HALF · " + label)
         self.context_label.setProperty("live", mode == "run-real")
         self.context_label.style().unpolish(self.context_label)
         self.context_label.style().polish(self.context_label)
@@ -1089,11 +1118,14 @@ class DigitalShadowWindow(QMainWindow):
     def _job_state(self, state):
         busy = self.controller.busy
         self.comparison_source.setEnabled(not busy)
+        self.profile_replay_button.setEnabled(not busy)
+        self.import_profile_images_action.setEnabled(not busy)
         for widget in (self.form, self.particle_form, self.what_if_form, self.path_panel, self.storage_panel, self.mode, self.import_button,
                        self.export_button, self.example_button, self.run_button):
             widget.setEnabled(not busy)
         self._particle_options_changed()
         self.stop_button.setEnabled(busy and state != "Stopping")
+        self.load_result_inputs.setEnabled(not busy and self._can_use_archive_inputs(self.current_archive))
         if busy:
             if self.current_archive is None:
                 self.empty_title.setText("Run in progress")
@@ -1115,6 +1147,8 @@ class DigitalShadowWindow(QMainWindow):
                 self._use_particle_snapshot(archive)
             elif record["mode"] == GUN_CAPTURE and record["status"] == "complete":
                 self._use_gun_snapshot(archive)
+            elif record["mode"] == IMAGE_IMPORT_COMMAND and record["status"] in {"complete", "partial"}:
+                self.tabs.setCurrentIndex(0)
             elif record["mode"] in ARCHIVE_COMMANDS:
                 self._select_history(record["job_dir"])
         except (ValueError, KeyError, TypeError, OSError) as error:
@@ -1133,15 +1167,75 @@ class DigitalShadowWindow(QMainWindow):
     def _format(value):
         return format(value, ".8g") if isinstance(value, (int, float)) and math.isfinite(value) else ""
 
+    def _start_profile_replay(self):
+        archive = self.current_archive or {}
+        if not archive.get("image_index") or self.controller.busy:
+            return
+        selected = QFileDialog.getExistingDirectory(self, "Choose an archived particle run", self.output_edit.text())
+        if selected:
+            try:
+                self.controller.start_profile_replay(self.output_edit.text(), particle_run=selected,
+                                                     image_run=archive["run_dir"])
+            except (ValueError, OSError) as error:
+                self._error(error)
+
+    def _show_evolution(self):
+        archive = self.current_archive or {}
+        view = archive.get("tracking_view")
+        profile = (archive.get("manifest") or {}).get("kind") == PROFILE_KIND
+        if not (view or profile):
+            return
+        dialog = QDialog(self)
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.setWindowTitle(("Screen profiles · " if profile else "Beam evolution · ") + Path(archive["run_dir"]).name)
+        layout = QVBoxLayout(dialog)
+        identity = QLabel(self.archive_identity.text())
+        identity.setTextFormat(Qt.PlainText)
+        identity.setWordWrap(True)
+        layout.addWidget(identity)
+        viewer = (ProfileReplayView(archive["result"], dark=self.colors == DARK) if profile
+                  else TrackingView(view, dark=self.colors == DARK))
+        layout.addWidget(viewer, 1)
+        dialog.resize(1100, 650)
+        dialog.show()
+
     def show_archive(self, directory):
         archive = read_archive(directory)
         self.current_archive = archive
         result, snapshot = archive.get("result") or {}, archive.get("snapshot") or {}
         manifest = archive.get("manifest") or {}
+        profile = manifest.get("kind") == PROFILE_KIND
+        self.evolution_button.setText("Screen profiles…" if profile else "Beam evolution…")
+        self.evolution_button.setEnabled(profile or bool(archive.get("tracking_view")))
+        self.profile_replay_button.setVisible(bool(archive.get("image_index")) and not profile)
+        self.profile_replay_button.setEnabled(not self.controller.busy)
+        run_id = result.get("run_id") or manifest.get("run_id") or Path(archive.get("run_dir", directory)).name
+        timestamp = manifest.get("finished_at") or manifest.get("started_at") or snapshot.get("capture_finished_at")
+        identity = [f"Displayed run · {run_id}"]
+        if timestamp:
+            identity.append(f"Recorded · {timestamp}")
+        snapshot_id = manifest.get("snapshot_id") or snapshot.get("snapshot_id")
+        if snapshot_id:
+            identity.append(f"Snapshot · {snapshot_id}")
+        self.archive_identity.setText("\n".join(identity))
+        self.archive_identity.setToolTip(str(Path(directory).resolve()))
+        self.load_result_inputs.setEnabled(not self.controller.busy and self._can_use_archive_inputs(archive))
         backend = archive["backend"]
         source_label = _archive_source(archive).upper()
         self.result_title.setText(f"{source_label} · {archive['status'].capitalize()}")
         self.result_title.setToolTip(str(directory))
+        if profile:
+            self.result_title.setText("Screen profile comparison")
+            count = sum(row["status"] == "fitted" for row in result["screens"])
+            self.result_banner.setText(f"{PAIRING_LABELS[result['pairing']]} · {count}/{len(result['screens'])} screens with usable fits\n"
+                                       f"Particles · {result['model_run']}\nImage · {result['image_run']}")
+            self.result_banner.setToolTip(result["processing"])
+            self.images_toggle.hide()
+            self.image_results.hide()
+            self._show_comparison_rows()
+            self.details.setPlainText(json.dumps(manifest, indent=2, ensure_ascii=False))
+            self._set_status("Archive loaded · " + archive["status"])
+            return archive
         if _is_what_if(archive):
             self.result_title.setText(f"QT02 → PRF08 · {archive['status']}")
             summary = manifest.get("error", {}).get("message", "")
@@ -1207,7 +1301,7 @@ class DigitalShadowWindow(QMainWindow):
             if manifest.get("capture_source") and (beam_hash := (manifest.get("particle_input") or {}).get("source_npz_sha256")):
                 lines.append(f"Entrance beam SHA-256 {beam_hash[:12]}…")
             if isinstance(handoff, dict) and handoff.get("extra_drift_m") == 0:
-                lines.append("IMPACT-T · 0 mm nominal handoff · Physical datum pending verification")
+                lines.append("IMPACT-T · 0 mm nominal handoff")
             snapshot_id = manifest.get("snapshot_id") or snapshot.get("snapshot_id")
             if snapshot_id:
                 label = "VM snapshot ID" if snapshot.get("machine", {}).get("control_backend") == "vm" else "Snapshot ID"
@@ -1252,6 +1346,11 @@ class DigitalShadowWindow(QMainWindow):
         self.result_banner.setText(("SYNTHETIC · " if synthetic else "") + f"{beam.replace('_', ' ')} entrance beam · {provenance}\n" +
                                   (real_hint if backend == "real" else "Completion is not a physics accuracy certificate."))
         images = archive.get("image_index")
+        if manifest.get("kind") == IMAGE_IMPORT_KIND:
+            origin = "SYNTHETIC" if images.get("source") == "synthetic" else "Recorded camera files"
+            self.result_title.setText("Imported screen images")
+            self.result_banner.setText(f"{origin} · {images['snapshot_id']}\nChoose Compare profiles… to select the particle run.")
+            self.images_toggle.setChecked(True)
         self.images_toggle.setVisible(bool(images))
         self.image_results.setVisible(bool(images) and self.images_toggle.isChecked())
         self.image_results.setRowCount(len(images["frames"]) if images else 0)
@@ -1282,6 +1381,7 @@ class DigitalShadowWindow(QMainWindow):
 
     def _show_comparison_rows(self, *args):
         archive = self.current_archive or {}
+        images_only = (archive.get("manifest") or {}).get("kind") in {PROFILE_KIND, IMAGE_IMPORT_KIND}
         what_if = (_is_what_if(archive) or (archive.get("manifest") or {}).get("kind") in ARCHIVE_KINDS
                    or (archive.get("job") or {}).get("mode") in ARCHIVE_COMMANDS
                    or (not archive and self.mode.currentData() == WHAT_IF_COMMAND))
@@ -1292,15 +1392,15 @@ class DigitalShadowWindow(QMainWindow):
         self.what_if_readouts.setVisible(_is_what_if(archive) and archive.get("status") == "complete" and bool(result))
         self.empty_result.setVisible(not archive)
         self.empty_open.setVisible(not self.controller.busy)
-        self.results.setVisible(bool(archive) and not what_if)
-        self.table_title.setVisible(bool(archive) and not what_if)
+        self.results.setVisible(bool(archive) and not (what_if or images_only))
+        self.table_title.setVisible(bool(archive) and not (what_if or images_only))
         self.table_title.setText("Beam statistics" if preinjector else "Diagnostics")
         self.canvas.hide()
-        self.what_if_spacer.setVisible(bool(archive) and what_if)
+        self.what_if_spacer.setVisible(bool(archive) and (what_if or images_only))
         self.details_toggle.setVisible(bool(archive))
         self.details.setVisible(bool(archive) and self.details_toggle.isChecked())
         self.details_toggle.setText("Request and result details" if preinjector or what_if else "Snapshot, request and result details")
-        self.comparison_source.setVisible(bool(archive) and not (particle or what_if))
+        self.comparison_source.setVisible(bool(archive) and not (particle or what_if or images_only))
         if not archive:
             self.empty_title.setText("Run in progress" if self.controller.busy else "Awaiting a result")
             instructions = {
@@ -1315,7 +1415,7 @@ class DigitalShadowWindow(QMainWindow):
                                     else instructions[self.mode.currentData()])
             self.comparison_hint.hide()
             return
-        if what_if:
+        if what_if or images_only:
             self.comparison_hint.hide()
             return
         for column in (2, 3):
@@ -1429,7 +1529,8 @@ class DigitalShadowWindow(QMainWindow):
                 source = _archive_source(archive)
                 kind = (archive.get("manifest") or {}).get("kind")
                 source = {WHAT_IF_KIND: "QT02 → PRF08 prediction", COMPARE_KIND: "QT02 → PRF08 comparison",
-                          REPLAY_KIND: "QT02 → PRF08 replay"}.get(kind, source)
+                          REPLAY_KIND: "QT02 → PRF08 replay", IMAGE_IMPORT_KIND: "Imported screen images",
+                          PROFILE_KIND: "Screen profile comparison"}.get(kind, source)
                 label = f"{archive['status']} · {source}\n{name}"
             except (ValueError, KeyError, TypeError, OSError) as error:
                 label = f"Unreadable · {directory.name}\n{error}"
@@ -1451,13 +1552,7 @@ class DigitalShadowWindow(QMainWindow):
             summary = _what_if_archive_summary(result)
             self.history_details.setPlainText(summary or json.dumps(archive, indent=2, ensure_ascii=False))
             kind = (archive.get("manifest") or {}).get("kind")
-            particle = kind == PARTICLE_RUN_KIND
-            legacy = (archive["backend"] == "vm" or bool(archive.get("real_evidence_path"))) and bool(archive.get("snapshot_path"))
-            reusable = archive["status"] in ("complete", "partial", "prepared") if particle or _is_what_if(archive) else legacy
-            capture = bool(archive.get("particle_evidence_path") and not archive.get("manifest"))
-            gun_capture = (archive.get("job") or {}).get("mode") == GUN_CAPTURE and bool(archive.get("snapshot"))
-            self.use_inputs_button.setEnabled(not self.controller.busy and (capture or gun_capture or
-                                              (bool(archive.get("request")) and reusable)))
+            self.use_inputs_button.setEnabled(not self.controller.busy and self._can_use_archive_inputs(archive))
             if not self.controller.busy and archive["status"] == "complete" and result:
                 self.import_scan_button.setEnabled(kind == WHAT_IF_KIND)
                 if kind in {WHAT_IF_KIND, *ARCHIVE_KINDS}:
@@ -1481,6 +1576,16 @@ class DigitalShadowWindow(QMainWindow):
         source = self._select_archive_source(zip_file, "Open shadow archive")
         if source:
             self._open_saved(source)
+
+    def _import_profile_images(self):
+        if self.controller.busy:
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Import screen image manifest", self.output_edit.text(), "JSON files (*.json)")
+        if path:
+            try:
+                self.controller.start_profile_image_import(self.output_edit.text(), path)
+            except (ValueError, OSError) as error:
+                self._error(error)
 
     def _import_measurement(self, zip_file=False):
         if not self.import_scan_button.isEnabled():
@@ -1548,6 +1653,20 @@ class DigitalShadowWindow(QMainWindow):
                 if navigate:
                     self.tabs.setCurrentIndex(1)
                 break
+
+    @staticmethod
+    def _can_use_archive_inputs(archive):
+        if not archive:
+            return False
+        if archive.get("particle_evidence_path") and not archive.get("manifest"):
+            return True
+        if (archive.get("job") or {}).get("mode") == GUN_CAPTURE:
+            return bool(archive.get("snapshot"))
+        if not archive.get("request"):
+            return False
+        if (archive.get("manifest") or {}).get("kind") == PARTICLE_RUN_KIND or _is_what_if(archive):
+            return archive["status"] in ("complete", "partial", "prepared")
+        return bool(archive.get("snapshot_path")) and (archive["backend"] == "vm" or bool(archive.get("real_evidence_path")))
 
     def _use_archive_inputs(self):
         archive = self.current_archive

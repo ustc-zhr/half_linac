@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 from typing import Sequence
 
 import numpy as np
@@ -214,7 +215,7 @@ def fit_beam_image(
         )
 
     projection_handler = {
-        "Gaussian fit": _fit_projection,
+        "Gaussian fit": fit_gaussian_projection,
         "RMS moments": _moment_projection,
         "Robust RMS moments": _robust_moment_projection,
     }[resolved_method]
@@ -434,7 +435,10 @@ def _robust_moment_projection(
     )
 
 
-def _fit_projection(axis: np.ndarray, projection: np.ndarray) -> GaussianProjectionFit:
+def fit_gaussian_projection(
+    axis: np.ndarray, projection: np.ndarray, *, fit_offset: bool = True,
+) -> GaussianProjectionFit:
+    """Fit a Gaussian peak, with an optional constant background term."""
     if axis.size == 0 or projection.size == 0:
         return GaussianProjectionFit(
             axis=axis,
@@ -459,7 +463,7 @@ def _fit_projection(axis: np.ndarray, projection: np.ndarray) -> GaussianProject
             error="projection has too few points for Gaussian fitting",
         )
 
-    offset = float(np.min(normalized))
+    offset = float(np.min(normalized)) if fit_offset else 0.0
     signal = normalized - offset
     total = float(np.sum(signal))
     if not np.isfinite(total) or total <= 0.0:
@@ -481,7 +485,12 @@ def _fit_projection(axis: np.ndarray, projection: np.ndarray) -> GaussianProject
     ]
 
     try:
-        popt, _pcov = curve_fit(gaussian, axis, normalized, p0=initial_guess, maxfev=5000)
+        if fit_offset:
+            popt, _pcov = curve_fit(gaussian, axis, normalized, p0=initial_guess, maxfev=5000)
+        else:
+            params, _pcov = curve_fit(partial(gaussian, offset=0.0), axis, normalized,
+                p0=initial_guess[:3], bounds=([0, axis[0], 0], [np.inf, axis[-1], np.inf]), maxfev=5000)
+            popt = (*params, 0.0)
         if not np.all(np.isfinite(popt)) or popt[0] <= 0 or abs(popt[2]) <= 0:
             raise ValueError("Gaussian fit returned invalid beam parameters")
     except (RuntimeError, ValueError, ZeroDivisionError, FloatingPointError) as exc:

@@ -169,6 +169,13 @@ def main(argv=None):
         archived.add_argument("--output-root", type=Path, required=True)
         if name == COMPARE_COMMAND:
             archived.add_argument("--scan", type=Path, required=True, help="Emittance scan directory or ZIP")
+    profiles = commands.add_parser("replay-profiles", help="Compare saved screen images with archived WATCH particles")
+    profiles.add_argument("--particle-run", type=Path, required=True)
+    profiles.add_argument("--image-run", type=Path, required=True)
+    profiles.add_argument("--output-root", type=Path, required=True)
+    profile_import = commands.add_parser("import-profile-images", help="Archive saved camera files and calibration offline")
+    profile_import.add_argument("--input", type=Path, required=True, help="Camera import manifest JSON")
+    profile_import.add_argument("--output-root", type=Path, required=True)
     particle = commands.add_parser("run-model", help="Run the offline HALF particle model")
     particle.add_argument("--request", type=Path, required=True)
     particle.add_argument("--output-root", type=Path, required=True)
@@ -246,6 +253,16 @@ def main(argv=None):
             directory = write_example(args.output_dir, vm=args.vm)
             print(json.dumps({"synthetic": True, "input_dir": str(directory)}, ensure_ascii=False))
             return 0
+        if args.command == "import-profile-images":
+            from half_linac.src.shared.digital_shadow.profile_images import import_profile_images
+            result = import_profile_images(args.input, args.output_root)
+            print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
+            return 0 if result["status"] == "complete" else 2
+        if args.command == "replay-profiles":
+            from half_linac.src.shared.digital_shadow.profile_replay import replay_profiles
+            result = replay_profiles(args.particle_run, args.image_run, args.output_root)
+            print(json.dumps(result, indent=2, ensure_ascii=False, allow_nan=False))
+            return 0 if result["status"] == "complete" else 2
         if args.command == COMPARE_COMMAND:
             from half_linac.src.shared.digital_shadow.emittance_comparison import compare_emittance
             result = compare_emittance(args.prediction, args.scan, args.output_root)

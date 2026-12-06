@@ -16,7 +16,7 @@ def main():
     arguments = sys.argv[2:]
     if not arguments or arguments[0] not in {"replay", "run-vm", "demo-real", "run-real", "run-model", "what-if",
                                               "capture-particle-snapshot", "follow-particle", "capture-gun-voltage", "run-coupled-real",
-                                              "compare-emittance", "replay-what-if"}:
+                                              "compare-emittance", "replay-what-if", "replay-profiles", "import-profile-images"}:
         raise ValueError("Unsupported shadow worker mode")
     if arguments[0] == "replay":
         snapshot_path = Path(arguments[arguments.index("--snapshot") + 1])

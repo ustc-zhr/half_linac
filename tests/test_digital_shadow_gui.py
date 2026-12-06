@@ -157,6 +157,22 @@ def test_fitted_diagnostic_cannot_be_validation(window):
     assert not window.controller.busy
 
 
+def test_displayed_archive_identity_is_independent_of_draft(window, tmp_path):
+    directory = write_example(tmp_path / 'saved', vm=True)
+    archive = window.show_archive(directory)
+    identity = window.archive_identity.text()
+    assert archive['snapshot']['snapshot_id'] in identity
+    assert window.load_result_inputs.isEnabled()
+    window.mode.setCurrentIndex(window.mode.findData('run-model'))
+    window.snapshot_edit.setText('different-draft.json')
+    assert window.archive_identity.text() == identity
+    window.load_result_inputs.click()
+    assert window.mode.currentData() == 'replay'
+    assert window.snapshot_edit.text() == archive['snapshot_path']
+    assert window.archive_identity.text() == identity
+    assert not window.controller.busy
+
+
 def test_reference_and_diagnostics_come_from_model(window):
     window.load_example()
     assert [window.form.reference.itemText(i) for i in range(window.form.reference.count())] == ["QT02", "DMTC1", "PRF06"]
@@ -203,7 +219,7 @@ def test_coupled_request_uses_fresh_upstream_particles_and_saved_vm_inputs(windo
     window.load_request_file(request_path)
     assert window.run_button.text() == "Run coupled model"
     assert "IMPACT-T → ELEGANT" in window.context_label.text()
-    assert "Physical datum pending verification" in window.particle_hint.text()
+    assert "0 mm nominal handoff" in window.particle_hint.text()
     assert not (window.impact_benchmark_row.isHidden() or window.impact_library_row.isHidden())
     assert not window.impact_variant.isHidden()
     assert window.impact_variant.currentData() == IMPACT_NOMINAL
@@ -384,7 +400,7 @@ def test_impact_handoff_survives_request_import_and_archive_replay(window):
     })
     window.refresh_history()
     window.history.setCurrentRow(0)
-    assert "0 mm nominal handoff · Physical datum pending verification" in window.result_banner.text()
+    assert "0 mm nominal handoff" in window.result_banner.text()
     assert f"VM snapshot ID {snapshot_id}" in window.result_banner.text()
     assert window.use_inputs_button.isEnabled()
     window.use_inputs_button.click()
@@ -479,3 +495,45 @@ def test_launcher_half_readonly_entry_and_environment(app, monkeypatch):
     finally:
         window.close()
         app.processEvents()
+
+
+def test_evolution_uses_displayed_archive_and_old_archives_stay_readable(window, app, tmp_path):
+    from PyQt5.QtWidgets import QDialog
+    from half_linac.src.shared.tracking.view import TrackingView
+    directory = write_example(tmp_path / 'plots', vm=True)
+    view = dict(schema='beam_tracking_result_v1', elements=[], stages=[dict(name='ELEGANT', status='complete')],
+                curves={'Beam Size': dict(s=[0, 1], x=[1, 2], y=[2, 3], unit='mm')},
+                screens={'0': dict(name='PRF04', s=1, image=[[1]], extent=[-1, 1, -1, 1],
+                    projections={'X phase space': dict(image=[[2]], extent=[-1, 1, -2, 2],
+                                                       axes=['x (mm)', 'x′ (mrad)'])})})
+    view['screens']['0'].update(sx=1.5, sy=2.5, beam_profiles={
+        'x': dict(status='fitted', sigma_mm=1.2, bin_edges_mm=[-2, -1, 0, 1, 2], counts=[2, 8, 8, 2],
+                  fitted_counts=[2.1, 7.9, 7.9, 2.1], quality=dict(status='usable', usable=True, fit_residual=.01)),
+        'y': dict(status='fit_failed', bin_edges_mm=[-2, 0, 2], counts=[0, 20], error='Too few bins'),
+    })
+    write_runtime_state(directory / 'tracking-view.json', view)
+    manifest = dict(schema='digital_shadow_run_v1', status='prepared', artifacts={})
+    manifest['artifacts']['tracking-view.json'] = file_digest(directory / 'tracking-view.json')
+    write_runtime_state(directory / 'manifest.json', manifest)
+    window.show_archive(directory)
+    window.mode.setCurrentIndex(window.mode.findData('run-model'))
+    assert window.evolution_button.isEnabled()
+    window.evolution_button.click()
+    app.processEvents()
+    dialog = next(d for d in window.findChildren(QDialog) if d.findChildren(TrackingView))
+    viewer = dialog.findChildren(TrackingView)[0]
+    viewer.projection.setCurrentText('X phase space')
+    assert viewer.screen_plot.ax.get_ylabel() == 'x′ (mrad)'
+    assert len(viewer.curve_plot.ax.lines) == 2
+    assert directory.name in dialog.windowTitle()
+    viewer.projection.setCurrentText('X profile')
+    assert viewer.screen_plot.ax.get_ylabel() == 'Particles / bin'
+    assert viewer.screen_plot.ax.lines[0].get_label() == 'Gaussian fit'
+    assert 'RMS (mm): X 1.5 · Y 2.5' in viewer.screen_metrics.text()
+    assert 'Gaussian σ (mm): X 1.2 · Y unavailable' in viewer.screen_metrics.text()
+    viewer.projection.setCurrentText('Y profile')
+    assert 'Too few bins' in viewer.screen_plot.ax.get_title()
+    assert not viewer.screen_plot.ax.lines
+    dialog.close()
+    window.show_archive(write_example(tmp_path / 'old', vm=True))
+    assert not window.evolution_button.isEnabled()

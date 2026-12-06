@@ -250,6 +250,8 @@ def simplify_usedline_segment(
             "MODE": "COORD",
             "DISABLE": "0",
         }
+        runtime_state.pop("tracking_request", None)
+        runtime_state.pop("tracking_beam", None)
         runtime_state["usedline"] = preline
         runtime_state[USEDLINE_CONTEXT_KEY] = {
             "mode": "prewatch",
@@ -354,6 +356,9 @@ def _set_usedline_to_lattice_line(line_name: str, *, success_label: str) -> list
         nonlocal result
         runtime_state["lattice"].pop(PREWATCH_ID, None)
         result = expand_lattice_line(runtime_state["lattice"], line_name)
+        if runtime_state["usedline"] != result:
+            runtime_state.pop("tracking_request", None)
+            runtime_state.pop("tracking_beam", None)
         runtime_state["usedline"] = result
         _set_full_usedline_context(
             runtime,

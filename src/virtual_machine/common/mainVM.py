@@ -59,6 +59,8 @@ from half_linac.src.virtual_machine.lattice_usedline import (
     describe_runtime_usedline,
     infer_usedline_context,
 )
+from half_linac.src.virtual_machine.tracking.jobs import ACTIVE, PENDING, configuration
+from half_linac.src.virtual_machine.tracking.panel import TrackingPanel
 from half_linac.src.virtual_machine.lattice_editor import LatticeElementEditor
 
 
@@ -677,6 +679,12 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
         self._build_sdds_beam_page()
         self.beam_source_stack.addWidget(self.bunched_page)
         self.beam_source_stack.addWidget(self.sdds_page)
+        self.tracking_panel = None
+        if configuration(self.runtime):
+            self.tracking_panel = TrackingPanel(self.runtime, self.beam_source_stack)
+            self.tracking_panel.layout_changed.connect(self._schedule_layout_refresh)
+            self.beam_source_stack.addWidget(self.tracking_panel)
+            self.beam_source_combo.addItem(configuration(self.runtime)["label"], "tracking")
         outer.addWidget(self.beam_source_stack)
         self.verticalLayout_2.addWidget(self.beam_source_group)
 
@@ -775,7 +783,12 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
     def _load_beam_source_fields(self):
         config = load_beam_source_config(self.runtime)
         self.beam_source_config = config
-        self._set_combo_current_data(self.beam_source_combo, config["selected"])
+        selected = config["selected"]
+        if self.tracking_panel and self.runtime.vm.runtime_json.exists():
+            state = read_runtime_state(self.runtime.vm.runtime_json)
+            if state.get(ACTIVE) or state.get(PENDING):
+                selected = "tracking"
+        self._set_combo_current_data(self.beam_source_combo, selected)
         for key, widget in self.bunched_fields.items():
             if key == "random_number_seed":
                 value = config["run_setup"].get(key, "")
@@ -826,16 +839,24 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
 
     def _beam_source_mode_changed(self):
         mode = self.beam_source_combo.currentData()
-        self.beam_source_stack.setCurrentWidget(
-            self.bunched_page if mode == BUNCHED_BEAM else self.sdds_page
-        )
+        tracking = mode == "tracking"
+        action = "Apply Beam Settings"
+        if tracking:
+            action = "Compute upstream" if len(configuration(self.runtime)["stages"]) > 1 else "Run tracking"
+        self.apply_beam_source_button.setText(action)
+        self.reference_label.setVisible(not tracking)
+        self.reference_edit.setVisible(not tracking)
+        pages = {BUNCHED_BEAM: self.bunched_page, SDDS_BEAM: self.sdds_page, "tracking": self.tracking_panel}
+        self.beam_source_stack.setCurrentWidget(pages[mode])
         if hasattr(self, "tabs"):
             self.beam_source_stack.setFixedHeight(self.beam_source_stack.currentWidget().sizeHint().height())
-        self.beam_source_status.setText(
-            "Generated particles from beam and Twiss parameters."
-            if mode == BUNCHED_BEAM
-            else "Particles loaded from an Elegant SDDS file."
-        )
+        if tracking:
+            message = f"Manual upstream calculation · {configuration(self.runtime)['line']}"
+        elif mode == BUNCHED_BEAM:
+            message = "Generated particles from beam and Twiss parameters."
+        else:
+            message = "Particles loaded from an Elegant SDDS file."
+        self.beam_source_status.setText(message)
         self._schedule_layout_refresh()
 
     def _browse_sdds_beam(self):
@@ -854,11 +875,15 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
             self._notify("Return to a full or predefined usedline before editing the beam source.")
             return
         try:
+            if self.beam_source_combo.currentData() == "tracking":
+                token = self.tracking_panel.submit_job()
+                self._notify(f"Submitted upstream job {token[:8]}")
+                return
             self.beam_source_config = apply_beam_source_config(
                 self.runtime,
                 self._collect_beam_source_config(),
             )
-        except (BeamSourceError, OSError) as exc:
+        except (ValueError, OSError) as exc:
             self.beam_source_status.setText(f"Invalid settings: {exc}")
             self._notify(f"Beam settings were not applied: {exc}")
             return
@@ -881,7 +906,13 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
         self.beam_source_combo.setEnabled(editable)
         self.beam_source_stack.setEnabled(editable)
         self.reference_edit.setEnabled(editable)
-        self.apply_beam_source_button.setEnabled(editable)
+        can_apply = editable
+        if self.tracking_panel:
+            state = getattr(self, "_model_state", None) or {}
+            available = self.tracking_panel.refresh(state, self._observation.get("phase"))
+            if self.beam_source_combo.currentData() == "tracking":
+                can_apply = editable and available and self._is_running("vm")
+        self.apply_beam_source_button.setEnabled(can_apply)
         if handoff:
             self.beam_source_status.setText("Segment handoff (pre.bun) — return to a full usedline to edit.")
 
@@ -1003,6 +1034,7 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
         self.setStyleSheet("")
         self.setStyleSheet(build_mainvm_theme(palette) + """
 QLabel { border: none; background: transparent; font-size: 11px; }
+QWidget#trackingStatus { background: transparent; }
 QTreeWidget, QPlainTextEdit, QTabWidget::pane {
     background: %(input_bg)s; color: %(input_fg)s; border: 1px solid %(input_border)s;
     font-size: 11px;

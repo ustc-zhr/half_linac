@@ -3,13 +3,21 @@
 The HALF and IRFEL VM GUIs share an English observation workbench. Launch the
 Virtual Accelerator from Control Room as before. Start softIOC, then the VM.
 `Process Running` describes the IOC supervisor process; it is not a PV readiness
-claim. `Ready` requires a completed Elegant calculation from this GUI session.
+claim. `Ready` identifies a completed calculation from this GUI session.
 
 Select devices in the searchable list or beamline. The beamline supports mouse
 wheel zoom and toolbar pan/home. Selection identifies a usedline occurrence,
 including repeated elements. Device parameters are read-only. Beam source,
 usedline, segment and error controls are in separate sidebar tabs. A segment
 handoff continues to lock beam-source editing.
+
+The screen selector also offers X/Y phase space and time–energy projections for
+new runs. **Export run…** saves the displayed calculation, raw outputs, logs,
+inputs and upstream dependencies to a checksummed ZIP in the background. Runs
+are retained in `.vm-workbench/runs/`; automatic retention is not yet enabled.
+Old plot-only observations require a new calculation to obtain raw artifacts.
+See [shared tracking and portable archives](DT/SHARED_TRACKING_RUNTIME.md) for
+the result contract, DT viewer, export layout and offline verification commands.
 
 The center **Beam Parameters** plot offers Orbit (mm), beta functions (m),
 dispersion (m), tracked RMS Beam Size (mm), Orbit Angle and RMS Divergence (mrad),
@@ -43,8 +51,8 @@ Closing the window stops only processes started by that window, asynchronously.
 
 ## Observation contract
 
-`common/start_VM.py` hashes the canonical live runtime JSON and freezes each new
-input into `.vm-workbench/input.json` next to that JSON. The frozen input enables
+`common/start_VM.py` hashes the effective runtime input. The default ELEGANT path freezes each new
+input into `.vm-workbench/input.json` next to the live runtime JSON. The frozen input enables
 `run_setup.sigma = %s.sig`; the live configuration and PV mappings are unchanged.
 Changes arriving during a calculation are coalesced into the next latest version.
 A failed version is retried after a new input change or VM restart.
@@ -66,8 +74,29 @@ Run `python3 -m unittest discover -s tests -p 'test_vm_workbench*.py'` with the
 repository's `half_linac` Python environment to include offscreen GUI checks.
 Also run `python3 -m compileall src/virtual_machine`, `bash scripts/check.sh`, and
 `python3 scripts/smoke_gui_layouts.py virtual_machine virtual_machine_irfel`.
-No test starts an IOC, Elegant or a live PV operation. Runtime acceptance still
-requires a manual VM session: adjust a beam setting, verify the pending/ready
-transition and refreshed curves/screens, and check the existing consumer apps
-receive their diagnostic PVs. Beam Size becomes available after a new successful
+The workbench unit tests run offline. For an interactive check, adjust a beam setting,
+verify the pending/ready transition and refreshed curves/screens, and check the
+consumer apps receive their diagnostic PVs. Beam Size becomes available after a new successful
 run produces sigma output.
+
+## HALF staged tracking
+
+Start the virtual IOC and VM, select the full `ALL_MAIN` line, then choose **Beam Source → IMPACT-T → ELEGANT**. Select the P0 benchmark and IMPACT-T library directories. The panel also accepts the existing `HALF_IMPACT_BENCHMARK` and `HALF_IMPACT_LIB_DIR` environment defaults.
+
+Click **Compute upstream** for the P0 nominal case. For an altered case, enable **Custom working point** and enter the gun voltage magnitude in kV, all five coil currents in A, or both. The five currents use the HALF measured excitation curves. Editing saves a local draft. Submission freezes the inputs and starts one cancellable job. The current beam continues to drive the VM during the calculation. Once the new beam is ready, the VM tracks the latest downstream settings and switches the active beam after successful diagnostic publication. Select **Generated Bunch** or **SDDS Beam** and apply to leave staged tracking.
+
+The nominal handoff sends particles from IMPACT-T plane 264 at 9.2994809 m to `ALL_MAIN / C#1 entrance`. IMPACT-T includes the last 100 mm of drift. ELEGANT applies zero additional drift and uses the exported charge, reference momentum and absolute clock. The mechanical reference remains provisional. [Physics and regression reference](DT/IMPACT_ELEGANT_DIGITAL_SHADOW_HANDOFF_20261119.md)
+
+Stage archives, cached beam references and job status live under `.vm-workbench/tracking/`. The effective VM input version includes the active beam. Pending jobs and drafts have a separate identity. Repeated submissions verify each stage's input dependencies and cached beam. Changing a downstream magnet tracks with the active beam immediately. After restart the worker checks the active beam metadata and particle checksum before tracking.
+
+### Adding an engine
+
+Add an adapter module under `src/virtual_machine/tracking/` and use its module name as the stage `kind` in the machine's `virtual_machine.json`. List the stages in beam order with their start and end boundary IDs. A stage's optional `resources` map accepts repository-relative paths, absolute paths or a single `$ENV_NAME` per resource. The panel uses the same path rules for overrides. Submission stores the resolved paths for the worker. The HALF entry is a two-stage example. Each adapter provides the following interfaces.
+
+| Interface | Responsibility |
+| --- | --- |
+| `describe(spec, config, runtime)` | Declare the entrance and exit beam contracts and supported terminal diagnostics. A source can generate its own beam. Each physical handoff has a machine, versioned lattice, line, element occurrence, edge, clock and particle or moment representation. |
+| `fingerprint(stage, settings, context)` | For stages producing a reusable beam, identify every effective setting, resource, executable/model and calibration version used. Return `None` when deterministic reuse is unavailable. |
+| `run(stage, context, directory, settings, beam)` | Run in the supplied private directory, observe cancellation, and return an `Output`. Intermediate stages save a validated `BeamState6D` archive. A terminal stage supplies workbench data and readings keyed by device, channel and unit for `context.targets`. The VM handles PV publication. |
+
+Adapters may expose parameter fields, validation and working-point summaries to the existing panel. Test a new engine with its physical reference case and validate every adjacent interface. Fast contract and job tests are in `tests/test_vm_tracking_chain.py`. The faster replay test uses `HALF_VM_TRACKING_REPLAY=1` to check cancellation, damaged archives and replacement of the injector stage. Full HALF acceptance uses private loopback CA ports, the external P0 resources and both real executables. Run it with `HALF_VM_FULL_TRACKING=1 python scripts/repo_python.py -m pytest -q tests/test_vm_tracking_acceptance.py` in the configured HALF environment.

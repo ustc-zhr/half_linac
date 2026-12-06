@@ -251,7 +251,11 @@ def _run_child(app_name: str) -> None:
 
     if app_name in {"virtual_machine", "virtual_machine_irfel"}:
         expected_reference = "p_central" if app_name == "virtual_machine" else "p_central_mev"
-        if window.beam_source_combo.currentData() not in {"bunched_beam", "sdds_beam"}:
+        sources = {"bunched_beam", "sdds_beam"}
+        if app_name == "virtual_machine":
+            sources.add("tracking")
+        options = {window.beam_source_combo.itemData(i) for i in range(window.beam_source_combo.count())}
+        if options != sources or window.beam_source_combo.currentData() not in sources:
             raise AssertionError(f"{app_name} did not load a valid beam source mode.")
         if window.beam_reference_key != expected_reference:
             raise AssertionError(f"{app_name} displayed the wrong reference momentum parameter.")

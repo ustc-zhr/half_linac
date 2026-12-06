@@ -19,8 +19,10 @@ from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QTabW
     QScrollArea, QTreeWidget, QTreeWidgetItem, QLineEdit, QLabel, QComboBox, QPlainTextEdit,
     QToolButton, QSizePolicy, QPushButton, QGroupBox, QBoxLayout, QFrame, QHeaderView, QAbstractItemView,
     QCheckBox)
-from matplotlib.figure import Figure
-from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg, NavigationToolbar2QT
+from half_linac.src.shared.tracking.view import (
+    Plot, PlotToolbar, PROJECTIONS, draw_curve, draw_screen, gaussian_width_summary, screen_summary,
+)
+from half_linac.src.shared.tracking.export_button import ExportRunButton
 
 from half_linac.src.shared.runtime_state import read_runtime_state
 from half_linac.src.virtual_machine.beam_source import bootstrap_runtime_state
@@ -44,38 +46,6 @@ def _format_completed_at(value):
     except (TypeError, ValueError):
         return ''
 
-
-class PlotToolbar(NavigationToolbar2QT):
-    toolitems = tuple(item for item in NavigationToolbar2QT.toolitems
-                      if item[0] in ('Home', 'Pan', 'Zoom', 'Save'))
-
-
-class Plot(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        self.figure = Figure(figsize=(4, 3), tight_layout=True)
-        self.canvas = FigureCanvasQTAgg(self.figure)
-        self.ax = self.figure.add_subplot(111)
-        self.toolbar = PlotToolbar(self.canvas, self, coordinates=False)
-        self.toolbar.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        layout.addWidget(self.toolbar)
-        layout.addWidget(self.canvas, 1)
-        self.setMinimumSize(180, 150)
-
-    def theme(self, dark):
-        bg, fg = ('#10171c', '#d7e2ea') if dark else ('#fffdf9', '#314049')
-        self.figure.set_facecolor(bg)
-        self.ax.set_facecolor(bg)
-        self.ax.tick_params(colors=fg, labelsize=8)
-        self.ax.xaxis.label.set_color(fg)
-        self.ax.yaxis.label.set_color(fg)
-        self.ax.title.set_color(fg)
-        for spine in self.ax.spines.values():
-            spine.set_color(fg)
-        self.toolbar.setStyleSheet(f'QToolButton {{ color: {fg}; background: {bg}; border: none; padding: 4px; font-size: 11px; }} QToolButton:checked {{ background: #35766c; }}')
-        self.canvas.draw_idle()
 
 
 def load_observation(runtime_json, initial_state=None):
@@ -159,6 +129,9 @@ class WorkbenchMixin:
         self.status_panel.setMinimumHeight(54)
         self.status_panel.setMaximumHeight(80)
         summary_layout.addWidget(self.status_panel)
+        if self.tracking_panel:
+            self.tracking_panel.form.removeWidget(self.tracking_panel.status_widget)
+            summary_layout.addWidget(self.tracking_panel.status_widget)
         outer.addWidget(summary)
         self.body_splitter = QSplitter(Qt.Vertical)
         self.body_splitter.setHandleWidth(8)
@@ -234,7 +207,14 @@ class WorkbenchMixin:
             widget.setTitle('')
             widget.setObjectName('configurationPage')
             scroll.setWidget(container)
-            self.tabs.addTab(scroll, label)
+            if widget is self.beam_source_group:
+                beam_page = QWidget()
+                beam_page_layout = QVBoxLayout(beam_page)
+                beam_page_layout.setContentsMargins(0, 0, 0, 0)
+                beam_page_layout.addWidget(scroll, 1)
+                self.tabs.addTab(beam_page, label)
+            else:
+                self.tabs.addTab(scroll, label)
         # Preserve each field/label pairing while adapting the old wide forms.
         grid = self.bunched_page.layout()
         pairs = []
@@ -277,7 +257,7 @@ class WorkbenchMixin:
         bg.addWidget(self.beam_source_status, 1, 0, 1, 2)
         bg.addWidget(self.reference_label, 2, 0, 1, 2)
         bg.addWidget(self.reference_edit, 3, 0, 1, 2)
-        self.beam_source_group.layout().addWidget(self.apply_beam_source_button)
+        beam_page_layout.addWidget(self.apply_beam_source_button)
         self.beam_source_group.layout().insertLayout(0, bg)
         self._compact_configuration_pages()
         self._beam_source_mode_changed()
@@ -312,10 +292,14 @@ class WorkbenchMixin:
         self.screen_metrics = QLabel('Unavailable: no simulation result')
         self.screen_metrics.setWordWrap(True)
         screen_header = QHBoxLayout()
-        screen_title = QLabel('Screen')
-        screen_title.setProperty('role', 'cardTitle')
-        screen_header.addWidget(screen_title)
+        self.screen_projection = QComboBox()
+        self.screen_projection.addItems(PROJECTIONS)
+        self.screen_choice.setToolTip('Screen / diagnostic location')
+        for combo, length in ((self.screen_choice, 5), (self.screen_projection, 10)):
+            combo.setMinimumContentsLength(length)
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         screen_header.addWidget(self.screen_choice, 1)
+        screen_header.addWidget(self.screen_projection, 2)
         sl.addLayout(screen_header)
         sl.addWidget(self.screen_plot, 1)
         sl.addWidget(self.screen_metrics)
@@ -329,6 +313,9 @@ class WorkbenchMixin:
         self.result_status.setWordWrap(True)
         result_row = QHBoxLayout()
         result_row.addWidget(self.result_status, 1)
+        self.export_run_button = ExportRunButton(lambda: (self._result or {}).get('archive'))
+        self.export_run_button.setStyleSheet('min-height: 24px; padding: 3px 10px;')
+        result_row.addWidget(self.export_run_button)
         self.log_toggle = QToolButton()
         self.log_toggle.setText('Show Log')
         self.log_toggle.setCheckable(True)
@@ -357,6 +344,7 @@ class WorkbenchMixin:
         self.emittance_type.currentTextChanged.connect(self._draw_curve)
         self.emittance_corrected.toggled.connect(self._draw_curve)
         self.screen_choice.currentIndexChanged.connect(self._draw_screen)
+        self.screen_projection.currentIndexChanged.connect(self._draw_screen)
         self._apply_theme()
         self._draw_curve()
         self._draw_screen()
@@ -468,28 +456,17 @@ class WorkbenchMixin:
         self.curve_choice.setToolTip(tooltip)
         self.curve_plot.setToolTip(tooltip)
 
-        def plot_curve(curve, baseline=False):
-            labels = curve.get('labels', ['X', 'Y'])
-            for index, (key, color) in enumerate((('x', '#45bfa9'), ('y', '#609fea'))):
-                if key in curve:
-                    label = labels[index] + (' baseline' if baseline else '')
-                    ax.plot(curve['s'], curve[key], '--' if baseline else '-',
-                            color=color, label=label)
-            ax.set_ylabel(f"{name} ({curve['unit']})")
-            ax.legend(fontsize=8)
-            ax.grid(alpha=.15)
-
         data = (self._result or {}).get('curves', {}).get(name, {'error': 'No simulation result'})
         if 'error' in data:
             ax.set_title('Unavailable: ' + data['error'], fontsize=9, wrap=True)
         else:
-            plot_curve(data)
+            draw_curve(ax, name, data)
         if self._selected_index is not None and self._selected_index < len(self._elements):
             ax.axvline(self._elements[self._selected_index]['s'], color='#b79964', linestyle=':')
         if hasattr(self, 'magnet_panel'):
             baseline = self.magnet_panel.baseline_curve(name)
             if baseline and 'error' not in baseline:
-                plot_curve(baseline, baseline=True)
+                draw_curve(ax, name, baseline, baseline=True)
         ax.set_xlabel('s (m)')
         self.curve_plot.toolbar.update()
         self.curve_plot.toolbar.push_current()
@@ -499,18 +476,13 @@ class WorkbenchMixin:
         ax = self.screen_plot.ax
         ax.clear()
         screen = (self._result or {}).get('screens', {}).get(self.screen_choice.currentData(), {})
-        if 'image' in screen:
-            ax.imshow(screen['image'], extent=screen['extent'], origin='lower', aspect='equal', cmap='viridis')
-            self.screen_metrics.setText(f"Centroid (mm): {screen['cx']:.4g}, {screen['cy']:.4g}\n"
-                                        f"RMS (mm): {screen['sx']:.4g}, {screen['sy']:.4g}")
-        else:
-            self.screen_metrics.setText('Unavailable: ' + screen.get('error', 'No screen output'))
+        draw_screen(ax, screen, self.screen_projection.currentText())
+        summary = screen_summary(screen)
         if hasattr(self, 'magnet_panel'):
             comparison = self.magnet_panel.screen_comparison(self.screen_choice.currentData(), screen)
             if comparison:
-                self.screen_metrics.setText(comparison)
-        ax.set_xlabel('x (mm)')
-        ax.set_ylabel('y (mm)')
+                summary = '\n'.join(filter(None, (comparison, gaussian_width_summary(screen))))
+        self.screen_metrics.setText(summary)
         self.screen_plot.toolbar.update()
         self.screen_plot.toolbar.push_current()
         self.screen_plot.theme(self.current_theme == 'dark')

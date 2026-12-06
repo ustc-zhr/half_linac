@@ -2,6 +2,8 @@
 
 分析器使用 [WP2-01 协议与样本清单](README.md)以及合成或已归档的 QT02 → PRF06 数据。标定和验证通过两次独立命令执行。运行需要仓库 Python 环境和 `jsonschema`。
 
+需要同时查看 VM/DT 多工况回归、交接待核证据与诊断定义时，可使用[统一离线核验报告](../physics_validation/README.md)。该入口只调用冻结后的 evaluate，不隐式拟合或修改此协议。
+
 ```bash
 python3 scripts/analyze_wp2_01.py fit <protocol.json> <sample-manifest.json> --output <frozen.json>
 python3 scripts/analyze_wp2_01.py evaluate <protocol.json> <sample-manifest.json> \

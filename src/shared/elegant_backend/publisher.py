@@ -176,6 +176,10 @@ def reconcile_watch_scalar_sources(
 
 
 class VmPublisher:
+    def publish_value(self, pv_name, value, *, label):
+        """Confirm a prepared VM diagnostic before its input version becomes Ready."""
+        return self._publish_one_best_effort(label=label, pv_name=pv_name, value=value, wait=True)
+
     def publish_bpms(self, plan: VmPublishPlan, bpmcen_path: str | Path) -> bool:
         bpm = _load_bpm_centroids_from_sdds(Path(bpmcen_path))
         spec_by_id = {spec.element_id: spec for spec in plan.bpm_specs}
@@ -405,7 +409,7 @@ class VmPublisher:
             print(f"{label} publish skipped: {exc}")
             return False
 
-        if result in (None, False):
+        if result != 1:
             print(f"{label} publish incomplete: PV write was not confirmed for {pv_name}.")
             return False
         return True

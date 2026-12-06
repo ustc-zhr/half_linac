@@ -515,7 +515,7 @@ class MagnetPanel(QWidget):
             return None
         base = self.baseline.result.get('screens', {}).get(key, {})
         rows = ['Metric (mm) | Current | Baseline | Δ']
-        for label, name in (('Cx', 'cx'), ('Cy', 'cy'), ('σx', 'sx'), ('σy', 'sy')):
+        for label, name in (('Cx', 'cx'), ('Cy', 'cy'), ('RMS X', 'sx'), ('RMS Y', 'sy')):
             current, reference = screen.get(name), base.get(name)
             if current is None or reference is None:
                 rows.append(f'{label}: Unavailable')

@@ -306,3 +306,23 @@ def test_coupled_uses_current_upstream_and_prefrozen_snapshot(model, engine, ent
     assert (manifest_path.parent / "upstream/current-run.json").is_file()
     assert (manifest_path.parent / "result.json").exists() == (downstream_outcome == "complete")
     assert reported[-1].startswith("ELEGANT · Tracking")
+
+
+def test_complete_export_reopens_after_source_is_removed(model, engine, tmp_path):
+    import shutil
+    import zipfile
+    from half_linac.src.shared.tracking.archive import export_run, verify_package
+    result = run_particle_model(model, ParticleModelRequest(), tmp_path / 'runs')
+    original = Path(result['run_dir'])
+    archive = read_archive(original)
+    assert archive['tracking_view']['schema'] == 'beam_tracking_result_v1'
+    package = export_run(original, tmp_path / 'export.zip')
+    shutil.rmtree(original)
+    destination = tmp_path / 'relocated'
+    with zipfile.ZipFile(package) as zipped:
+        zipped.extractall(destination)
+    restored = verify_package(destination)
+    assert read_archive(restored)['tracking_view'] == archive['tracking_view']
+    (restored / 'tracking-view.json').write_text('{}')
+    with pytest.raises(ValueError, match='integrity'):
+        read_archive(restored)

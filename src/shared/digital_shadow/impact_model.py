@@ -132,10 +132,12 @@ def apply_dc_gun_voltage(impact, voltage_kv):
             "unscaled_axis_integral_kv": reference_kv, "field_scale": scale}
 
 
-def _wait_for_impact(process, log_path, deadline, progress):
+def _wait_for_impact(process, log_path, deadline, progress, stop_requested=None):
     pending = ""
     with log_path.open(encoding="utf-8", errors="replace") as log:
         while True:
+            if stop_requested is not None and stop_requested():
+                raise KeyboardInterrupt
             remaining = deadline - monotonic() if deadline is not None else None
             if remaining is not None and remaining <= 0:
                 raise TimeoutError(f"IMPACT-T exceeded its tracking timeout. See {log_path}")
@@ -151,7 +153,7 @@ def _wait_for_impact(process, log_path, deadline, progress):
                         progress(f"Tracking · step {step} · t = {time_ns:.3f} ns")
 
 
-def run_impact(directory, library_dir, *, timeout_s=None, progress=None):
+def run_impact(directory, library_dir, *, timeout_s=None, progress=None, stop_requested=None):
     impact = directory / "impact"
     _require(library_dir.is_dir(), f"IMPACT-T library directory does not exist: {library_dir}")
     engine = directory / "ImpactTexe"
@@ -164,7 +166,7 @@ def run_impact(directory, library_dir, *, timeout_s=None, progress=None):
         process = subprocess.Popen([engine], cwd=impact, env=env, stdin=subprocess.DEVNULL, stdout=log,
                                    stderr=subprocess.STDOUT)
         try:
-            code = _wait_for_impact(process, log_path, deadline, progress)
+            code = _wait_for_impact(process, log_path, deadline, progress, stop_requested)
         finally:
             if process.poll() is None:
                 process.terminate()
@@ -255,7 +257,7 @@ def load_impact_reference(benchmark, working_point):
     return read_runtime_state(handoff_path), load_beam_state(beam_path)
 
 
-def run_preinjector(request, output_root, *, progress=None, directory=None, prepare_only=False, context=None):
+def run_preinjector(request, output_root, *, progress=None, directory=None, prepare_only=False, context=None, stop_requested=None):
     from .particle_model import PARTICLE_RUN_KIND, _artifacts, downstream_sources, downstream_state
 
     if directory is None:
@@ -336,7 +338,8 @@ def run_preinjector(request, output_root, *, progress=None, directory=None, prep
                     "run_dir": str(directory)}
         label = "Tracking P0 working point" if variant == IMPACT_NOMINAL else f"Tracking {IMPACT_VARIANT_LABELS[variant]}"
         progress(label if voltage is None else f"{label} · DC gun {voltage:g} kV")
-        run_impact(directory, library_dir, timeout_s=request.model_timeout_s, progress=progress)
+        options = {"stop_requested": stop_requested} if stop_requested is not None else {}
+        run_impact(directory, library_dir, timeout_s=request.model_timeout_s, progress=progress, **options)
         ensure_impact_finished(impact)
         progress("Exporting native-plane beam")
         detail = frozen.provenance.detail

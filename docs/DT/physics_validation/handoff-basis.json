@@ -1,0 +1,46 @@
+{
+  "schema": "half_handoff_basis_v1",
+  "revision": "2026-12-05",
+  "nominal": {
+    "physical_screen_id": 264,
+    "rf_end_z_m": 9.1994809,
+    "native_z_m": 9.2994809,
+    "drift_in_impact_m": 0.1,
+    "extra_drift_m": 0
+  },
+  "downstream": {
+    "line": "ALL_MAIN",
+    "element": "C",
+    "occurrence": 1,
+    "edge": "entrance",
+    "distance_to_BL01A_m": 0.5
+  },
+  "offset_definition": "Delta = D - 0.5 m - 0.1 m - delta_RF; positive downstream",
+  "historical_review": "../IMPACT_ELEGANT_DIGITAL_SHADOW_HANDOFF_20261119.md",
+  "requirements": [
+    {
+      "id": "mechanical_datum",
+      "status": "deferred",
+      "detail": "按用户 2026-12-05 指示忽略交接机械偏移，沿用 0 mm 额外漂移；不移动 IMPACT-T 输出面。历史 +0.7 mm 不作为修正或当前待核定项。",
+      "evidence": []
+    },
+    {
+      "id": "field_map_registration",
+      "status": "deferred",
+      "detail": "末端 RF 场图与法兰的 delta_RF 对应属于同一交接机械偏移问题，按用户指示不纳入当前待核定项；保留现有场图坐标和数值接法。",
+      "evidence": []
+    },
+    {
+      "id": "rf_clock",
+      "status": "deferred",
+      "detail": "用户于 2026-12-05 明确暂不考虑模拟与真实机器的相位对齐；保留模拟内部时间/相位约定检查。",
+      "evidence": []
+    },
+    {
+      "id": "diagnostic_planes",
+      "status": "pending",
+      "detail": "确认 ICT/BPM/屏幕有效测量面、坐标方向及标定，区分设备引线标注位置与有效物理面。",
+      "evidence": []
+    }
+  ]
+}

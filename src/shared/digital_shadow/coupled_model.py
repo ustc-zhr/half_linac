@@ -153,6 +153,10 @@ def run_coupled(context, request, output_root, *, progress=None, prepare_only=Fa
             capture_evidence_path=str(directory / EVIDENCE_FILE) if binding else None)
         tracked = run_downstream(context, downstream_request, downstream)
         active["status"] = tracked["status"]
+        if (downstream / "tracking-view.json").is_file():
+            view = read_runtime_state(downstream / "tracking-view.json")
+            view["stages"] = [dict(name=name, status=stage["status"]) for name, stage in stages.items()]
+            write_runtime_state(directory / "tracking-view.json", view)
         end_particles = _end_particles(downstream / "elegant/tracking.cen")
         active = None
         manifest["input_hash"] = digest({"request": archived_request.as_metadata(), "snapshot_sha256": snapshot_sha256,
@@ -182,7 +186,7 @@ def run_coupled(context, request, output_root, *, progress=None, prepare_only=Fa
         manifest["finished_at"] = datetime.now(timezone.utc).isoformat()
         names = ("request.json", "machine_snapshot.json", "model_snapshot.json", "result.json", EVIDENCE_FILE,
                  "applied_inputs.json", "input_diff.json", "downstream/tracking.lte",
-                 "upstream/manifest.json", "downstream/manifest.json")
+                 "upstream/manifest.json", "downstream/manifest.json", "tracking-view.json")
         manifest["artifacts"] = {name: file_digest(directory / name) for name in names if (directory / name).is_file()}
         write_runtime_state(manifest_path, manifest)
     return {**result, "run_dir": str(directory)}

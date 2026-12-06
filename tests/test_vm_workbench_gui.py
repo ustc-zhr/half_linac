@@ -3,6 +3,7 @@ import os
 import sys
 import time
 import tempfile
+from dataclasses import replace
 import unittest
 from concurrent.futures import Future
 from pathlib import Path
@@ -60,6 +61,62 @@ class WorkbenchGuiTests(unittest.TestCase):
             window.log_toggle.setChecked(True)
             self.assertFalse(window.textEdit.isHidden())
             window.close()
+
+    def test_tracking_controls_draft_manual_submit_and_cancel(self):
+        from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state
+        from half_linac.src.virtual_machine.beam_source import bootstrap_runtime_state
+        from half_linac.src.virtual_machine.tracking.panel import TrackingPanel
+
+        window = self.make_window()
+        window.beam_source_combo.setCurrentIndex(window.beam_source_combo.findData("tracking"))
+        self.assertEqual(window.apply_beam_source_button.text(), "Compute upstream")
+        self.assertIs(window.beam_source_stack.currentWidget(), window.tracking_panel)
+        self.assertFalse(window.reference_edit.isVisible())
+        self.assertFalse(window.beam_source_group.isAncestorOf(window.apply_beam_source_button))
+        with tempfile.TemporaryDirectory() as tmp:
+            live = Path(tmp) / "runtime.json"
+            runtime = replace(window.runtime, vm=replace(window.runtime.vm, runtime_json=live))
+            state = bootstrap_runtime_state(runtime)
+            write_runtime_state(live, state)
+            panel = TrackingPanel(runtime)
+            self.addCleanup(panel.close)
+            self.assertTrue(panel.edits['0', 'gun_kv'].isHidden())
+            self.assertTrue(panel.resources_toggle.isChecked())
+            panel.edits["0", "benchmark"].setText(tmp)
+            panel.edits["0", "library"].setText(tmp)
+            panel.overrides["0"].setChecked(True)
+            self.assertFalse(panel.edits['0', 'gun_kv'].isHidden())
+            panel.edits["0", "gun_kv"].setText("120")
+            panel.save_draft()
+            self.assertNotIn("tracking_request", read_runtime_state(live))
+            token = panel.submit_job()
+            frozen = read_runtime_state(live)
+            self.assertEqual(frozen["tracking_request"]["settings"]["0"]["gun_kv"], "120")
+            self.assertFalse(panel.refresh(frozen))
+            self.assertIn(token[:8], panel.pending.text())
+            panel.cancel_job()
+            self.assertTrue(panel.refresh(read_runtime_state(live)))
+            restored = TrackingPanel(runtime)
+            self.addCleanup(restored.close)
+            self.assertEqual(restored.edits["0", "gun_kv"].text(), "120")
+            restored.overrides["0"].setChecked(False)
+            self.assertNotIn("gun_kv", restored.settings()["0"])
+            self.assertTrue(restored.edits['0', 'gun_kv'].isHidden())
+        other = self.make_window("irfel")
+        self.assertEqual(other.beam_source_combo.findData("tracking"), -1)
+
+    def test_upstream_status_updates_while_other_source_is_selected(self):
+        window = self.make_window()
+        panel = window.tracking_panel
+        window._model_state = {'control': {}, 'tracking_beam': {'id': 'active1234', 'settings': {}},
+                               'tracking_request': {'id': 'pending5678', 'settings': {}}}
+        window.tabs.setCurrentIndex(0)
+        window._refresh_beam_source_availability()
+        self.app.processEvents()
+        self.assertIn('active12', panel.active.text())
+        self.assertIn('pending5', panel.pending.text())
+        self.assertTrue(panel.active.isVisible())
+        self.assertTrue(panel.cancel.isEnabled())
 
     def test_parameter_selection_scalar_baseline_and_emittance_modes(self):
         window = self.make_window()

@@ -224,6 +224,8 @@ def apply_beam_source_config(runtime, raw_config: Mapping[str, Any]) -> dict[str
 
 
     def apply(runtime_state: dict[str, Any]) -> bool:
+        runtime_state.pop("tracking_request", None)
+        runtime_state.pop("tracking_beam", None)
         runtime_state[BEAM_SOURCE_CONFIG_KEY] = copy.deepcopy(config)
         apply_preferred_beam_source(runtime_state["control"], config)
         return True
