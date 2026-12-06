@@ -7,6 +7,7 @@ from tempfile import NamedTemporaryFile
 import numpy as np
 
 from half_linac.src.shared.machine_profile import load_profile
+from half_linac.src.shared.machine_profile.loader import machine_root
 from half_linac.src.shared.machine_profile.resolver import resolve_channel
 from half_linac.src.shared.machine_state import SampleQuality, StateClass, matches_replay_profile
 from half_linac.src.shared.solenoid_calibration import default_calibration_path, load_calibrations
@@ -16,7 +17,7 @@ from .session import file_digest
 
 
 MAP_NAME = "1T2.T7"
-FIELD_DIR = Path(__file__).resolve().parents[3] / "docs/DT/solenoid"
+FIELD_DIR = machine_root("half") / "field_maps" / "solenoid"
 # Nominal centers in beamline coordinates (cm), as in CombineSolenoid.m.
 COILS = {
     "SS01": ("SHORT3.T7", 40), "SS02": ("SHORT3.T7", 92), "SM01": ("MIDDLE3.T7", 131),

@@ -40,7 +40,7 @@ V1 提供两种只读操作。**单次捕获**记录一个真机工作点，用�
 
 ### 螺线管场型与 P0 离线复核（2026-12-03）
 
-两份 T7 都给出了二维柱坐标场 Br、Bz。按原 MATLAB 脚本，对每种场型用同一个轴上 Bz 最大值归一化两个分量，再乘以该线圈的峰值，平移到束线坐标中的中心，最后逐点求和。原脚本输出 PARMELA 所用的 `SOLENOID.T7`。下表是复现 P0 的**模型名义值**。[组合脚本](solenoid/CombineSolenoid.m) · [短螺场型](solenoid/SHORT3.T7) · [中螺场型](solenoid/MIDDLE3.T7)
+两份 T7 都给出了二维柱坐标场 Br、Bz。按原 MATLAB 脚本，对每种场型用同一个轴上 Bz 最大值归一化两个分量，再乘以该线圈的峰值，平移到束线坐标中的中心，最后逐点求和。原脚本输出 PARMELA 所用的 `SOLENOID.T7`。下表是复现 P0 的**模型名义值**。[组合脚本](../../configs/machines/half/field_maps/solenoid/CombineSolenoid.m) · [短螺场型](../../configs/machines/half/field_maps/solenoid/SHORT3.T7) · [中螺场型](../../configs/machines/half/field_maps/solenoid/MIDDLE3.T7)
 
 | 线圈 | 场型 | 模型中心 z（cm） | 名义单线圈峰值（G） |
 | --- | --- | ---: | ---: |
