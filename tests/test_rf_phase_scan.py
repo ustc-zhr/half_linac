@@ -916,6 +916,55 @@ def test_rf_phase_scan_window_starts_and_reviews_frame_selection(monkeypatch):
     window.close()
 
 
+def test_energy_match_settings_validate_and_keep_drafts_until_applied(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("HALF_LINAC_MACHINE_ID", "half")
+    monkeypatch.setenv("HALF_LINAC_CONTROL_BACKEND", "vm")
+    from PyQt5.QtWidgets import QApplication, QDialogButtonBox, QMessageBox
+    from half_linac.src.apps.rf_phase_scan.main import RFPhaseScanWindow
+
+    app = QApplication.instance() or QApplication([])
+    window = RFPhaseScanWindow()
+    dialog = window.auto_tune_settings_dialog
+    buttons = dialog.findChild(QDialogButtonBox)
+    initial = window._auto_tune_settings_values()
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, text: warnings.append(text))
+
+    def edit_and_apply():
+        dialog.show()
+        window.auto_tune_min_fit_r_squared.setValue(0.85)
+        window.auto_tune_lock_trigger.setValue(0.1)
+        window.auto_tune_center_tolerance.setValue(0.2)
+        buttons.button(QDialogButtonBox.Ok).click()
+        assert warnings and dialog.isVisible()
+        assert window.auto_tune_min_fit_r_squared.value() == 0.85
+        assert window.min_fit_r_squared == initial["min_fit_r_squared"]
+        window.auto_tune_lock_trigger.setValue(1.0)
+        buttons.button(QDialogButtonBox.Ok).click()
+        return dialog.result()
+
+    monkeypatch.setattr(dialog, "exec_", edit_and_apply)
+    window._show_auto_tune_settings()
+    assert window.min_fit_r_squared == 0.85
+    applied = window._auto_tune_settings_values()
+
+    def restore_then_cancel():
+        dialog.show()
+        buttons.button(QDialogButtonBox.RestoreDefaults).click()
+        assert window._auto_tune_settings_values() == initial
+        assert window.min_fit_r_squared == 0.85
+        buttons.button(QDialogButtonBox.Cancel).click()
+        return dialog.result()
+
+    monkeypatch.setattr(dialog, "exec_", restore_then_cancel)
+    window._show_auto_tune_settings()
+    assert window._auto_tune_settings_values() == applied
+    assert window.min_fit_r_squared == 0.85
+    window.close()
+    app.processEvents()
+
+
 def test_rf_status_strip_prefers_single_line_horizontal_expansion(monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     from PyQt5.QtWidgets import QApplication

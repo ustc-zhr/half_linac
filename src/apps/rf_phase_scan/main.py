@@ -42,6 +42,7 @@ from half_linac.src.apps.rf_phase_scan.history import (
     latest_scan_history_path,
     load_peak_history,
 )
+from half_linac.src.apps.energy_spectrum.mplwidget import MplWidget as SpectrumPlot
 from half_linac.src.apps.rf_phase_scan.mplwidget import MplWidget
 from half_linac.src.apps.rf_phase_scan.transmission_recovery_ui import (
     TransmissionRecoveryPage,
@@ -124,6 +125,7 @@ def _excluded_frame_sample_plot_data(points, phase_mode):
 
 
 def build_style(p):
+    icons = (Path(__file__).resolve().parent / "icons").as_posix()
     return f"""
 QMainWindow, QDialog, QWidget#centralwidget {{ background: {p['window']}; color: {p['text']}; font-family: "IBM Plex Sans", "Source Han Sans SC", "Segoe UI", sans-serif; }}
 QTabWidget#modeTabs {{ background: {p['window']}; }}
@@ -138,7 +140,14 @@ QFrame#summaryPanel {{ background: {p['summary']}; border: 1px solid {p['border'
 QFrame#workspaceCard, QFrame#plotCard {{ background: {p['panel']}; border: 1px solid {p['border']}; border-radius: 14px; }}
 QFrame#parameterCard {{ background: {p['panel']}; border: 1px solid {p['border']}; border-radius: 10px; }}
 QFrame#backgroundCard, QGroupBox#dialogCard {{ background: {p['panel']}; border: 1px solid {p['border']}; border-radius: 12px; margin-top: 0; padding: 0; }}
-QDialog#energySpectrumDialog QToolBar {{ background-color: {p['plot']}; border: none; spacing: 2px; }}
+QDialog#energySpectrumDialog QAbstractSpinBox {{ padding-right: 22px; selection-background-color: {p['accent']}; selection-color: {p['input']}; }}
+QDialog#energySpectrumDialog QAbstractSpinBox:focus {{ border-color: {p['accent']}; }}
+QDialog#energySpectrumDialog QAbstractSpinBox::up-button, QDialog#energySpectrumDialog QAbstractSpinBox::down-button {{ width: 18px; border: none; background: {p['input']}; }}
+QDialog#energySpectrumDialog QAbstractSpinBox::up-button:hover, QDialog#energySpectrumDialog QAbstractSpinBox::down-button:hover {{ background: {p['button_hover']}; }}
+QDialog#energySpectrumDialog QAbstractSpinBox::up-arrow {{ image: url("{icons}/step-up.svg"); width: 12px; height: 8px; }}
+QDialog#energySpectrumDialog QAbstractSpinBox::down-arrow {{ image: url("{icons}/step-down.svg"); width: 12px; height: 8px; }}
+QDialog#energySpectrumDialog QTableWidget, QDialog#energySpectrumDialog QHeaderView::section {{ font-size: 13px; }}
+QDialog#energySpectrumDialog QToolBar {{ background-color: {p['plot']}; color: {p['text']}; border: none; spacing: 2px; }}
 QDialog#energySpectrumDialog QToolBar QToolButton {{ background: transparent; border: none; border-radius: 4px; padding: 3px; }}
 QDialog#energySpectrumDialog QToolBar QToolButton:hover {{ background-color: {p['button_hover']}; }}
 QScrollArea#recoveryScanScroll,
@@ -707,10 +716,6 @@ class RFPhaseScanWindow(QMainWindow):
         self.auto_tune_fine_steps = QSpinBox()
         self.auto_tune_fine_steps.setRange(1, 100)
         self.auto_tune_fine_steps.setValue(int(auto_center_lock["max_iterations"]))
-        self.auto_tune_fit_method = QLabel(
-            f"Gauss fit · R2 >= {self.min_fit_r_squared:.2f}"
-        )
-        self.auto_tune_fit_method.setProperty("role", "field")
         self.auto_tune_settings_button = QPushButton("Settings...")
         self.auto_tune_settings_summary = QLabel()
         self.auto_tune_settings_summary.setProperty("role", "muted")
@@ -1091,7 +1096,7 @@ class RFPhaseScanWindow(QMainWindow):
         self.review_dialog.setObjectName("energySpectrumDialog")
         self.review_dialog.setWindowTitle("Phase-Energy Data Review")
         self.review_dialog.setModal(False)
-        self.review_dialog.resize(1120, 650)
+        self.review_dialog.resize(900, 650)
         layout = QVBoxLayout(self.review_dialog)
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(9)
@@ -1100,18 +1105,27 @@ class RFPhaseScanWindow(QMainWindow):
             self.review_dialog,
         )
         self.review_summary.setProperty("role", "muted")
+        self.review_summary.setWordWrap(True)
         layout.addWidget(self.review_summary)
 
-        splitter = QSplitter(Qt.Horizontal, self.review_dialog)
-        self.phase_review_table = QTableWidget(0, 7, splitter)
+        splitter = QSplitter(Qt.Vertical, self.review_dialog)
+        splitter.setChildrenCollapsible(False)
+        self.phase_review_table = QTableWidget(0, 7)
         self.phase_review_table.setHorizontalHeaderLabels(
-            ("Use", "Phase", "Mean E", "sigma E", "Frames", "Brightness", "Status")
+            ("Use", "Phase (°)", "Mean E (MeV)", "σ E (MeV)", "Frames", "Brightness", "Status")
         )
-        self.frame_review_table = QTableWidget(0, 7, splitter)
+        self.frame_review_table = QTableWidget(0, 7)
         self.frame_review_table.setHorizontalHeaderLabels(
-            ("Use", "Frame", "Energy", "Center", "Method", "R2", "Brightness")
+            ("Use", "Frame", "Energy (MeV)", "Center (mm)", "Method", "R²", "Brightness")
         )
-        for table in (self.phase_review_table, self.frame_review_table):
+        for title, table in (("Phase points", self.phase_review_table),
+                             ("Frames at selected phase", self.frame_review_table)):
+            pane = QWidget()
+            pane_layout = QVBoxLayout(pane)
+            pane_layout.setContentsMargins(0, 0, 0, 0)
+            pane_layout.addWidget(self._section_title(title))
+            pane_layout.addWidget(table)
+            splitter.addWidget(pane)
             table.setEditTriggers(QAbstractItemView.NoEditTriggers)
             table.setSelectionBehavior(QAbstractItemView.SelectRows)
             table.setSelectionMode(QAbstractItemView.ExtendedSelection)
@@ -1120,7 +1134,7 @@ class RFPhaseScanWindow(QMainWindow):
             table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
             table.horizontalHeader().setStretchLastSection(True)
         splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 2)
+        splitter.setStretchFactor(1, 1)
         layout.addWidget(splitter, 1)
 
         actions = QHBoxLayout()
@@ -1130,15 +1144,16 @@ class RFPhaseScanWindow(QMainWindow):
         self.review_recalculate_button = QPushButton("Recalculate", self.review_dialog)
         for button in (
             self.review_exclude_button, self.review_use_all_button,
-            self.review_reset_button, self.review_recalculate_button,
+            self.review_reset_button,
         ):
             button.setProperty("compact", True)
             actions.addWidget(button)
         actions.addStretch(1)
         close_buttons = QDialogButtonBox(QDialogButtonBox.Close, self.review_dialog)
-        close_buttons.rejected.connect(self.review_dialog.hide)
-        actions.addWidget(close_buttons)
         layout.addLayout(actions)
+        close_buttons.addButton(self.review_recalculate_button, QDialogButtonBox.ActionRole)
+        close_buttons.rejected.connect(self.review_dialog.hide)
+        layout.addWidget(close_buttons)
 
         self.phase_review_table.currentCellChanged.connect(
             self._review_phase_changed
@@ -1405,8 +1420,18 @@ class RFPhaseScanWindow(QMainWindow):
         self._redraw_plot(self.last_fit, self.last_initial_phase)
         self._update_result_summary(reviewed=True)
 
+    def _fit_crest_dialog(self, dialog):
+        available = self.screen().availableGeometry().adjusted(12, 12, -12, -36)
+        dialog.resize(dialog.size().boundedTo(available.size()))
+        frame = dialog.frameGeometry()
+        if not dialog.testAttribute(Qt.WA_Moved) or not available.contains(frame):
+            frame.moveCenter(self.frameGeometry().intersected(available).center())
+            dialog.move(max(available.left(), min(frame.left(), available.right() - frame.width() + 1)),
+                        max(available.top(), min(frame.top(), available.bottom() - frame.height() + 1)))
+
     def _show_data_review(self):
         self._populate_review_tables()
+        self._fit_crest_dialog(self.review_dialog)
         self.review_dialog.show()
         self.review_dialog.raise_()
         self.review_dialog.activateWindow()
@@ -1438,55 +1463,27 @@ class RFPhaseScanWindow(QMainWindow):
         self.auto_tune_settings_dialog.setObjectName("energySpectrumDialog")
         self.auto_tune_settings_dialog.setWindowTitle("Energy Match Settings")
         self.auto_tune_settings_dialog.setModal(True)
-        self.auto_tune_settings_dialog.resize(560, 520)
+        self.auto_tune_settings_dialog.resize(480, 320)
         layout = QVBoxLayout(self.auto_tune_settings_dialog)
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(10)
 
-        def add_group(title, fields):
-            group = QGroupBox("", self.auto_tune_settings_dialog)
-            group.setObjectName("dialogCard")
-            grid = QGridLayout(group)
-            grid.setContentsMargins(10, 9, 10, 10)
-            grid.setHorizontalSpacing(8)
-            grid.setVerticalSpacing(7)
-            title_label = QLabel(title, group)
-            title_label.setObjectName("dialogCardTitle")
-            grid.addWidget(title_label, 0, 0, 1, 2)
-            for row, (text, widget) in enumerate(fields, start=1):
-                grid.addWidget(QLabel(text, group), row, 0)
-                grid.addWidget(widget, row, 1)
-            grid.setColumnStretch(1, 1)
-            layout.addWidget(group)
-
-        add_group(
-            "Timing",
-            (
-                ("After energy change", self.auto_tune_settle),
-            ),
-        )
-        add_group(
-            "Sampling",
-            (
-                ("Minimum fit R²", self.auto_tune_min_fit_r_squared),
-            ),
-        )
-        add_group(
-            "Center Tracking",
-            (
-                ("Center-lock trigger", self.auto_tune_lock_trigger),
-                ("Final lock tolerance", self.auto_tune_center_tolerance),
-                ("Center-lock iterations", self.auto_tune_fine_steps),
-                ("Center-lock correction limit", self.auto_tune_max_offset),
-                ("Profile fit", self.auto_tune_fit_method),
-            ),
-        )
+        form = QFormLayout()
+        form.setVerticalSpacing(8)
+        form.addRow("After energy change", self.auto_tune_settle)
+        form.addRow("Minimum Gaussian fit R²", self.auto_tune_min_fit_r_squared)
+        form.addRow("Center-lock trigger", self.auto_tune_lock_trigger)
+        form.addRow("Final lock tolerance", self.auto_tune_center_tolerance)
+        form.addRow("Center-lock iterations", self.auto_tune_fine_steps)
+        form.addRow("Center-lock correction limit", self.auto_tune_max_offset)
+        layout.addLayout(form)
+        layout.addStretch(1)
         buttons = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel | QDialogButtonBox.RestoreDefaults,
             parent=self.auto_tune_settings_dialog,
         )
         buttons.button(QDialogButtonBox.Ok).setText("Apply")
-        buttons.accepted.connect(self.auto_tune_settings_dialog.accept)
+        buttons.accepted.connect(self._accept_auto_tune_settings)
         buttons.rejected.connect(self.auto_tune_settings_dialog.reject)
         buttons.button(QDialogButtonBox.RestoreDefaults).clicked.connect(
             self._reset_auto_tune_settings
@@ -1515,10 +1512,6 @@ class RFPhaseScanWindow(QMainWindow):
         )
         for widget, key in controls:
             widget.setValue(values[key])
-        self.min_fit_r_squared = self.auto_tune_min_fit_r_squared.value()
-        self.auto_tune_fit_method.setText(
-            f"Gauss fit · R2 >= {self.min_fit_r_squared:.2f}"
-        )
 
     def _reset_auto_tune_settings(self):
         self._set_auto_tune_settings_values(self._auto_tune_default_values)
@@ -1530,23 +1523,24 @@ class RFPhaseScanWindow(QMainWindow):
                 "Center-lock trigger cannot be smaller than final lock tolerance."
             )
 
+    def _accept_auto_tune_settings(self):
+        try:
+            self._validate_auto_tune_settings()
+        except ValueError as exc:
+            QMessageBox.warning(self.auto_tune_settings_dialog, "Energy Match Settings", str(exc))
+            self.auto_tune_lock_trigger.setFocus()
+            return
+        self.auto_tune_settings_dialog.accept()
+
     def _show_auto_tune_settings(self):
         if self.thread is not None:
             return
         previous = self._auto_tune_settings_values()
+        self._fit_crest_dialog(self.auto_tune_settings_dialog)
         if self.auto_tune_settings_dialog.exec_() != QDialog.Accepted:
             self._set_auto_tune_settings_values(previous)
             return
-        try:
-            self._validate_auto_tune_settings()
-        except ValueError as exc:
-            QMessageBox.warning(self, "Energy Match Settings", str(exc))
-            self._set_auto_tune_settings_values(previous)
-            return
         self.min_fit_r_squared = self.auto_tune_min_fit_r_squared.value()
-        self.auto_tune_fit_method.setText(
-            f"Gauss fit · R2 >= {self.min_fit_r_squared:.2f}"
-        )
         self._update_auto_tune_settings_summary()
 
     def _update_auto_tune_settings_summary(self):
@@ -2098,10 +2092,10 @@ class RFPhaseScanWindow(QMainWindow):
         layout = QVBoxLayout(self.background_dialog)
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(10)
-        self.background_plot = MplWidget(self.background_dialog)
+        self.background_plot = SpectrumPlot(self.background_dialog)
         self.background_plot.setObjectName("background_plot")
         self.background_plot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        self.background_plot.setMinimumHeight(400)
+        self.background_plot.setMinimumHeight(180)
         layout.addWidget(self.background_plot, 1)
         controls = QGroupBox("", self.background_dialog)
         controls.setObjectName("dialogCard")
@@ -2151,6 +2145,7 @@ class RFPhaseScanWindow(QMainWindow):
         if not hasattr(self, "background_plot"):
             return
         palette = PALETTES.get(self.current_theme, PALETTES["dark"])
+        self.background_plot.set_toolbar_colors(palette["plot"], palette["text"])
         axes = self.background_plot.axes
         axes.clear()
         axes.set_facecolor(palette["plot"])
@@ -2178,7 +2173,6 @@ class RFPhaseScanWindow(QMainWindow):
         for spine in axes.spines.values():
             spine.set_color(palette["border"])
         self.background_plot.fig.patch.set_facecolor(palette["plot"])
-        self.background_plot.fig.tight_layout()
         self.background_plot.canvas.draw_idle()
 
     def _update_background_status(self):
@@ -2207,6 +2201,7 @@ class RFPhaseScanWindow(QMainWindow):
             return
         self._refresh_background_preview()
         self._update_background_status()
+        self._fit_crest_dialog(self.background_dialog)
         self.background_dialog.exec_()
 
     def _load_latest_background(self, _checked=False, *, silent=False):
