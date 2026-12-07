@@ -74,6 +74,9 @@ class TimingEnergyScanCallbacks:
     match_state: Callable[[dict[str, Any]], None] = field(
         default=lambda _payload: None
     )
+    batch_write: Callable[[str, dict[str, Any]], None] = field(
+        default=lambda _group, _payload: None
+    )
 
 
 class TimingEnergyScanExecutor:
@@ -664,11 +667,25 @@ class TimingEnergyScanExecutor:
                 payload["log_warning"] = f"Operation could not be logged: {exc}"
         return payload
 
-    def apply_best(self, result: TimingEnergyScanResult) -> dict[str, Any]:
+    def apply_best(self, result: TimingEnergyScanResult, *, automatic: bool = False) -> dict[str, Any]:
+        if automatic and self.cancel_requested():
+            payload = {"status": "CANCELLED", "message": "Stopped before writing best"}
+        elif automatic and not result.can_write_best:
+            payload = {"status": "SKIPPED", "message": "No valid best with an energy setpoint"}
+        else:
+            try:
+                payload = self._write_best_values(result)
+            except Exception as exc:
+                if not automatic:
+                    raise
+                payload = {"status": "BLOCKED", "message": str(exc)}
+        return self._log_action(result, "batch_apply" if automatic else "apply", payload)
+
+    def _write_best_values(self, result: TimingEnergyScanResult) -> dict[str, Any]:
         if result.status != "DONE" or not (result.timing_restored and result.energy_restored):
             raise RuntimeError("A completed scan with verified restoration is required.")
         best = result.best_point
-        if best is None or best.status != "ok" or best.energy_setpoint_mev is None:
+        if not result.can_write_best:
             raise RuntimeError("No valid best point is available.")
         targets = delay_targets(
             best.targets_us, 0.0, minimum_us=self.request.settings.minimum_delay_us
@@ -683,6 +700,8 @@ class TimingEnergyScanExecutor:
             self._verify_triggers_enabled()
             previous_delays = self.read_delays()
             previous_energy = self.read_energy()
+            if self.cancel_requested():
+                return {"status": "CANCELLED", "message": "Stopped before writing best"}
             energy_attempted = False
             try:
                 self.callbacks.state("Applying best point")
@@ -706,7 +725,7 @@ class TimingEnergyScanExecutor:
                     "message": str(exc),
                     "rollback_errors": rollback_errors,
                 }
-            return self._log_action(result, "apply", payload)
+            return payload
 
     def restore_initial(self, result: TimingEnergyScanResult) -> dict[str, Any]:
         targets = delay_targets(
@@ -738,11 +757,13 @@ def run_timing_energy_batch(
     callbacks: TimingEnergyScanCallbacks,
     group_started: Callable[[int, str], None],
     group_finished: Callable[[str, TimingEnergyScanResult], None],
+    write_best: bool = False,
 ) -> tuple[str, str]:
     context = request.context
-    operation = "Linked Timing Energy Batch Scan"
+    operation = "Linked Timing Energy Batch Scan + Write Best" if write_best else "Linked Timing Energy Batch Scan"
     metadata = {"app": "power_source_timing", "operation": operation}
     active_group = ""
+    applied = skipped = 0
     try:
         require_workflow_write_allowed(context, "power_source_timing", operation)
         runs_dir = new_app_run_dir(
@@ -783,8 +804,27 @@ def run_timing_energy_batch(
                         result.status,
                         f"{active_group} · {result.message or result.status}",
                     )
+                if write_best:
+                    action = executor.apply_best(result, automatic=True)
+                    callbacks.batch_write(active_group, action)
+                    status = action["status"]
+                    if status == "APPLIED":
+                        applied += 1
+                    elif status == "SKIPPED":
+                        skipped += 1
+                    else:
+                        message = f"{active_group} · {action['message']}"
+                        rollback = action.get("rollback_errors")
+                        if rollback:
+                            detail = ", ".join(f"{key}: {error}" for key, error in rollback.items())
+                            return "RESTORE_FAILED", f"{message} · Rollback failed: {detail}"
+                        return status, message
+                    if cancel_requested():
+                        return "CANCELLED", "Batch stopped after the current group"
                 active_group = ""
     except Exception as exc:
         detail = f"{active_group} · {exc}" if active_group else str(exc)
         return "FAILED", detail
+    if write_best:
+        return "DONE", f"Batch complete · {applied} best written · {skipped} skipped"
     return "DONE", "Batch complete · initial timing and energy restored after each group"

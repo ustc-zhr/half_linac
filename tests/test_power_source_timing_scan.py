@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import replace
 import json
 import os
+from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -566,9 +567,23 @@ def test_main_window_disables_scan_for_prebuncher_and_enables_complete_group(
         assert not window.scan_button.isEnabled()
         assert "complete" in window.scan_button.toolTip().lower()
         assert window.batch_scan_button.isEnabled()
-        window.batch_scan_button.click()
-        assert opened[-1].batch_groups
-        assert all(group.devices == DEVICES for group in opened[-1].batch_groups)
+        for theme in ("dark", "light"):
+            if window._theme != theme:
+                window.theme_button.click()
+            window.batch_scan_button.click()
+            batch = opened[-1]
+            assert batch.batch_groups and batch.theme == theme
+            assert all(group.devices == DEVICES for group in batch.batch_groups)
+            batch.show()
+            app.processEvents()
+            batch.batch_table.item(0, 0).setCheckState(Qt.Checked)
+            assert batch.start_write_best.isVisible() and batch.start_write_best.isEnabled()
+            assert batch.start_write_best.width() >= batch.start_write_best.sizeHint().width()
+            with patch.object(QMessageBox, "question", return_value=QMessageBox.No) as confirm:
+                batch.start_write_best.click()
+                assert confirm.call_args.args[-1] == QMessageBox.No
+            assert batch.worker is None
+            batch.close()
 
         window._select_group("KLY01")
         for device in DEVICES:
@@ -585,9 +600,13 @@ def test_main_window_disables_scan_for_prebuncher_and_enables_complete_group(
         window.close()
 
 
-@pytest.mark.parametrize("outcome", ["DONE", "RESTORE_FAILED", "CANCELLED"])
+@pytest.mark.parametrize(("outcome", "write_best"), [
+    ("DONE", False), ("RESTORE_FAILED", False), ("CANCELLED", False),
+    ("DONE", True), ("MISSING_SETPOINT", True), ("RESTORE_FAILED", True), ("CANCEL_AFTER_SCAN", True),
+    ("WRITE_FAILED", True), ("ROLLBACK_FAILED", True),
+])
 def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
-    outcome, monkeypatch, tmp_path,
+    outcome, write_best, monkeypatch, tmp_path,
 ):
     monkeypatch.setenv("HALF_LINAC_MACHINE_ID", "half")
     monkeypatch.setenv("HALF_LINAC_CONTROL_BACKEND", "real")
@@ -601,6 +620,7 @@ def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
     scanned = []
     offsets = []
     written = []
+    initial_energies = []
 
     @contextmanager
     def lock(name):
@@ -617,13 +637,14 @@ def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
             assert not manage_locks
             assert request.readback_tolerance_us == config.readback_tolerance_us
             scanned.append(request.group.element_id)
+            initial_energies.append(values[config.energy_pv])
             offsets.append(request.settings.offsets())
             started.set()
-            if outcome == "CANCELLED":
+            if outcome in ("CANCELLED", "CANCEL_AFTER_SCAN"):
                 assert finish_scan.wait(5)
                 assert cancel_requested()
             best = None
-            if outcome == "DONE" and request.group == groups[0]:
+            if request.group != groups[2] or outcome in ("MISSING_SETPOINT", "WRITE_FAILED", "ROLLBACK_FAILED"):
                 best = TimingEnergyScanPoint(
                     index=0,
                     acquisition_index=0,
@@ -634,26 +655,36 @@ def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
                     search_low_mev=2150.0,
                     search_high_mev=2250.0,
                     matched_energy_mev=2201.0,
-                    energy_setpoint_mev=2200.75,
+                    energy_setpoint_mev=values[config.energy_pv] + 0.75,
                 )
+                if outcome == "MISSING_SETPOINT" and request.group == groups[2]:
+                    best = replace(best, energy_setpoint_mev=None)
                 callbacks.point(best.to_mapping())
-            return TimingEnergyScanResult(
+            result = TimingEnergyScanResult(
                 status="CANCELLED" if outcome == "CANCELLED" else "DONE",
                 initial_delays_us={device: 10.0 for device in DEVICES},
-                initial_energy_mev=2200.0,
+                initial_energy_mev=values[config.energy_pv],
                 points=(best,) if best else (),
                 best_point=best,
                 timing_restored=outcome != "RESTORE_FAILED",
                 energy_restored=True,
                 restore_errors={},
-                json_path=str(tmp_path / "scan.json"),
             )
+            log = TimingEnergyScanLog.create(tmp_path, {"group": request.group.element_id})
+            try:
+                result = replace(result, json_path=str(log.json_path), csv_path=str(log.csv_path))
+                log.finish(result.to_mapping())
+            finally:
+                log.close()
+            return result
 
-        return SimpleNamespace(run=run)
+        adapter = write_executor(request, manage_locks=manage_locks, cancel_requested=cancel_requested)
+        adapter.run = run
+        return adapter
 
     values = {config.energy_pv: 2200.0}
 
-    def write_executor(request):
+    def write_executor(request, **kwargs):
         for device in DEVICES:
             values.setdefault(request.group.pv(device, "enable"), 1)
             values.setdefault(request.group.pv(device, "delay_set"), 10.0)
@@ -669,6 +700,10 @@ def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
         def write_energy(name, energy, **_kwargs):
             assert active_locks == ["timing", "energy"]
             written.append((request.group.element_id, energy))
+            if request.group == groups[2] and (
+                outcome == "ROLLBACK_FAILED" or (outcome == "WRITE_FAILED" and energy > 2200.75)
+            ):
+                return False
             values[name] = energy
             return True
 
@@ -676,7 +711,7 @@ def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
             replace(request, settings=replace(
                 request.settings, timing_settle_time_s=0.0, energy_settle_time_s=0.0,
             )),
-            read_pv=values.get, write_many=write_many, write_pv=write_energy,
+            read_pv=values.get, write_many=write_many, write_pv=write_energy, **kwargs,
         )
 
     monkeypatch.setattr(
@@ -697,7 +732,7 @@ def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
     dialog = LinkedTimingEnergyScanDialog(runtime, None, batch_groups=groups)
     dialog.show()
     try:
-        assert not dialog.start.isEnabled()
+        assert not dialog.start.isEnabled() and not dialog.start_write_best.isEnabled()
         assert dialog.apply_best.isVisible() and not dialog.apply_best.isEnabled()
         assert dialog.history.isEnabled() and not dialog.restore.isEnabled()
         if outcome == "DONE":
@@ -709,10 +744,15 @@ def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
         dialog.batch_table.item(2, 0).setCheckState(Qt.Checked)
         dialog.batch_table.item(0, 0).setCheckState(Qt.Checked)
         dialog.high.setValue(0.2)
-        dialog.start.click()
+        if write_best:
+            dialog.batch_table.item(3, 0).setCheckState(Qt.Checked)
+            dialog.start_write_best.click()
+        else:
+            dialog.start.click()
+        assert not dialog.start_write_best.isEnabled()
         worker = dialog.worker
         assert worker is not None
-        if outcome == "CANCELLED":
+        if outcome in ("CANCELLED", "CANCEL_AFTER_SCAN"):
             assert started.wait(5)
             dialog.reject()
             assert dialog.isVisible()
@@ -723,7 +763,41 @@ def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
         assert not active_locks
         assert dialog.worker is None
         assert dialog.batch_table.item(1, 1).text() == "—"
+        if write_best and outcome != "RESTORE_FAILED":
+            first = groups[0].element_id
+            if outcome == "CANCEL_AFTER_SCAN":
+                assert scanned == [first] and not written
+                assert dialog.batch_table.item(0, 1).text() == "Cancelled"
+                assert dialog.batch_table.item(2, 1).text() == "Not run"
+                return
+            assert dialog.batch_table.item(0, 1).text() == "Best written · boundary"
+            assert all(values[groups[0].pv(device, "delay_set")] == 10.1 for device in DEVICES)
+            records = {group: json.loads(Path(result.json_path).read_text())["batch_apply"]
+                       for group, result in dialog.batch_results.items()}
+            assert records[first]["status"] == "APPLIED"
+            assert records[first]["energy_setpoint_mev"] == 2200.75
+            if outcome in ("DONE", "MISSING_SETPOINT"):
+                assert scanned == [first, groups[2].element_id, groups[3].element_id]
+                assert initial_energies == [2200.0, 2200.75, 2200.75]
+                assert written == [(first, 2200.75), (groups[3].element_id, 2201.5)]
+                assert values[config.energy_pv] == 2201.5
+                assert records[groups[2].element_id]["status"] == "SKIPPED"
+                assert dialog.batch_table.item(2, 1).text() == "Skipped"
+                assert "2 best written · 1 skipped" in dialog.status.text()
+            else:
+                assert scanned == [first, groups[2].element_id]
+                assert initial_energies == [2200.0, 2200.75]
+                assert written[-1] == (groups[2].element_id, 2200.75)
+                assert records[groups[2].element_id]["status"] == "APPLY_FAILED"
+                assert dialog.batch_table.item(3, 1).text() == "Not run"
+                assert all(values[groups[2].pv(device, "delay_set")] == 10.0 for device in DEVICES)
+                if outcome == "ROLLBACK_FAILED":
+                    assert "RESTORE FAILED" in dialog.machine_state.text()
+                else:
+                    assert dialog.batch_table.item(2, 1).text() == "Apply failed"
+            return
         if outcome == "DONE":
+            assert not written
             assert scanned == [groups[0].element_id, groups[2].element_id]
             assert offsets[0] == offsets[1]
             assert offsets[0][2] == pytest.approx(0.2)
