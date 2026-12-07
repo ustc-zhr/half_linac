@@ -9,18 +9,17 @@ from typing import Any, Callable, Mapping
 from uuid import uuid4
 
 from epics import caget
-from PyQt5.QtCore import Qt, QThread, pyqtSignal
+from PyQt5.QtCore import Qt, QSignalBlocker, QThread, pyqtSignal
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
-    QFileDialog,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QMessageBox,
-    QProgressBar,
     QPushButton,
     QSpinBox,
     QTableWidget,
@@ -28,17 +27,13 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
 )
 
+from half_linac.src.apps.rf_phase_scan.scan_widgets import station_selector
 from half_linac.src.apps.rf_phase_scan.executor import (
     RFPhaseScanCallbacks,
     RFPhaseScanExecutor,
     RFPhaseScanRequest,
 )
-from half_linac.src.apps.rf_phase_scan.history import (
-    BatchHistory,
-    RFPhaseHistoryError,
-    latest_batch_history_path,
-    load_batch_history,
-)
+from half_linac.src.apps.rf_phase_scan.history import BatchHistory
 from half_linac.src.apps.rf_phase_scan.phase_energy_scan import (
     PhaseScanExtension,
     PhaseScanPoint,
@@ -205,18 +200,15 @@ class RFPhaseBatchDevice:
     target: Any
     phase_pv: str
     phase_readback_pv: str
+    apply_eligible: bool = True
 
 
-def discover_batch_devices(context, workflow, phase_readback_channel):
-    batch = workflow.get("batch")
-    if not isinstance(batch, Mapping) or not batch.get("enabled", False):
-        return ()
+def discover_crest_devices(context, workflow, phase_readback_channel):
+    batch = workflow.get("batch", {})
     excluded_tags = {str(tag) for tag in batch.get("exclude_tags", ())}
     devices = []
     for element in list_elements(context, kind="rf"):
         if not {"llrf", "wrapped_phase"}.issubset(element.tags):
-            continue
-        if excluded_tags.intersection(element.tags):
             continue
         try:
             target = resolve_write_target(
@@ -233,9 +225,15 @@ def discover_batch_devices(context, workflow, phase_readback_channel):
                 target=target,
                 phase_pv=target.pv_name,
                 phase_readback_pv=readback,
+                apply_eligible=bool(batch.get("enabled")) and not excluded_tags.intersection(element.tags),
             )
         )
     return tuple(sorted(devices, key=lambda item: (item.order, item.element_id)))
+
+
+def discover_batch_devices(context, workflow, phase_readback_channel):
+    return tuple(device for device in discover_crest_devices(context, workflow, phase_readback_channel)
+                 if device.apply_eligible)
 
 
 @dataclass(frozen=True)
@@ -286,6 +284,7 @@ class RFPhaseBatchRunner:
         read: Callable[[str], Any] = caget,
         lock_factory=EnergyControlLock.for_machine,
         max_extension_deg: float | None = None,
+        apply_qualified: bool = True,
     ) -> None:
         self.context = context
         self.devices = tuple(devices)
@@ -296,6 +295,7 @@ class RFPhaseBatchRunner:
         self.executor_factory = executor_factory
         self.read = read
         self.lock_factory = lock_factory
+        self.apply_qualified = apply_qualified
         self.max_extension_deg = max_extension_deg
         self.stopping = False
         self.active_executor = None
@@ -348,6 +348,7 @@ class RFPhaseBatchRunner:
                 if self.max_extension_deg is not None
                 else {}
             ),
+            "apply_qualified": self.apply_qualified,
             "selected_elements": [task.device.element_id for task in self.tasks],
             "candidate_elements": [device.element_id for device in self.devices],
             "phase_scan": asdict(request.settings),
@@ -411,6 +412,9 @@ class RFPhaseBatchRunner:
         ]:
             raise RuntimeError("RF phase batch tasks must follow machine order.")
 
+        if self.apply_qualified and any(not task.device.apply_eligible for task in self.tasks):
+            raise RuntimeError("Selection includes an LLRF that only supports scanning.")
+
         reference = self.tasks[0].request
         for task in self.tasks:
             request = task.request
@@ -428,6 +432,8 @@ class RFPhaseBatchRunner:
             ):
                 raise RuntimeError("RF phase batch tasks must share frozen scan settings.")
 
+        if not self.apply_qualified:
+            return
         points = int(reference.settings.points)
         if self.quality.min_points_used < 3 or self.quality.min_points_used > points:
             raise RuntimeError(
@@ -790,10 +796,13 @@ class RFPhaseBatchRunner:
                 quality_payload = asdict(assessment)
                 quality_payload["reasons"] = list(assessment.reasons)
                 self.records[active_index]["quality"] = quality_payload
-                if self.stopping and (assessment.accepted or self.max_extension_deg is not None):
+                if self.stopping and (not self.apply_qualified or assessment.accepted or self.max_extension_deg is not None):
                     self._update(active_index, status="stopped")
                     self.status = "stopped"
                     break
+                if not self.apply_qualified:
+                    self._update(active_index, status="restored", message="; ".join(assessment.reasons))
+                    continue
                 if not assessment.accepted:
                     skipped = True
                     self._update(
@@ -805,7 +814,7 @@ class RFPhaseBatchRunner:
                 assert assessment.crest_phase_deg is not None
                 assert assessment.crest_energy_mev is not None
                 self._update(active_index, status="applying")
-                if self.max_extension_deg is not None and self.stopping:
+                if self.stopping:
                     self._update(active_index, status="stopped")
                     self.status = "stopped"
                     break
@@ -856,6 +865,9 @@ class RFPhaseBatchRunner:
                     self.callbacks.item(index, dict(record))
             try:
                 self._save()
+            except OSError as exc:
+                self.status = "failed"
+                self.error = f"{self.error} {exc}".strip()
             finally:
                 lock.release()
         return RFPhaseBatchResult(
@@ -965,233 +977,153 @@ class RFPhaseBatchHistoryDialog(QDialog):
         return f"{float(value):.{precision}f}{suffix}"
 
 
-class RFPhaseBatchDialog(QDialog):
-    COLUMNS = (
-        "Use",
-        "LLRF",
-        "Initial",
-        "Crest",
-        "Crest Energy",
-        "Gain",
-        "R²",
-        "Applied",
-        "Status",
-    )
+class CrestStationPanel(QFrame):
+    COLUMNS = ("Use", "LLRF", "Crest (°)", "Gain (MeV)", "R²", "Applied (°)", "Status")
 
-    def __init__(self, window):
+    def __init__(self, window, devices):
         super().__init__(window)
         self.window = window
-        self.workflow = dict(window.config)
-        self.batch_config = dict(self.workflow.get("batch", {}))
-        self.devices = discover_batch_devices(
-            window.context,
-            self.workflow,
-            str(window.phase_verification["channel"]),
-        )
-        self.worker = None
-        self.close_when_done = False
-        self.setModal(True)
-        self.setObjectName("rfCrestBatchDialog")
-        self.setWindowTitle("RF Crest Batch")
-        self.resize(1120, 650)
+        self.devices = devices
+        self.rows = {device.element_id: row for row, device in enumerate(devices)}
+        self.setObjectName("plotCard")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(9)
+        heading = QHBoxLayout()
         self.summary = QLabel(self)
         self.summary.setWordWrap(True)
-        layout.addWidget(self.summary)
-        choices = QHBoxLayout()
+        heading.addWidget(self.summary, 1)
         self.all_button = QPushButton("All", self)
         self.clear_button = QPushButton("Clear", self)
-        choices.addWidget(self.all_button)
-        choices.addWidget(self.clear_button)
+        heading.addWidget(self.all_button)
+        heading.addWidget(self.clear_button)
+        layout.addLayout(heading)
+        self.table = QTableWidget(len(devices), len(self.COLUMNS), self)
+        self.table.setObjectName("crestStations")
+        self.table.setShowGrid(False)
+        self.table.horizontalHeader().setObjectName("crestHeader")
+        self.table.setHorizontalHeaderLabels(self.COLUMNS)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().hide()
+        self.table.verticalHeader().setDefaultSectionSize(27)
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.Interactive)
+        for col, width in enumerate((34, 76, 65, 76, 52, 73)):
+            self.table.setColumnWidth(col, width)
+        header.setStretchLastSection(True)
+        self.setMinimumWidth(525)
+        self.selectors = []
+        for row, device in enumerate(devices):
+            selector = station_selector(self.table, row)
+            selector.toggled.connect(self.refresh_controls)
+            self.selectors.append(selector)
+            station = QTableWidgetItem(device.display_name)
+            if not device.apply_eligible:
+                station.setToolTip("Scan and restore only")
+            self.table.setItem(row, 1, station)
+            for column in range(2, len(self.COLUMNS)):
+                self.table.setItem(row, column, QTableWidgetItem("—"))
+        layout.addWidget(self.table, 1)
+        self.apply_qualified = QCheckBox("Apply qualified crests", self)
+        self.apply_qualified.toggled.connect(self.refresh_controls)
+        self.apply_qualified.setVisible(any(d.apply_eligible for d in devices))
         self.extrapolate = None
         self.extension_limit = None
-        extrapolation = self.batch_config.get("extrapolation")
-        if extrapolation is not None:
+        extrapolation = window.batch_config.get("extrapolation")
+        if extrapolation:
+            options = QHBoxLayout()
             self.extrapolate = QCheckBox("Extrapolate and verify", self)
-            self.extrapolate.setToolTip("Extend the scan to measure both sides of an extrapolated crest.")
             self.extension_limit = QSpinBox(self)
             self.extension_limit.setRange(1, extrapolation["max_extension_deg"])
             self.extension_limit.setValue(self.extension_limit.maximum())
             self.extension_limit.setPrefix("Max. extension ")
             self.extension_limit.setSuffix("°")
-            self.extension_limit.setAccessibleName("Maximum verification extension")
-            self.extension_limit.setToolTip("Distance from the last valid point to the farthest verification point.")
-            self.extension_limit.setEnabled(False)
-            self.extrapolate.toggled.connect(self.extension_limit.setEnabled)
-            choices.addSpacing(14)
-            choices.addWidget(self.extrapolate)
-            choices.addWidget(self.extension_limit)
-        choices.addStretch(1)
-        layout.addLayout(choices)
-        self.table = QTableWidget(len(self.devices), len(self.COLUMNS), self)
-        self.table.setHorizontalHeaderLabels(self.COLUMNS)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.verticalHeader().hide()
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        for row, device in enumerate(self.devices):
-            use = QTableWidgetItem("")
-            use.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
-            use.setCheckState(Qt.Checked)
-            self.table.setItem(row, 0, use)
-            self.table.setItem(row, 1, QTableWidgetItem(device.display_name))
-            for column in range(2, len(self.COLUMNS)):
-                self.table.setItem(row, column, QTableWidgetItem("—"))
-        layout.addWidget(self.table, 1)
-        self.progress = QProgressBar(self)
-        self.progress.setRange(0, len(self.devices))
-        self.progress.setValue(0)
-        layout.addWidget(self.progress)
-        actions = QHBoxLayout()
-        self.start_button = QPushButton("Start Selected", self)
-        self.stop_button = QPushButton("Stop", self)
-        self.history_button = QPushButton("View History...", self)
-        self.close_button = QPushButton("Close", self)
-        self.stop_button.setEnabled(False)
-        actions.addWidget(self.start_button)
-        actions.addWidget(self.stop_button)
-        actions.addWidget(self.history_button)
-        actions.addStretch(1)
-        actions.addWidget(self.close_button)
-        layout.addLayout(actions)
-        self.all_button.clicked.connect(lambda: self._select(True))
-        self.clear_button.clicked.connect(lambda: self._select(False))
-        self.table.itemChanged.connect(lambda _item: self._update_summary())
-        self.start_button.clicked.connect(self._start)
-        self.history_button.clicked.connect(self._show_history)
-        self.stop_button.clicked.connect(self._stop)
-        self.close_button.clicked.connect(self.close)
-        self._update_summary()
+            self.extrapolate.toggled.connect(self.refresh_controls)
+            options.addWidget(self.extrapolate)
+            options.addWidget(self.extension_limit)
+            options.addStretch()
+            layout.addLayout(options)
+        self.all_button.clicked.connect(lambda: self.select_stations(self.rows))
+        self.clear_button.clicked.connect(lambda: self.select_stations(()))
+        for editor in (window.points, window.settle, window.low, window.high,
+                       window.measurement_samples, window.measurement_interval, window.auto_tune_settle):
+            editor.valueChanged.connect(self.refresh_controls)
+        window.phase_mode.currentIndexChanged.connect(self.refresh_controls)
 
-    def _rows(self):
-        return [
-            row
-            for row in range(len(self.devices))
-            if self.table.item(row, 0).checkState() == Qt.Checked
-        ]
+    def selected_devices(self):
+        return [device for device, box in zip(self.devices, self.selectors) if box.isChecked()]
 
     def select_stations(self, stations):
-        self.table.blockSignals(True)
-        for row, device in enumerate(self.devices):
-            self.table.item(row, 0).setCheckState(
-                Qt.Checked if device.element_id in stations else Qt.Unchecked
-            )
-        self.table.blockSignals(False)
-        self._update_summary()
+        if self.window.thread is not None:
+            return
+        for device, box in zip(self.devices, self.selectors):
+            with QSignalBlocker(box):
+                box.setChecked(device.element_id in stations)
+        self.refresh_controls()
 
-    def _select(self, selected):
-        self.table.blockSignals(True)
-        for row in range(len(self.devices)):
-            self.table.item(row, 0).setCheckState(
-                Qt.Checked if selected else Qt.Unchecked
-            )
-        self.table.blockSignals(False)
-        self._update_summary()
-
-    def _update_summary(self):
-        rows = self._rows()
-        points = self.window.points.value()
-        per_point = (
-            self.window.settle.value()
-            + self.window.measurement_samples.value()
-            * self.window.measurement_interval.value()
-            + self.window.auto_tune_settle.value()
+    def refresh_controls(self):
+        selected = self.selected_devices()
+        idle = self.window.thread is None
+        allowed = bool(selected) and all(device.apply_eligible for device in selected)
+        if not allowed:
+            self.apply_qualified.setChecked(False)
+        self.apply_qualified.setEnabled(idle and allowed)
+        excluded = [d.display_name for d in selected if not d.apply_eligible]
+        self.apply_qualified.setToolTip(
+            "Scan only: " + ", ".join(excluded) if excluded
+            else "Apply each qualified crest phase and its coordinated energy before scanning the next station."
         )
-        center_transition = 0.0
-        if (
-            self.window.phase_mode.currentData() == "relative"
-            and self.window.low.value() < 0 < self.window.high.value()
-        ):
-            center_transition = (
-                self.window.settle.value()
-                + 2.0 * self.window.auto_tune_settle.value()
-            )
-        minutes = len(rows) * (points * per_point + center_transition) / 60.0
-        self.summary.setText(
-            f"{len(rows)} selected · approximately {minutes:.1f} min · "
-            "qualified results will be applied to crest and LINAC_ENERGY."
-        )
-        self.start_button.setEnabled(bool(rows) and self.worker is None)
-
-    def _set_running(self, running):
-        self.table.setEnabled(not running)
-        self.all_button.setEnabled(not running)
-        self.clear_button.setEnabled(not running)
+        apply = self.apply_qualified.isChecked()
         if self.extrapolate is not None:
-            self.extrapolate.setEnabled(not running)
-            self.extension_limit.setEnabled(not running and self.extrapolate.isChecked())
-        self.start_button.setEnabled(not running and bool(self._rows()))
-        self.history_button.setEnabled(not running)
-        self.stop_button.setEnabled(running)
-        self.close_button.setEnabled(not running)
-        self.window._set_batch_running(running)
+            self.extrapolate.setVisible(apply)
+            self.extension_limit.setVisible(apply)
+            self.extrapolate.setEnabled(idle and apply)
+            self.extension_limit.setEnabled(idle and apply and self.extrapolate.isChecked())
+        self.table.setEnabled(idle)
+        self.all_button.setEnabled(idle and len(selected) < len(self.devices))
+        self.clear_button.setEnabled(idle and bool(selected))
+        self.window.start.setEnabled(idle and bool(selected) and not self.window._recovery_busy() and not self.window._amp_busy())
+        if idle:
+            w = self.window
+            per_point = w.settle.value() + w.measurement_samples.value() * w.measurement_interval.value() + w.auto_tune_settle.value()
+            per_station = w.points.value() * per_point
+            if w.phase_mode.currentData() == "relative" and w.low.value() < 0 < w.high.value():
+                per_station += w.settle.value() + 2 * w.auto_tune_settle.value()
+            self.summary.setToolTip(f"Estimated scan time: {len(selected) * per_station / 60:.1f} min")
+            action = "Apply qualified phase and energy" if apply else "Restore phase and energy after each scan"
+            self.summary.setText(f"{len(selected)} selected · {action}")
 
-    def _show_history(self):
-        latest = latest_batch_history_path(self.window.runtime_paths["runs_dir"])
-        start = latest or self.window.runtime_paths["runs_dir"]
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "View Historical RF Crest Batch",
-            str(start),
-            "RF Crest Batch (batch.json);;JSON files (*.json)",
-            options=QFileDialog.DontUseNativeDialog,
-        )
-        if not path:
+    def start(self):
+        selected = self.selected_devices()
+        if not selected or self.window._amp_busy() or self.window._phase_busy():
             return
-        try:
-            history = load_batch_history(path)
-        except RFPhaseHistoryError as exc:
-            QMessageBox.warning(self, "Historical RF Crest Batch", str(exc))
-            return
-        RFPhaseBatchHistoryDialog(history, self).exec_()
-
-    def _start(self):
-        rows = self._rows()
-        if not rows or self.window._amp_busy() or self.window._phase_busy():
-            return
-        quality = CrestQualitySettings.from_mapping(
-            self.batch_config.get("quality")
-        )
-        if quality.min_points_used > self.window.points.value():
-            QMessageBox.warning(
-                self,
-                "RF Crest Batch",
-                "Current scan points are fewer than the batch minimum fitted points.",
-            )
+        apply = self.apply_qualified.isChecked()
+        quality = CrestQualitySettings.from_mapping(self.window.batch_config.get("quality"))
+        if apply and quality.min_points_used > self.window.points.value():
+            QMessageBox.warning(self, "Crest & Gain", "Too few scan points for automatic crest application.")
             return
         if not self.window.preview_current_diagnostic(show_warning=True):
             return
         max_extension_deg = None
-        confirmation = (
-            f"Scan {len(rows)} selected LLRFs in machine order?\n\n"
-            "Qualified fits will be written to crest and LINAC_ENERGY will follow."
-        )
-        if self.extrapolate is not None and self.extrapolate.isChecked():
+        if apply and self.extrapolate is not None and self.extrapolate.isChecked():
             max_extension_deg = self.extension_limit.value()
-            confirmation += (
-                f"\n\nCrest verification may extend each scan by up to {max_extension_deg}°."
-            )
-        if QMessageBox.question(
-            self,
-            "Start RF Crest Batch",
-            confirmation,
-            QMessageBox.Yes | QMessageBox.Cancel,
-            QMessageBox.Cancel,
-        ) != QMessageBox.Yes:
-            return
+        if apply:
+            names = ", ".join(device.element_id for device in selected)
+            message = f"Scan {names} in machine order? Qualified phases and LINAC_ENERGY will be applied after each scan."
+            if max_extension_deg is not None:
+                message += f" Verification may extend each scan by up to {max_extension_deg}°."
+            if QMessageBox.question(self, "Apply qualified crests", message, QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+                return
         try:
             tasks = tuple(
                 RFPhaseBatchTask(
-                    self.devices[row],
-                    self.window._build_batch_scan_request(self.devices[row].target),
+                    device, self.window._build_batch_scan_request(device.target),
                 )
-                for row in rows
+                for device in selected
             )
         except Exception as exc:
-            QMessageBox.warning(self, "RF Crest Batch", str(exc))
+            QMessageBox.warning(self, "Crest & Gain", str(exc))
             return
         directory = self.window.runtime_paths["runs_dir"] / (
             "batch_"
@@ -1203,7 +1135,8 @@ class RFPhaseBatchDialog(QDialog):
         def runner_factory(callbacks):
             return RFPhaseBatchRunner(
                 context=self.window.context,
-                devices=self.devices,
+                devices=tuple(d for d in self.devices if d.apply_eligible) if apply else tuple(selected),
+                apply_qualified=apply,
                 tasks=tasks,
                 quality=quality,
                 directory=directory,
@@ -1211,25 +1144,26 @@ class RFPhaseBatchDialog(QDialog):
                 max_extension_deg=max_extension_deg,
             )
 
-        self.progress.setRange(0, len(tasks))
-        self.progress.setValue(0)
-        self.close_when_done = False
-        self.worker = RFPhaseBatchThread(runner_factory)
-        self.worker.item.connect(self._item)
-        self.worker.point.connect(self.window._batch_point)
-        self.worker.diagnostic.connect(self.window._update_diagnostics)
-        self.worker.scan_state.connect(self.window._set_scan_status)
-        self.worker.match_state.connect(self.window._match_state)
-        self.worker.scan_finished.connect(self.window._batch_scan_finished)
-        self.worker.done.connect(self._done)
-        self._set_running(True)
-        self.worker.start()
-
-    def _stop(self):
-        if self.worker is not None:
-            self.worker.stop()
-            self.stop_button.setEnabled(False)
-            self.summary.setText("Stopping · waiting for the current scan to restore...")
+        self.window.clear_station_results(selected)
+        for device in selected:
+            row = self.rows[device.element_id]
+            for col in range(2, len(self.COLUMNS)):
+                item = self.table.item(row, col)
+                item.setText("Queued" if col == len(self.COLUMNS) - 1 else "—")
+                item.setToolTip("")
+        worker = RFPhaseBatchThread(runner_factory)
+        self.window.thread = worker
+        worker.item.connect(self._item)
+        worker.point.connect(self.window._batch_point)
+        worker.diagnostic.connect(self.window._update_diagnostics)
+        worker.scan_state.connect(self.window._set_scan_status)
+        worker.match_state.connect(self.window._match_state)
+        worker.scan_finished.connect(self.window._batch_scan_finished)
+        worker.finished.connect(worker.deleteLater)
+        worker.done.connect(self._done)
+        self.summary.setText(f"Preparing · {len(tasks)} selected")
+        self.window._set_batch_running(True)
+        worker.start()
 
     @staticmethod
     def _number(value, suffix="", precision=2):
@@ -1242,60 +1176,50 @@ class RFPhaseBatchDialog(QDialog):
         return "—" if not math.isfinite(number) else f"{number:.{precision}f}{suffix}"
 
     def _item(self, task_index, record):
-        selected_rows = self._rows()
-        if task_index >= len(selected_rows):
-            return
-        row = selected_rows[task_index]
+        name = record["element_id"]
+        row = self.rows[name]
         quality = record.get("quality") or {}
         extrapolation = record.get("extrapolation") or {}
         status = str(record.get("status", "—"))
-        values = {
-            2: self._number(record.get("initial_phase_deg"), "°"),
-            3: self._number(quality.get("crest_phase_deg"), "°"),
-            4: self._number(quality.get("crest_energy_mev"), " MeV"),
-            5: self._number(quality.get("energy_gain_mev"), " MeV"),
-            6: self._number(quality.get("r_squared"), precision=4),
-            7: self._number(record.get("applied_phase_deg"), "°"),
-            8: _batch_status_text(status, extrapolation.get("verified") is True),
-        }
-        for column, value in values.items():
-            self.table.item(row, column).setText(value)
-        tooltip = record.get("message") or record.get("error") or ""
-        self.table.item(row, 8).setToolTip(str(tooltip))
-        completed = sum(
-            self.table.item(selected_row, 8).text()
-            not in {"—", "Pending", "Scanning", "Verifying", "Applying"}
-            for selected_row in selected_rows
+        values = (
+            self._number(quality.get("crest_phase_deg")),
+            self._number(quality.get("energy_gain_mev")),
+            self._number(quality.get("r_squared"), precision=3),
+            self._number(record.get("applied_phase_deg")),
+            _batch_status_text(status, extrapolation.get("verified") is True),
         )
-        self.progress.setValue(completed)
+        notes = [
+            f"Initial phase: {self._number(record.get('initial_phase_deg'), '°')}",
+            f"Crest energy: {self._number(quality.get('crest_energy_mev'), ' MeV')}",
+            record.get("message") or record.get("error") or "",
+        ]
+        for column, value in enumerate(values, 2):
+            item = self.table.item(row, column)
+            item.setText(value)
+            item.setToolTip("\n".join(filter(None, notes)))
+        if name == self.window.displayed_station and self.window.last_result:
+            self.window.last_result["queue_record"] = record
+            self.window._update_result_summary()
+            self.window._show_restore_status(self.window.last_result)
         if status == "scanning":
-            self.window._begin_batch_item(record.get("element_id", ""))
+            total = len(self.window.thread.runner.tasks)
+            self.summary.setText(f"{name} · {task_index + 1}/{total}")
+            self.table.selectRow(row)
+            self.window._begin_batch_item(name)
+
+    def show_reviewed_fit(self, name, fit):
+        row = self.rows[name]
+        fields = ("crest_phase_command_deg", "amplitude_mev", "r_squared")
+        for column, field in enumerate(fields, 2):
+            item = self.table.item(row, column)
+            item.setText(self._number((fit or {}).get(field), precision=3 if field == "r_squared" else 2))
+            item.setToolTip("Recalculated from the frames selected in Review data.")
 
     def _done(self, result):
-        worker = self.worker
-        self.worker = None
-        self._set_running(False)
-        self.progress.setValue(self.progress.maximum())
+        self.window.thread = None
+        self.window._set_batch_running(False)
         status = str(result.get("status", "failed")).replace("_", " ").title()
         detail = result.get("error") or result.get("directory", "")
-        self.summary.setText(f"{status} · {detail}")
+        self.summary.setText(f"{status} · {result['error']}" if result.get("error") else status)
+        self.summary.setToolTip(detail)
         self.window._set_scan_status(status, detail)
-        if worker is not None:
-            worker.deleteLater()
-        if self.close_when_done:
-            self.close_when_done = False
-            self.close()
-
-    def showEvent(self, event):
-        if not event.spontaneous() and self.worker is None and self.extrapolate is not None:
-            self.extrapolate.setChecked(False)
-            self.extension_limit.setValue(self.extension_limit.maximum())
-        super().showEvent(event)
-
-    def closeEvent(self, event):
-        if self.worker is not None and self.worker.isRunning():
-            self.close_when_done = True
-            self._stop()
-            event.ignore()
-            return
-        super().closeEvent(event)

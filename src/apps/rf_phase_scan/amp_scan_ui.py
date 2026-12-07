@@ -481,5 +481,6 @@ class AmpScanPage(QWidget):
                     axes.axvline(record[key], color=palette[color], linestyle="--", label=label)
             if "initial" in record:
                 axes.legend(facecolor=palette["plot"], labelcolor=palette["text"])
-        self.plot.fig.tight_layout()
+        if min(self.plot.fig.get_size_inches()) > 0:
+            self.plot.fig.tight_layout()
         self.plot.canvas.draw_idle()

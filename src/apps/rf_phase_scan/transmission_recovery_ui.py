@@ -579,10 +579,6 @@ class TransmissionRecoveryPage(QWidget):
             or not self.write_enabled
             or self.window._amp_busy()
             or self.window.thread is not None
-            or (
-                self.window.batch_dialog is not None
-                and self.window.batch_dialog.worker is not None
-            )
         ):
             return
         rows = self._selected_rows()
@@ -1247,7 +1243,8 @@ class TransmissionRecoveryPage(QWidget):
                 )
         if show_response:
             self._draw_response_plot()
-        self.plot.fig.tight_layout()
+        if min(self.plot.fig.get_size_inches()) > 0:
+            self.plot.fig.tight_layout()
         self.plot.canvas.draw_idle()
 
     def _draw_response_plot(self):

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 import time
 from datetime import datetime
 from pathlib import Path
@@ -30,6 +30,9 @@ from half_linac.src.apps.rf_phase_scan.energy_match_tuner import (
     RFPhaseEnergyMatcher, reference_x_pixel,
 )
 from half_linac.src.apps.rf_phase_scan.amp_scan_ui import AmpScanPage
+from half_linac.src.apps.rf_phase_scan.batch import (
+    CrestStationPanel, RFPhaseBatchHistoryDialog, discover_crest_devices,
+)
 from half_linac.src.apps.rf_phase_scan.executor import (
     RFPhaseScanCallbacks,
     RFPhaseScanExecutor,
@@ -40,7 +43,7 @@ from half_linac.src.apps.rf_phase_scan.history import (
     RFPhaseHistoryError,
     format_peak_history,
     latest_scan_history_path,
-    load_peak_history,
+    BatchHistory, load_crest_history,
 )
 from half_linac.src.apps.energy_spectrum.mplwidget import MplWidget as SpectrumPlot
 from half_linac.src.apps.rf_phase_scan.mplwidget import MplWidget
@@ -184,6 +187,7 @@ QToolButton#themeToggleButton {{ background: {p['button']}; border: 1px solid {p
 QToolButton#themeToggleButton:hover {{ background: {p['button_hover']}; }}
 QToolButton#themeToggleButton:pressed {{ background: {p['input']}; }}
 QTableWidget {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['border']}; gridline-color: {p['border']}; selection-background-color: {p['button_hover']}; }}
+QTableWidget#crestStations {{ alternate-background-color: {p['panel']}; selection-color: {p['text']}; font-size: 12px; }}
 QDialog QTableWidget, QFileDialog QAbstractItemView, QFileDialog QLineEdit {{
   background: {p['input']}; color: {p['text']};
   alternate-background-color: {p['summary']};
@@ -198,6 +202,7 @@ QFileDialog QToolButton:disabled {{ color: {p['muted']}; }}
 QDialog#batchHistoryDialog QScrollBar,
 QFileDialog QScrollBar {{ background: {p['input']}; color: {p['text']}; }}
 QHeaderView::section {{ background: {p['summary']}; color: {p['text']}; border: none; border-right: 1px solid {p['border']}; border-bottom: 1px solid {p['border']}; padding: 5px; font-weight: 700; }}
+QHeaderView#crestHeader::section {{ font-size: 12px; padding: 4px 2px; }}
 QHeaderView#scanTableHeader::section {{ font-size: 13px; }}
 QCheckBox {{ color: {p['text']}; font-size: 12px; font-weight: 600; spacing: 8px; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {p['border']}; border-radius: 4px; background-color: {p['input']}; }}
@@ -305,7 +310,7 @@ from half_linac.src.apps.rf_phase_scan.phase_energy_scan import (
 from half_linac.src.apps.rf_phase_scan.phase_scan_log import PhaseEnergyScanLog
 from half_linac.src.shared.machine_profile.app_runtime import resolve_app_runtime_paths
 from half_linac.src.shared.machine_profile import (
-    MachineProfileError, RuntimeContextWidget, get_workflow, list_elements, load_app_context,
+    MachineProfileError, RuntimeContextWidget, get_workflow, load_app_context,
     require_workflow_write_allowed, resolve_channel, resolve_element_image_geometry,
     resolve_write_target, workflow_writes_allowed, EnergyControlLock,
 )
@@ -602,6 +607,17 @@ class ScanThread(QThread):
             )
 
 
+@dataclass
+class CrestStationReview:
+    phase_mode: str
+    result: dict = field(default_factory=dict)
+    points: list = field(default_factory=list)
+    fit: dict | None = None
+    diagnostic: tuple | None = None
+    review_path: Path | None = None
+    dirty: bool = False
+
+
 class RFPhaseScanWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -613,12 +629,13 @@ class RFPhaseScanWindow(QMainWindow):
         self.config = dict(get_workflow(self.context.profile, "rf_phase_scan"))
         self.runtime_paths = resolve_app_runtime_paths(Path(__file__).resolve().parent, self.context)
         self.thread = None
-        self.batch_dialog = None
+        self.crest_stations = None
+        self.station_results = {}
+        self.displayed_station = None
         self.recovery_page = None
         self.crest_page = None
         self.amp_page = None
         self._phase_selection = None
-        self._batch_selection = None
         self.scan_enabled = workflow_writes_allowed(self.context, "rf_phase_scan")
         if "scan" not in self.config:
             self._build_tuning_tabs()
@@ -634,18 +651,6 @@ class RFPhaseScanWindow(QMainWindow):
         )
         self.image_flip_y = diagnostic_geometry.flip_y
         self.preview_energy_mev = float(self.config.get("preview_energy_mev", 2200.0))
-        self.targets = []
-        if self.scan_enabled and self.config.get("enabled", True):
-            for element in list_elements(self.context, kind="rf"):
-                if "llrf" in element.tags and "wrapped_phase" in element.tags:
-                    try: self.targets.append(resolve_write_target(self.context, element.id, logical_channel="phase_set", unit="deg"))
-                    except MachineProfileError: pass
-        self.combo = QComboBox()
-        self.combo.addItems([t.element_id for t in self.targets])
-        default = str(self.config.get("default_element", ""))
-        idx = self.combo.findText(default)
-        if idx >= 0:
-            self.combo.setCurrentIndex(idx)
         scan_config = dict(self.config["scan"])
         phase_config = dict(scan_config["phase"])
         self.phase_verification = dict(phase_config.get("readback_verification", {}))
@@ -653,6 +658,12 @@ class RFPhaseScanWindow(QMainWindow):
         self.phase_verification.setdefault("tolerance_deg", 0.1)
         self.phase_verification.setdefault("timeout_s", 2.0)
         self.phase_verification.setdefault("poll_interval_s", 0.05)
+        devices = discover_crest_devices(
+            self.context, self.config, self.phase_verification["channel"]
+        ) if self.scan_enabled and self.config.get("enabled", True) else ()
+        default = self.config.get("default_element")
+        if devices and not any(device.element_id == default for device in devices):
+            default = devices[0].element_id
         tracking_config = dict(scan_config["energy_tracking"])
         sampling_config = dict(scan_config["point_measurement"])
         self.phase_mode = QComboBox()
@@ -767,12 +778,14 @@ class RFPhaseScanWindow(QMainWindow):
         self.plot = MplWidget()
         for toolbar in self.plot.findChildren(QToolBar):
             toolbar.hide()
-        self.plot.setMinimumHeight(260)
+        self.plot.fig.set_layout_engine("constrained")
+        self.plot.setMinimumHeight(175)
         self.plot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.image_plot = MplWidget()
         for toolbar in self.image_plot.findChildren(QToolBar):
             toolbar.hide()
-        self.image_plot.setMinimumHeight(280)
+        self.image_plot.fig.set_layout_engine("constrained")
+        self.image_plot.setMinimumHeight(180)
         self.image_plot.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.energy_axis = None
         self.latest_diagnostic = None
@@ -781,18 +794,16 @@ class RFPhaseScanWindow(QMainWindow):
         self.active_phase_mode = str(self.phase_mode.currentData())
         self.spectrum_summary = QLabel("Energy N/A  |  Spread N/A  |  Fit waiting")
         self.spectrum_summary.setProperty("role", "muted")
-        self.start = QPushButton("Start scan")
+        self.start = QPushButton("Start")
         self.start.setObjectName("startButton")
-        self.batch_button = QPushButton("Batch…")
         self.stop = QPushButton("Stop")
         self.history_button = QPushButton("History...")
         self.review_button = QPushButton("Review data...")
         self.review_button.setEnabled(False)
         self.stop.setObjectName("stopButton")
         self.stop.setEnabled(False)
-        self.start.clicked.connect(self.start_scan)
-        self.batch_button.clicked.connect(self._show_batch_dialog)
-        self.batch_button.setVisible(bool(self.batch_config.get("enabled", False)))
+        self.crest_stations = CrestStationPanel(self, devices)
+        self.start.clicked.connect(self.crest_stations.start)
         self.stop.clicked.connect(self.stop_scan)
         self.history_button.clicked.connect(self._show_peak_history)
         self.load_background_button.clicked.connect(self.load_background_file)
@@ -831,16 +842,16 @@ class RFPhaseScanWindow(QMainWindow):
         summary_layout.addLayout(header_layout)
 
         self.status_panel = RFPhaseStatusStrip(summary)
-        self.status_panel.add_item("device", "Device", self.combo.currentText() or "No LLRF")
+        self.status_panel.add_item("device", "Device", default if devices else "No LLRF")
         self.status_panel.add_item("station", "Station", str(self.diagnostics["flag_element"]))
         self.status_panel.add_item(
             "scan",
             "Scan",
-            "Ready" if self.targets else "Preview only",
+            "Ready" if devices else "Preview only",
         )
         self.status_panel.add_item(
             "restore",
-            "Restore",
+            "Setpoints",
             "Not run" if self.scan_enabled else "Not applicable",
         )
         self.status_panel.finish()
@@ -848,72 +859,31 @@ class RFPhaseScanWindow(QMainWindow):
         summary_layout.addWidget(self.status_panel)
         root.addWidget(summary)
 
-        workspace = QHBoxLayout()
-        workspace.setSpacing(12)
-        control_column = QVBoxLayout()
-        control_column.setSpacing(10)
-        control_panel = QWidget()
-        control_panel.setFixedWidth(360)
-        controls_layout = QVBoxLayout(control_panel)
-        controls_layout.setContentsMargins(0, 0, 0, 0)
-        controls_layout.setSpacing(10)
-
-        def parameter_card(title, form):
-            card = QFrame()
-            card.setObjectName("parameterCard")
-            layout = QVBoxLayout(card)
-            layout.setContentsMargins(12, 10, 12, 11)
-            layout.setSpacing(8)
-            layout.addWidget(self._section_title(title))
-            layout.addLayout(form)
-            controls_layout.addWidget(card)
-            return card
-
-        phase_form = QFormLayout()
-        phase_form.setSpacing(7)
-        phase_form.addRow("LLRF", self.combo)
-        phase_form.addRow("Phase mode", self.phase_mode)
+        parameters = QFrame()
+        parameters.setObjectName("parameterCard")
+        parameter_layout = QGridLayout(parameters)
         self.low_label = QLabel()
         self.high_label = QLabel()
-        phase_form.addRow(self.low_label, self.low)
-        phase_form.addRow(self.high_label, self.high)
-        phase_form.addRow("Points", self.points)
-        phase_form.addRow("Phase settle time", self.settle)
-        phase_form.addRow("Samples per point", self.measurement_samples)
-        phase_form.addRow("Sample interval", self.measurement_interval)
-        parameter_card("Phase scan", phase_form)
+        fields = (
+            (QLabel("Phase mode"), self.phase_mode), (self.low_label, self.low),
+            (self.high_label, self.high), (QLabel("Points"), self.points),
+            (QLabel("Phase settle"), self.settle), (QLabel("Samples per point"), self.measurement_samples),
+            (QLabel("Sample interval"), self.measurement_interval), (QLabel("Correction window"), self.tracking),
+        )
+        for col, (label, editor) in enumerate(fields):
+            label.setBuddy(editor)
+            parameter_layout.addWidget(label, 0, col)
+            parameter_layout.addWidget(editor, 1, col)
+        self.auto_tune_settings_button.setText("Energy Match…")
+        parameter_layout.addWidget(self.auto_tune_settings_button, 2, 0)
+        parameter_layout.addWidget(self.auto_tune_settings_summary, 2, 1, 1, len(fields) - 1)
+        parameters.setEnabled(bool(devices))
+        root.addWidget(parameters)
 
-        energy_form = QFormLayout()
-        energy_form.setSpacing(7)
-        energy_form.addRow("Correction window", self.tracking)
-        parameter_card("Energy tracking", energy_form)
-
-        auto_tune_header = QHBoxLayout()
-        auto_tune_header.addWidget(self._section_title("Energy Match"))
-        auto_tune_header.addStretch(1)
-        auto_tune_header.addWidget(self.auto_tune_settings_button)
-        match_card = QFrame()
-        match_card.setObjectName("parameterCard")
-        match_layout = QVBoxLayout(match_card)
-        match_layout.setContentsMargins(12, 10, 12, 11)
-        match_layout.setSpacing(8)
-        match_layout.addLayout(auto_tune_header)
-        match_layout.addWidget(self.auto_tune_settings_summary)
-        controls_layout.addWidget(match_card)
-
-        controls_layout.addStretch(1)
-        action_layout = QHBoxLayout()
-        action_layout.setContentsMargins(12, 0, 12, 0)
-        action_layout.setSpacing(8)
-        action_layout.addWidget(self.start, 1)
-        action_layout.addWidget(self.batch_button)
-        action_layout.addWidget(self.stop)
-        controls_layout.addLayout(action_layout)
-        controls_layout.addWidget(self.progress)
-        control_panel.setEnabled(bool(self.targets))
-
-        control_column.addWidget(control_panel, 1)
-
+        workspace = QSplitter(Qt.Horizontal, body)
+        workspace.setObjectName("scanSplitter")
+        workspace.setChildrenCollapsible(False)
+        workspace.addWidget(self.crest_stations)
         plot_card = QFrame()
         plot_card.setObjectName("plotCard")
         plot_layout = QVBoxLayout(plot_card)
@@ -932,13 +902,13 @@ class RFPhaseScanWindow(QMainWindow):
             self._section_title(f"{self.diagnostics['flag_element']} Image / Energy Spectrum")
         )
         diagnostic_header.addStretch(1)
-        diagnostic_header.addWidget(self.spectrum_summary)
+        diagnostic_header.addWidget(self.fit_status_label)
+        self.spectrum_summary.setWordWrap(True)
         plot_layout.addLayout(diagnostic_header)
+        plot_layout.addWidget(self.spectrum_summary)
         diagnostic_controls = QHBoxLayout()
         diagnostic_controls.setContentsMargins(0, 0, 0, 0)
         diagnostic_controls.setSpacing(7)
-        diagnostic_controls.addWidget(self.fit_status_label)
-        diagnostic_controls.addStretch(1)
         diagnostic_controls.addWidget(self.roi_status_label)
         diagnostic_controls.addWidget(self.roi_button)
         diagnostic_controls.addWidget(self.background_status)
@@ -946,12 +916,20 @@ class RFPhaseScanWindow(QMainWindow):
         self.use_background.setText("Apply BG")
         diagnostic_controls.addWidget(self.use_background)
         diagnostic_controls.addWidget(self.preview_button)
+        diagnostic_controls.addStretch(1)
         plot_layout.addLayout(diagnostic_controls)
         plot_layout.addWidget(self.image_plot, 2)
         plot_layout.addWidget(self.result)
-        workspace.addLayout(control_column)
-        workspace.addWidget(plot_card, 1)
-        root.addLayout(workspace, 1)
+        workspace.addWidget(plot_card)
+        workspace.setSizes([580, 780])
+        root.addWidget(workspace, 1)
+        actions = QHBoxLayout()
+        actions.addWidget(self.crest_stations.apply_qualified)
+        actions.addWidget(self.start)
+        actions.addWidget(self.stop)
+        actions.addWidget(self.progress, 1)
+        actions.addStretch()
+        root.addLayout(actions)
         self.crest_page = body
         self._build_tuning_tabs()
         self.points_data = []
@@ -960,9 +938,7 @@ class RFPhaseScanWindow(QMainWindow):
         self.review_dirty = False
         self._build_data_review_dialog()
         self.review_button.clicked.connect(self._show_data_review)
-        self.combo.currentTextChanged.connect(
-            lambda text: self.status_panel.set_item("device", text or "No LLRF")
-        )
+        self.crest_stations.table.currentCellChanged.connect(self._station_row_changed)
         self.phase_mode.currentIndexChanged.connect(self._sync_phase_mode_labels)
         self.auto_tune_settings_button.clicked.connect(self._show_auto_tune_settings)
         self._sync_phase_mode_labels()
@@ -972,10 +948,9 @@ class RFPhaseScanWindow(QMainWindow):
         self._build_background_dialog()
         self._update_roi_status()
         self._load_latest_background(silent=True)
-        self.start.setEnabled(bool(self.targets))
-        self.batch_button.setEnabled(
-            bool(self.targets) and bool(self.batch_config.get("enabled", False))
-        )
+        self.crest_stations.select_stations([default])
+        if devices:
+            self.crest_stations.table.selectRow(self.crest_stations.rows[default])
 
         for widget in (self.low, self.high):
             widget.setSuffix(" deg")
@@ -1026,16 +1001,12 @@ class RFPhaseScanWindow(QMainWindow):
         return self.recovery_page is not None and self.recovery_page.is_busy()
 
     def _phase_busy(self):
-        return (
-            self.thread is not None
-            or (self.batch_dialog is not None and self.batch_dialog.worker is not None)
-            or self._recovery_busy()
-        )
+        return self.thread is not None or self._recovery_busy()
 
     def _refresh_tuning_tabs(self, *_):
         amp_busy = self._amp_busy()
         for page, busy in (
-            (self.recovery_page, amp_busy),
+            (self.recovery_page, amp_busy or self.thread is not None),
             (self.crest_page, amp_busy or self._recovery_busy()),
             (self.amp_page, self._phase_busy()),
         ):
@@ -1055,15 +1026,10 @@ class RFPhaseScanWindow(QMainWindow):
         stations, self._phase_selection = self._phase_selection, None
         if self.recovery_page is not None:
             self.recovery_page.select_stations(stations)
-        for station in stations:
-            index = self.combo.findText(station)
-            if index >= 0:
-                self.combo.setCurrentIndex(index)
-                break
-        if self.batch_dialog is None:
-            self._batch_selection = stations
-        else:
-            self.batch_dialog.select_stations(stations)
+        self.crest_stations.select_stations(stations)
+        selected = self.crest_stations.selected_devices()
+        if selected:
+            self.crest_stations.table.selectRow(self.crest_stations.rows[selected[0].element_id])
 
     @staticmethod
     def _spin(value, low, high):
@@ -1419,6 +1385,8 @@ class RFPhaseScanWindow(QMainWindow):
         self._populate_review_tables()
         self._redraw_plot(self.last_fit, self.last_initial_phase)
         self._update_result_summary(reviewed=True)
+        if self.displayed_station is not None:
+            self.crest_stations.show_reviewed_fit(self.displayed_station, self.last_fit)
 
     def _fit_crest_dialog(self, dialog):
         available = self.screen().availableGeometry().adjusted(12, 12, -12, -36)
@@ -1443,12 +1411,15 @@ class RFPhaseScanWindow(QMainWindow):
             self,
             "View Historical RF Crest",
             str(start),
-            "RF phase scan JSON (phase_energy_scan_*.json);;JSON files (*.json)",
+            "RF crest results (phase_energy_scan_*.json batch.json);;JSON files (*.json)",
         )
         if not path:
             return
         try:
-            history = load_peak_history(path)
+            history = load_crest_history(path)
+            if isinstance(history, BatchHistory):
+                RFPhaseBatchHistoryDialog(history, self).exec_()
+                return
         except RFPhaseHistoryError as exc:
             QMessageBox.warning(self, "Historical RF Crest", str(exc))
             return
@@ -1638,6 +1609,7 @@ class RFPhaseScanWindow(QMainWindow):
 
     def _toggle_theme(self):
         self.current_theme = "light" if self.current_theme == "dark" else "dark"
+        self._apply_theme()
         self._redraw_plot(self.last_fit, self.last_initial_phase)
         if self.latest_diagnostic is None:
             self._draw_diagnostic_placeholders()
@@ -1767,10 +1739,6 @@ class RFPhaseScanWindow(QMainWindow):
             0.5, 0.5, "Waiting for matched beam",
             ha="center", va="center", color=palette["muted"],
             transform=self.image_plot.axes.transAxes,
-        )
-        self.image_plot.fig.tight_layout()
-        self.image_plot.fig.subplots_adjust(
-            left=0.09, right=0.97, bottom=0.14, top=0.80
         )
         self.image_plot.canvas.draw_idle()
         self.spectrum_summary.setText("Energy N/A  |  Spread N/A  |  Fit waiting")
@@ -1929,10 +1897,6 @@ class RFPhaseScanWindow(QMainWindow):
                 transform=self.image_plot.axes.transAxes,
             )
             diagnostic_ok = False
-        self.image_plot.fig.tight_layout()
-        self.image_plot.fig.subplots_adjust(
-            left=0.09, right=0.97, bottom=0.20, top=0.80
-        )
         self.image_plot.canvas.draw_idle()
         return diagnostic_ok
 
@@ -2067,20 +2031,14 @@ class RFPhaseScanWindow(QMainWindow):
                     0.02, 0.96, "Crest near scan boundary", ha="left", va="top",
                     color=palette["warning"], transform=axes.transAxes,
                 )
-        axes.set_xlabel(
-            "Phase (deg)" if self.active_phase_mode == "absolute" else "Phase offset (deg)"
+        self._style_axes(
+            axes, "Phase (deg)" if self.active_phase_mode == "absolute" else "Phase offset (deg)",
+            "Measured beam energy (MeV)",
         )
-        axes.set_ylabel("Measured beam energy (MeV)")
-        axes.grid(True, color=palette["grid"], linewidth=0.7, alpha=0.7)
         if frame_energy or valid or failed or low_signal or excluded or excluded_frame_energy:
             legend = axes.legend(frameon=False, fontsize=8, loc="best")
             for text in legend.get_texts():
                 text.set_color(palette["text"])
-        self._apply_theme()
-        self.plot.fig.tight_layout()
-        self.plot.fig.subplots_adjust(
-            left=0.09, right=0.97, bottom=0.18, top=0.95
-        )
         self.plot.canvas.draw_idle()
 
     def _build_background_dialog(self):
@@ -2373,65 +2331,83 @@ class RFPhaseScanWindow(QMainWindow):
             energy_machine_high_mev=float(energy_limit.high),
         )
 
-    def _show_batch_dialog(self):
-        if self._amp_busy() or self.thread is not None or (
-            self.recovery_page is not None
-            and self.recovery_page.is_running()
-        ):
-            return
-        from half_linac.src.apps.rf_phase_scan.batch import RFPhaseBatchDialog
-
-        if self.batch_dialog is None:
-            self.batch_dialog = RFPhaseBatchDialog(self)
-            if self._batch_selection is not None:
-                self.batch_dialog.select_stations(self._batch_selection)
-                self._batch_selection = None
-        self.batch_dialog.show()
-        self.batch_dialog.raise_()
-        self.batch_dialog.activateWindow()
-
     def _set_batch_running(self, running):
         self._refresh_tuning_tabs()
         for widget in (
-            self.combo, self.phase_mode, self.low, self.high, self.points,
+            self.phase_mode, self.low, self.high, self.points,
             self.settle, self.tracking, self.measurement_samples,
             self.measurement_interval, self.auto_tune_settings_button,
             self.use_background, self.background_settings_button,
             self.roi_button, self.preview_button,
         ):
             widget.setEnabled(not running)
-        self.start.setEnabled(not running and bool(self.targets))
-        self.batch_button.setEnabled(
-            not running
-            and bool(self.targets)
-            and bool(self.batch_config.get("enabled", False))
-        )
+        if running:
+            self.review_dialog.hide()
+        self.stop.setEnabled(running)
         self.review_button.setEnabled(not running and bool(self.points_data))
+        self.crest_stations.refresh_controls()
 
     def _set_recovery_running(self, running):
         self._refresh_tuning_tabs()
-        self.start.setEnabled(
-            not running and self.thread is None and bool(self.targets)
+        if self.crest_stations is not None:
+            self.crest_stations.refresh_controls()
+
+    def _remember_station(self):
+        if self.displayed_station and self.last_result:
+            self.station_results[self.displayed_station] = CrestStationReview(
+                phase_mode=self.active_phase_mode, result=self.last_result,
+                points=self.points_data, fit=self.last_fit, diagnostic=self.latest_diagnostic,
+                review_path=self.last_review_path, dirty=self.review_dirty,
+            )
+
+    def _display_station(self, name):
+        self.displayed_station = name
+        self.status_panel.set_item("device", name)
+        self.review_dialog.hide()
+        review = self.station_results.get(name) or CrestStationReview(str(self.phase_mode.currentData()))
+        self.last_result = review.result
+        self.points_data = review.points
+        self.last_fit = review.fit
+        self.latest_diagnostic = review.diagnostic
+        self.active_phase_mode = review.phase_mode
+        self.last_review_path = review.review_path
+        self.review_dirty = review.dirty
+        self.last_initial_phase = self.last_result.get("initial_phase_deg")
+        self.review_button.setEnabled(self.thread is None and bool(self.points_data))
+        self.review_summary.setText(
+            "Selection changed · click Recalculate" if self.review_dirty
+            else "Manual review" if self.last_review_path else "Automatic frame selection"
         )
-        self.batch_button.setEnabled(
-            not running
-            and self.thread is None
-            and bool(self.targets)
-            and bool(self.batch_config.get("enabled", False))
-        )
+        self._populate_review_tables()
+        self._redraw_plot(self.last_fit, self.last_initial_phase)
+        if self.latest_diagnostic is None:
+            self._draw_diagnostic_placeholders()
+        else:
+            self._update_diagnostics(*self.latest_diagnostic)
+        if self.last_result:
+            self._update_result_summary(reviewed=self.last_review_path is not None)
+            self._show_restore_status(self.last_result)
+        else:
+            self.result.setText("No scan result")
+            self.status_panel.set_item("restore", "Not run")
+
+    def _station_row_changed(self, row, _col, _old_row, _old_col):
+        if row >= 0 and self.thread is None:
+            name = self.crest_stations.devices[row].element_id
+            if name != self.displayed_station:
+                self._remember_station()
+                self._display_station(name)
+
+    def clear_station_results(self, devices):
+        self._remember_station()
+        for device in devices:
+            self.station_results.pop(device.element_id, None)
+        if self.displayed_station not in self.station_results and self.displayed_station:
+            self._display_station(self.displayed_station)
 
     def _begin_batch_item(self, element_id):
-        index = self.combo.findText(str(element_id))
-        if index >= 0:
-            self.combo.setCurrentIndex(index)
-        self.points_data = []
-        self.last_result = {}
-        self.last_review_path = None
-        self.review_dirty = False
-        self.review_button.setEnabled(False)
-        self.last_fit = None
-        self.last_initial_phase = None
-        self.active_phase_mode = str(self.phase_mode.currentData())
+        self._remember_station()
+        self._display_station(element_id)
         self.progress.setRange(0, self.points.value())
         self.progress.setValue(0)
         self.progress.setTextVisible(True)
@@ -2451,150 +2427,24 @@ class RFPhaseScanWindow(QMainWindow):
             self._prepare_review_point(point)
         self.last_fit = result.get("fit") or None
         self.last_initial_phase = result.get("initial_phase_deg")
-        batch_running = (
-            self.batch_dialog is not None
-            and self.batch_dialog.worker is not None
-        )
-        self.review_button.setEnabled(bool(self.points_data) and not batch_running)
+        self.review_button.setEnabled(self.thread is None and bool(self.points_data))
         self._populate_review_tables()
         self._redraw_plot(self.last_fit, self.last_initial_phase)
         self._update_result_summary()
         self.progress.setVisible(False)
-        if result.get("phase_restored") and result.get("energy_restored"):
+        self._show_restore_status(result)
+        self._remember_station()
+
+    def _show_restore_status(self, result):
+        record = result.get("queue_record", {})
+        if record.get("status") == "applied":
+            self.status_panel.set_item("restore", "Crest applied", "success")
+        elif record.get("status") == "restore_failed":
+            self.status_panel.set_item("restore", "Restore failed", "warning")
+        elif result.get("phase_restored") and result.get("energy_restored"):
             self.status_panel.set_item("restore", "Phase + energy OK", "success")
         else:
             self.status_panel.set_item("restore", "Failed", "warning")
-
-    def start_scan(self):
-        if self._amp_busy() or not self.targets or self.thread is not None: return
-        if (
-            self.recovery_page is not None
-            and self.recovery_page.is_running()
-        ):
-            return
-        if self.batch_dialog is not None and self.batch_dialog.worker is not None:
-            return
-        target = self.targets[self.combo.currentIndex()]
-        energy_element = str(self.config["energy_element"])
-        if self.low.value() >= self.high.value() or self.high.value() - self.low.value() > 360:
-            self._set_scan_status("Invalid phase range")
-            return
-        try:
-            self._validate_auto_tune_settings()
-        except ValueError as exc:
-            self._set_scan_status("Invalid Energy Match settings", str(exc))
-            QMessageBox.warning(self, "Energy Match Settings", str(exc))
-            return
-        if not self.preview_current_diagnostic(show_warning=True):
-            return
-        scan_config = dict(self.config["scan"])
-        tracking_config = dict(scan_config["energy_tracking"])
-        sampling_config = dict(scan_config["point_measurement"])
-        auto_tune_settings = self._resolved_auto_tune_settings(
-            resolve_element_image_geometry(
-                self.context,
-                self.diagnostics["flag_element"],
-                self.context.control_backend.name,
-            )
-        )
-        energy_target = resolve_write_target(
-            self.context,
-            energy_element,
-            logical_channel=self.config["energy_set_channel"],
-            unit="MeV",
-        )
-        energy_limit = energy_target.machine_limit
-        if energy_limit.low is None or energy_limit.high is None:
-            self._set_scan_status(
-                "Missing energy limits",
-                f"Configure finite limits for {energy_element}.{self.config['energy_set_channel']}.",
-            )
-            return
-        configured_energy_range = dict(self.auto_tune_config["range"])
-        energy_low = max(float(energy_limit.low), float(configured_energy_range["low"]))
-        energy_high = min(float(energy_limit.high), float(configured_energy_range["high"]))
-        if energy_low >= energy_high:
-            self._set_scan_status(
-                "Invalid energy limits",
-                "Energy Match range does not overlap the machine energy limits.",
-            )
-            return
-        phase = PhaseScanSettings(
-            low_offset_deg=float(self.low.value()),
-            high_offset_deg=float(self.high.value()),
-            points=self.points.value(),
-            phase_settle_time_s=float(self.settle.value()),
-            tracking_half_window_mev=float(self.tracking.value()),
-            energy_low_mev=energy_low,
-            energy_high_mev=energy_high,
-            phase_mode=str(self.phase_mode.currentData()),
-            min_relative_brightness=float(
-                sampling_config.get("fit_min_relative_brightness", 0.05)
-            ),
-        )
-        image_pv = PV(resolve_channel(
-            self.context,
-            self.diagnostics["flag_element"],
-            self.diagnostics["flag_image_channel"],
-        ))
-        geometry = resolve_element_image_geometry(self.context, self.diagnostics["flag_element"], self.context.control_backend.name)
-        point_measurement = {
-            "samples": self.measurement_samples.value(),
-            "interval_s": self.measurement_interval.value(),
-            "min_valid_samples": min(
-                int(sampling_config["min_valid_samples"]),
-                self.measurement_samples.value(),
-            ),
-        }
-        energy_pv = energy_target.pv_name
-        phase_readback_pv = resolve_channel(
-            self.context,
-            target.element_id,
-            str(self.phase_verification["channel"]),
-        )
-        self.points_data = []
-        self.last_result = {}
-        self.last_review_path = None
-        self.review_dirty = False
-        self.review_button.setEnabled(False)
-        self.review_dialog.hide()
-        self.phase_review_table.setRowCount(0)
-        self.frame_review_table.setRowCount(0)
-        self.review_summary.setText(
-            "Automatic selection · final point energy is the mean of selected frames."
-        )
-        self.active_phase_mode = phase.phase_mode
-        self.last_fit = None
-        self.last_initial_phase = None
-        self.progress.setRange(0, phase.points)
-        self.progress.setValue(0)
-        self.progress.setFormat(f"0 / {phase.points}")
-        self.progress.setTextVisible(True)
-        self.progress.setVisible(True)
-        self.status_panel.set_item("restore", "Pending", "subtle")
-        background_metadata = dict(self.background_metadata)
-        background_metadata["path"] = str(self.runtime_paths["background_image_path"]) if self.background_image is not None else None
-        background_metadata["shape"] = list(self.background_image.shape) if self.background_image is not None else None
-        background_metadata["phase_mode"] = phase.phase_mode
-        background_metadata["point_measurement"] = dict(point_measurement)
-        background_metadata["energy_match_settings"] = dict(auto_tune_settings)
-        background_metadata["roi_enabled"] = self.roi_control.use_roi.isChecked()
-        background_metadata["roi"] = self.roi_control.roi().as_dict()
-        self.thread = ScanThread(context=self.context, target=target, settings=phase, scan=auto_tune_settings, image_pv=image_pv, image_shape=geometry.shape, pixel_width_mm=geometry.pixel_width_mm, phase_pv=target.pv_name, phase_readback_pv=phase_readback_pv, phase_verification=self.phase_verification, energy_pv=energy_pv, remove_bg=self.use_background.isChecked() and self.background_image is not None, bg_image=self.background_image, background_metadata=background_metadata, point_measurement=point_measurement, roi=self.roi_control.active_roi())
-        for widget in (self.combo, self.phase_mode, self.low, self.high, self.points, self.settle, self.tracking, self.measurement_samples, self.measurement_interval, self.auto_tune_settings_button, self.use_background, self.background_settings_button, self.roi_button, self.preview_button):
-            widget.setEnabled(False)
-        self.thread.point.connect(self._point)
-        self.thread.diagnostic.connect(self._update_diagnostics)
-        self.thread.state.connect(self._set_scan_status)
-        self.thread.match_state.connect(self._match_state)
-        self.thread.progress.connect(self._update_progress)
-        self.thread.done.connect(self.finished)
-        self._set_scan_status("Preparing")
-        self._refresh_tuning_tabs()
-        self.thread.start()
-        self.start.setEnabled(False)
-        self.batch_button.setEnabled(False)
-        self.stop.setEnabled(True)
 
     def _point(self, point):
         self._prepare_review_point(point)
@@ -2620,7 +2470,9 @@ class RFPhaseScanWindow(QMainWindow):
 
     def stop_scan(self):
         if self.thread is not None:
-            self.thread.requestInterruption()
+            self.thread.stop()
+            self.stop.setEnabled(False)
+            self.crest_stations.summary.setText("Stopping · waiting for restore")
             self._set_scan_status("Stopping")
 
     def _update_result_summary(self, *, reviewed=False):
@@ -2632,10 +2484,18 @@ class RFPhaseScanWindow(QMainWindow):
             paths = f"\nCSV: {result.get('csv_path')}\nJSON: {result.get('json_path')}"
         if self.last_review_path is not None:
             paths += f"\nReview: {self.last_review_path}"
+        record = result.get("queue_record", {})
+        if record.get("status") == "applied":
+            state = f"Applied {record['applied_phase_deg']:+.2f}° · LINAC_ENERGY {record['applied_energy_mev']:.2f} MeV"
+        elif record.get("status") in {"failed", "restore_failed"}:
+            state = record.get("error") or "Failed"
+        else:
+            state = (
+                f"Scan restore: phase {'OK' if result.get('phase_restored') else 'FAILED'}  |  "
+                f"energy {'OK' if result.get('energy_restored') else 'FAILED'}"
+            )
         self.result.setText(
-            f"Restore: phase {'OK' if result.get('phase_restored') else 'FAILED'}  |  "
-            f"energy {'OK' if result.get('energy_restored') else 'FAILED'}"
-            + review_text
+            state + review_text
             + (
                 f"  |  Crest phase {float(fit['crest_phase_command_deg']):+.2f} deg  |  "
                 f"Energy gain {float(fit['amplitude_mev']):.2f} MeV  |  "
@@ -2646,37 +2506,6 @@ class RFPhaseScanWindow(QMainWindow):
             )
             + paths
         )
-
-    def finished(self, result):
-        self._set_scan_status(str(result.get("status", "FAILED")))
-        self.stop.setEnabled(False); self.start.setEnabled(True); self.thread = None
-        self._refresh_tuning_tabs()
-        self.batch_button.setEnabled(
-            bool(self.targets) and bool(self.batch_config.get("enabled", False))
-        )
-        self.progress.setVisible(False)
-        self.last_result = dict(result)
-        if not self.points_data and result.get("points"):
-            self.points_data = [dict(point) for point in result["points"]]
-        for point in self.points_data:
-            self._prepare_review_point(point)
-        fit = result.get("fit") or {}
-        self.last_fit = fit or None
-        self.last_initial_phase = result.get("initial_phase_deg")
-        self.review_button.setEnabled(bool(self.points_data))
-        self._populate_review_tables()
-        self._redraw_plot(self.last_fit, self.last_initial_phase)
-        self._update_result_summary()
-        phase_restored = bool(result.get("phase_restored"))
-        energy_restored = bool(result.get("energy_restored"))
-        if phase_restored and energy_restored:
-            self.status_panel.set_item("restore", "Phase + energy OK", "success")
-        elif phase_restored or energy_restored:
-            self.status_panel.set_item("restore", "Partial failure", "warning")
-        else:
-            self.status_panel.set_item("restore", "Failed", "warning")
-        for widget in (self.combo, self.phase_mode, self.low, self.high, self.points, self.settle, self.tracking, self.measurement_samples, self.measurement_interval, self.auto_tune_settings_button, self.use_background, self.background_settings_button, self.roi_button, self.preview_button):
-            widget.setEnabled(True)
 
     def closeEvent(self, event):
         if self._amp_busy() and not self.amp_page.stop_and_wait(15000):
@@ -2693,18 +2522,8 @@ class RFPhaseScanWindow(QMainWindow):
                 )
                 event.ignore()
                 return
-        if (
-            self.batch_dialog is not None
-            and self.batch_dialog.worker is not None
-            and self.batch_dialog.worker.isRunning()
-        ):
-            self.batch_dialog.worker.stop()
-            if not self.batch_dialog.worker.wait(15000):
-                self._set_scan_status("Restoring", "Batch restore is still in progress; close deferred.")
-                event.ignore()
-                return
         if self.thread is not None and self.thread.isRunning():
-            self.thread.requestInterruption()
+            self.thread.stop()
             if not self.thread.wait(15000):
                 self._set_scan_status("Restoring", "Machine state restore is still in progress; close deferred.")
                 event.ignore()

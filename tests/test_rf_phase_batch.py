@@ -219,62 +219,129 @@ def test_rf_batch_extrapolation_profile_limit_is_optional_and_validated():
     _validate_basic_app_support(profile, "rf_phase_scan", "real")
 
 
-def test_batch_dialog_defaults_to_all_and_disables_controls_while_running(
-    monkeypatch,
-):
+def test_crest_station_selection_and_apply_policy(monkeypatch):
     monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
     monkeypatch.setenv("HALF_LINAC_MACHINE_ID", "half")
     monkeypatch.setenv("HALF_LINAC_CONTROL_BACKEND", "real")
-    from PyQt5.QtCore import Qt
     from PyQt5.QtWidgets import QApplication
-    from half_linac.src.apps.rf_phase_scan.batch import RFPhaseBatchDialog
     from half_linac.src.apps.rf_phase_scan.main import RFPhaseScanWindow
 
     app = QApplication.instance() or QApplication([])
     window = RFPhaseScanWindow()
-    dialog = RFPhaseBatchDialog(window)
-    dialog.show()
+    stations = window.crest_stations
+    try:
+        assert stations.table.rowCount() == 21
+        assert [d.element_id for d in stations.selected_devices()] == ["LLRF01"]
+        assert not stations.apply_qualified.isChecked()
+        assert window.start.isEnabled()
+        stations.table.selectRow(stations.rows["LLRF03"])
+        assert window.displayed_station == "LLRF03"
+        assert [d.element_id for d in stations.selected_devices()] == ["LLRF01"]
+        stations.apply_qualified.setChecked(True)
+        stations.extrapolate.setChecked(True)
+        assert stations.extension_limit.isEnabled()
+        stations.all_button.click()
+        assert "LLRFPB" in [d.element_id for d in stations.selected_devices()]
+        assert not stations.apply_qualified.isChecked()
+        assert not stations.apply_qualified.isEnabled()
+        stations.clear_button.click()
+        assert not window.start.isEnabled()
+    finally:
+        window.close()
+        app.processEvents()
 
-    assert dialog.table.rowCount() == 20
-    assert all(
-        dialog.table.item(row, 0).checkState() == Qt.Checked
-        for row in range(dialog.table.rowCount())
-    )
-    assert not dialog.extrapolate.isChecked()
-    assert not dialog.extension_limit.isEnabled()
-    assert (dialog.extension_limit.minimum(), dialog.extension_limit.maximum()) == (1, 30)
-    assert dialog.extension_limit.value() == 30
-    dialog.extrapolate.setChecked(True)
-    assert dialog.extension_limit.isEnabled()
-    dialog.extension_limit.setValue(25)
-    dialog._select(False)
-    assert not dialog.start_button.isEnabled()
-    dialog._select(True)
-    assert dialog.start_button.isEnabled()
 
-    dialog._set_running(True)
-    assert not dialog.table.isEnabled()
-    assert not dialog.start_button.isEnabled()
-    assert not dialog.history_button.isEnabled()
-    assert dialog.stop_button.isEnabled()
-    assert not dialog.extrapolate.isEnabled()
-    assert not dialog.extension_limit.isEnabled()
-    assert not window.start.isEnabled()
-    dialog._set_running(False)
-    assert dialog.table.isEnabled()
-    assert dialog.history_button.isEnabled()
-    assert dialog.extension_limit.isEnabled()
-    assert dialog.extension_limit.value() == 25
+@pytest.mark.parametrize("apply", [False, True])
+def test_crest_page_runs_selected_stations_and_reviews_each_result(monkeypatch, tmp_path, apply):
+    from time import monotonic
+    from PyQt5.QtWidgets import QApplication, QMessageBox
+    from half_linac.src.apps.rf_phase_scan import batch, main
 
-    dialog.hide()
-    dialog.show()
-    assert not dialog.extrapolate.isChecked()
-    assert not dialog.extension_limit.isEnabled()
-    assert dialog.extension_limit.value() == 30
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("HALF_LINAC_MACHINE_ID", "half")
+    monkeypatch.setenv("HALF_LINAC_CONTROL_BACKEND", "real")
+    monkeypatch.setattr(main, "PV", lambda *_: object())
+    monkeypatch.setattr(main.RFPhaseScanWindow, "preview_current_diagnostic", lambda *_a, **_kw: True)
+    monkeypatch.setattr(main.RFPhaseScanWindow, "_load_latest_background", lambda *_a, **_kw: None)
+    monkeypatch.setattr(main, "resolve_app_runtime_paths", lambda *_: {"runs_dir": tmp_path, "latest_dir": tmp_path})
+    monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Yes)
+    seen = []
+    writes = []
+    state = {}
 
-    dialog.close()
-    window.close()
-    app.processEvents()
+    class Executor:
+        def __init__(self, request, **options):
+            self.request = request
+            self.directory = options["runs_dir"]
+
+        def run(self):
+            name = self.request.target.element_id
+            seen.append(name)
+            result = _scan_result(crest=len(seen), baseline=state[self.request.energy_pv])
+            result["json_path"] = str(self.directory / "phase_energy_scan.json")
+            for point in result["points"]:
+                energy = point["matched_energy_mev"]
+                point["frame_energies_mev"] = [energy - 0.1, energy, energy + 0.1]
+            return result
+
+        def set_phase(self, value):
+            writes.append((self.request.target.element_id, "phase"))
+            state[self.request.phase_pv] = state[self.request.phase_readback_pv] = value
+
+        def set_energy(self, value):
+            writes.append((self.request.target.element_id, "energy"))
+            state[self.request.energy_pv] = value
+
+    def runner(**kwargs):
+        for dev in kwargs["devices"]:
+            state[dev.phase_pv] = state[dev.phase_readback_pv] = 0.
+        state[kwargs["tasks"][0].request.energy_pv] = 1000.
+        return RFPhaseBatchRunner(**kwargs, executor_factory=Executor, read=state.get, lock_factory=lambda *_: _FakeLock())
+
+    monkeypatch.setattr(batch, "RFPhaseBatchRunner", runner)
+    app = QApplication.instance() or QApplication([])
+    window = main.RFPhaseScanWindow()
+    panel = window.crest_stations
+    try:
+        window.tuning_tabs.setCurrentWidget(window.crest_page)
+        panel.select_stations(["LLRF03", "LLRF01"])
+        panel.apply_qualified.setChecked(apply)
+        if apply:
+            with monkeypatch.context() as cancel:
+                cancel.setattr(QMessageBox, "question", lambda *_: QMessageBox.Cancel)
+                window.start.click()
+                assert window.thread is None and not seen and not writes
+        window.start.click()
+        assert not window.start.isEnabled() and window.stop.isEnabled()
+        assert not window.tuning_tabs.isTabEnabled(window.tuning_tabs.indexOf(window.recovery_page))
+        deadline = monotonic() + 10
+        while window.thread is not None and monotonic() < deadline:
+            app.processEvents()
+        assert window.thread is None
+        assert seen == ["LLRF01", "LLRF03"]
+        assert writes == ([(name, field) for name in seen for field in ("phase", "energy")] if apply else [])
+        for crest, name in enumerate(seen, 1):
+            row = panel.rows[name]
+            panel.table.selectRow(row)
+            assert panel.table.item(row, 6).text() == ("Applied" if apply else "Restored")
+            assert window.displayed_station == name and window.review_button.isEnabled()
+            assert window.last_fit["crest_phase_command_deg"] == crest
+            assert name in window.last_result["json_path"]
+            assert len(window.points_data) == 7
+        panel.table.selectRow(panel.rows["LLRF01"])
+        window.points_data[0]["frame_use"][0] = False
+        window._recalculate_review()
+        review_path = window.last_review_path
+        assert review_path.is_file()
+        panel.table.selectRow(panel.rows["LLRF02"])
+        assert not window.review_button.isEnabled() and not window.points_data
+        panel.table.selectRow(panel.rows["LLRF01"])
+        assert window.last_review_path == review_path
+        assert window.points_data[0]["frame_use"] == [False, True, True]
+        assert [d.element_id for d in panel.selected_devices()] == seen
+    finally:
+        window.close()
+        app.processEvents()
 
 
 def test_single_scan_thread_keeps_executor_owned_lock_behavior(monkeypatch):
@@ -518,6 +585,24 @@ def test_batch_applies_each_crest_and_next_scan_uses_followed_energy(
     assert saved["status"] == "completed"
     assert saved["configuration"]["selected_elements"] == ["LLRF01", "LLRF02"]
     assert saved["initial_snapshot"]["energy_setpoint_mev"] == pytest.approx(1000.0)
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_scan_and_restore_keeps_initial_settings_and_records_fits(monkeypatch, tmp_path, count):
+    results = {f"LLRF{i:02d}": _scan_result(crest=5.0) for i in range(1, count + 1)}
+    runner, state, lock, observed, directory = _runner(
+        monkeypatch, tmp_path, results, count=count, phase_points=3,
+    )
+    runner.apply_qualified = False
+    initial = state.copy()
+    result = runner.run()
+    assert result.status == "completed"
+    assert state == initial
+    assert observed["initial_energies"] == [initial["ENERGY"]] * count
+    assert [record["status"] for record in result.records] == ["restored"] * count
+    assert all(record["quality"]["crest_phase_deg"] == 5 for record in result.records)
+    assert (lock.acquires, lock.releases) == (1, 1)
+    assert not json.loads((directory / "batch.json").read_text())["configuration"]["apply_qualified"]
 
 
 def test_batch_skips_rejected_fit_and_continues(monkeypatch, tmp_path):

@@ -98,8 +98,18 @@ def _source_path(review_path: Path, payload: Mapping[str, Any]) -> Path | None:
     return source if source.is_absolute() else review_path.parent / source
 
 
-def load_peak_history(path: Path | str) -> PeakHistory:
+def load_crest_history(path: Path | str) -> PeakHistory | BatchHistory:
     resolved, payload = _read_mapping(path)
+    if payload.get("schema_version") == "rf_crest_batch_v1":
+        return _batch_history(resolved, payload)
+    return _peak_history(resolved, payload)
+
+
+def load_peak_history(path: Path | str) -> PeakHistory:
+    return _peak_history(*_read_mapping(path))
+
+
+def _peak_history(resolved, payload) -> PeakHistory:
     schema = str(payload.get("schema_version", ""))
     if schema not in {"phase_energy_scan_v2", "phase_energy_review_v1"}:
         raise RFPhaseHistoryError(
@@ -149,7 +159,10 @@ def load_peak_history(path: Path | str) -> PeakHistory:
 
 
 def load_batch_history(path: Path | str) -> BatchHistory:
-    resolved, payload = _read_mapping(path)
+    return _batch_history(*_read_mapping(path))
+
+
+def _batch_history(resolved, payload) -> BatchHistory:
     if payload.get("schema_version") != "rf_crest_batch_v1":
         raise RFPhaseHistoryError("Select an RF Crest Batch batch.json file.")
     raw_items = payload.get("items")

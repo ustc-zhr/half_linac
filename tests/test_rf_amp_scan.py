@@ -536,16 +536,13 @@ def test_offscreen_amp_scan_review_apply_and_phase_handoff(amp_setup, tmp_path, 
         assert page.progress.value() == page.progress.maximum() == 1
         assert simulator.amps == {"LLRF02": 50.5, "LLRF03": 50}
         window.tuning_tabs.setCurrentWidget(window.crest_page)
-        assert window.combo.currentText() == "LLRF02"
+        assert window.displayed_station == "LLRF02"
         assert [
             stage.rf_element for stage, box in zip(
                 window.recovery_page.candidates, window.recovery_page.stage_checkboxes
             ) if box.isChecked()
         ] == ["LLRF02"]
-        window._show_batch_dialog()
-        assert [
-            window.batch_dialog.devices[row].element_id for row in window.batch_dialog._rows()
-        ] == ["LLRF02"]
+        assert [d.element_id for d in window.crest_stations.selected_devices()] == ["LLRF02"]
         assert not window._phase_busy()
 
         window.tuning_tabs.setCurrentWidget(page)
