@@ -89,6 +89,8 @@ The nominal handoff sends particles from IMPACT-T plane 264 at 9.2994809 m to `A
 
 Stage archives, cached beam references and job status live under `.vm-workbench/tracking/`. The effective VM input version includes the active beam. Pending jobs and drafts have a separate identity. Repeated submissions verify each stage's input dependencies and cached beam. Changing a downstream magnet tracks with the active beam immediately. After restart the worker checks the active beam metadata and particle checksum before tracking.
 
+After a staged beam becomes active, **Active beam** shows the model chain, working point and job ID. The handoff line gives the exit plane, reference momentum, charge magnitude and weighted horizontal/vertical population RMS sizes. Hover over it for the macroparticle count (particle beams) and how each upstream stage was prepared for that submission. A cached handoff has passed the same beam checks as a newly computed one. Later downstream adjustments continue to use the active handoff. Older active records display their identity and settings until a new submission supplies the physical summary.
+
 ### Adding an engine
 
 Add an adapter module under `src/virtual_machine/tracking/` and use its module name as the stage `kind` in the machine's `virtual_machine.json`. List the stages in beam order with their start and end boundary IDs. A stage's optional `resources` map accepts repository-relative paths, absolute paths or a single `$ENV_NAME` per resource. The panel uses the same path rules for overrides. Submission stores the resolved paths for the worker. The HALF entry is a two-stage example. Each adapter provides the following interfaces.

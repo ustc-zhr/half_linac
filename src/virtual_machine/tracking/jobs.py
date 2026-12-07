@@ -8,7 +8,7 @@ from half_linac.src.shared.digital_shadow.session import digest, file_digest
 from half_linac.src.shared.runtime_state import read_runtime_state, update_runtime_state, write_runtime_state
 from half_linac.src.virtual_machine.lattice_usedline import LatticeUsedlineError, expand_lattice_line
 from half_linac.src.virtual_machine.workbench_data import observation_dir
-from .chain import Chain, Context, chain_signature, resolve_settings
+from .chain import Chain, Context, chain_signature, handoff_summary, resolve_settings
 from .diagnostics import channels
 from half_linac.src.shared.tracking.archive import seal_run
 
@@ -88,14 +88,14 @@ class TrackingJobs:
             raise ValueError("Active beam was generated for a different tracking configuration")
         if len(chain.stages) == 1:
             return None
-        return self._beam_path(record, chain.stages[-1].ports.entrance)
+        path, _ = self._checked_beam(record, chain.stages[-1].ports.entrance)
+        return path
 
-    def _beam_path(self, record, port):
+    def _checked_beam(self, record, port):
         path = (self.root / record["beam"]).resolve()
         if not path.is_relative_to((self.root / "jobs").resolve()) or file_digest(path) != record["sha256"]:
             raise ValueError("Cached beam metadata checksum mismatch")
-        port.check(path)
-        return path
+        return path, port.check(path)
 
     def prepare(self, state):
         chain = self.chain(state)
@@ -124,9 +124,10 @@ class TrackingJobs:
                     entry = read_runtime_state(cache)
                     if entry["key"] != key:
                         raise ValueError("Cached stage input key mismatch")
-                    inlet = self._beam_path(entry, stage.ports.exit)
+                    inlet, beam = self._checked_beam(entry, stage.ports.exit)
                     previous = entry
-                    stages.append(entry)
+                    stages.append(dict(entry, kind=stage.spec["kind"], preparation="cached",
+                                       handoff=handoff_summary(beam)))
                     continue
                 except (ValueError, OSError, KeyError, TypeError):
                     pass
@@ -146,7 +147,7 @@ class TrackingJobs:
                     raise ValueError(f"Stage {index + 1} ({stage.spec['kind']}) resources changed during tracking")
                 write_runtime_state(cache, entry)
             previous = entry
-            stages.append(entry)
+            stages.append(dict(entry, kind=stage.spec["kind"], preparation="computed", handoff=output.handoff))
         return {**(previous or {}), "stages": stages, "chain": chain_signature(self.config),
                 "settings": settings, "id": self.request["id"]}
 

@@ -48,6 +48,19 @@ def spec(kind, start, end):
     return {"kind": kind, "start": start, "end": end}
 
 
+def test_handoff_summary_preserves_weighted_rms_and_units():
+    particles = BeamParticles([[0, 0, -0.002, 0, 0, 0], [0.004, 0, 0.006, 0, 0, 0]], [1, 3])
+    beam = BeamState6D(port("P").boundary, BeamReference(114, 0, "test clock", "bunch", "design"),
+                       BeamProvenance("synthetic", "VM fixture"), particles, -2.5e-10)
+    summary = chain.handoff_summary(beam)
+    assert summary["boundary"] == "P"
+    assert summary["p_ref_mev_c"] == 114 and summary["charge_magnitude_pc"] == pytest.approx(250)
+    assert summary["sigma_x_mm"] == pytest.approx(3 ** 0.5)
+    assert summary["sigma_y_mm"] == pytest.approx(2 * 3 ** 0.5)
+    assert summary.pop("macroparticles") == 2
+    assert chain.handoff_summary(beam.as_moments()) == summary
+
+
 def test_configuration_replaces_both_engines_and_inserts_third_stage(tmp_path):
     first, second = port("EXIT_A"), port("EXIT_B")
     registry = {"original": Adapter(exit=first), "source": Adapter(exit=first),
@@ -110,6 +123,9 @@ def test_cache_reuse_rebuild_and_concurrent_settings(setup_jobs):
     manager, registry, initial = setup_jobs
     live = manager.runtime.vm.runtime_json
     first = prepare(manager, {"gun": 1})
+    stage, = first["stages"]
+    assert stage["kind"] == "source" and stage["preparation"] == "computed"
+    assert stage["handoff"]["macroparticles"] == 1
     version = input_version(initial)
     assert input_version(read_runtime_state(live)) == version
     with pytest.raises(ValueError, match="pending"):
@@ -129,10 +145,14 @@ def test_cache_reuse_rebuild_and_concurrent_settings(setup_jobs):
     manager.finish("Active", "")
     same = prepare(manager, {"gun": 1})
     assert same["beam"] == first["beam"] and registry["source"].calls == 1
+    cached, = same["stages"]
+    assert cached["preparation"] == "cached" and cached["handoff"] == stage["handoff"]
+    assert read_runtime_state(live)[jobs.ACTIVE]["stages"][0]["preparation"] == "computed"
     manager.finish("Active", "")
     (manager.root / first["beam"]).write_text("{}")
     repaired = prepare(manager, {"gun": 1})
     assert registry["source"].calls == 2 and repaired["beam"] != first["beam"]
+    assert repaired["stages"][0]["preparation"] == "computed"
     manager.finish("Active", "")
     assert prepare(manager, {"gun": 2})["key"] != first["key"]
     assert registry["source"].calls == 3
@@ -212,6 +232,8 @@ def test_replacing_only_middle_stage_reuses_source(setup_jobs):
     manager.poll(read_runtime_state(manager.runtime.vm.runtime_json))
     assert registry["source"].calls == 1
     assert registry["middle"].calls == 2
+    assert [stage["preparation"] for stage in manager.candidate["stages"]] == ["cached", "computed"]
+    assert [stage["handoff"]["boundary"] for stage in manager.candidate["stages"]] == ["P", "B"]
     assert manager.verify(manager.chain(initial), manager.candidate).is_file()
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from importlib import import_module
+from math import sqrt
 from pathlib import Path
 import os
 from typing import Callable
@@ -42,11 +43,27 @@ class Capabilities:
     diagnostics: frozenset = frozenset()
 
 
+def handoff_summary(beam):
+    """Physical values at the validated exit plane, in operator display units."""
+    covariance = beam.as_moments().payload.covariance
+    summary = {
+        "boundary": beam.boundary.boundary_id,
+        "p_ref_mev_c": beam.reference.p_ref_mev_c,
+        "charge_magnitude_pc": abs(beam.bunch_charge_c) * 1e12,
+        "sigma_x_mm": sqrt(covariance[0, 0]) * 1e3,
+        "sigma_y_mm": sqrt(covariance[2, 2]) * 1e3,
+    }
+    if isinstance(beam.payload, BeamParticles):
+        summary["macroparticles"] = len(beam.payload.coordinates)
+    return summary
+
+
 @dataclass
 class Output:
     beam: Path | None = None
     readings: dict = field(default_factory=dict)  # (element, channel, unit) -> scalar or image
     workbench: dict | None = None
+    handoff: dict | None = None
 
 
 @dataclass
@@ -135,7 +152,7 @@ class Chain:
             except Exception as error:
                 raise RuntimeError(f"Stage {index + 1} ({stage.spec['kind']}): {error}") from error
             if stage.ports.exit:
-                stage.ports.exit.check(output.beam)
+                output.handoff = handoff_summary(stage.ports.exit.check(output.beam))
         return output
 
 

@@ -109,14 +109,39 @@ class WorkbenchGuiTests(unittest.TestCase):
         window = self.make_window()
         panel = window.tracking_panel
         window._model_state = {'control': {}, 'tracking_beam': {'id': 'active1234', 'settings': {}},
-                               'tracking_request': {'id': 'pending5678', 'settings': {}}}
+                               'tracking_request': {'id': 'pending5678', 'settings': {'0': {'gun_kv': '80'}}}}
         window.tabs.setCurrentIndex(0)
         window._refresh_beam_source_availability()
         self.app.processEvents()
         self.assertIn('active12', panel.active.text())
+        self.assertIn('IMPACT-T → ELEGANT', panel.active.text())
+        self.assertNotIn('RMS', panel.active.text())   # Earlier active records have no handoff summary.
         self.assertIn('pending5', panel.pending.text())
+        self.assertIn('Gun 80 kV', panel.pending.text())
         self.assertTrue(panel.active.isVisible())
         self.assertTrue(panel.cancel.isEnabled())
+
+        window._model_state['tracking_beam']['stages'] = [{
+            'kind': 'impact_t', 'preparation': 'cached',
+            'handoff': {'boundary': 'ELEGANT_ENTRANCE', 'p_ref_mev_c': 112.2,
+                        'charge_magnitude_pc': 400., 'sigma_x_mm': 2.75, 'sigma_y_mm': 3.,
+                        'macroparticles': 30000},
+        }]
+        window._refresh_beam_source_availability()
+        self.assertIn('ELEGANT_ENTRANCE (from cache)', panel.active.text())
+        self.assertIn('RMS x/y 2.75 / 3 mm', panel.active.text())
+        self.assertIn('30,000', panel.active.toolTip())
+        self.assertNotIn('ELEGANT_ENTRANCE', panel.pending.text())
+        window.resize(1366, 768)
+        for theme in ('dark', 'light'):
+            window.current_theme = theme
+            window._apply_theme()
+            self.app.processEvents()
+            self.assertGreaterEqual(panel.active.height(), panel.active.heightForWidth(panel.active.width()))
+
+        panel.refresh({'control': {'sdds_beam': {}}})
+        self.assertEqual(panel.active.text(), 'SDDS beam → ELEGANT')
+        self.assertEqual(panel.active.toolTip(), '')
 
     def test_parameter_selection_scalar_baseline_and_emittance_modes(self):
         window = self.make_window()

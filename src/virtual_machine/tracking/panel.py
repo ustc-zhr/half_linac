@@ -4,7 +4,7 @@ from PyQt5.QtWidgets import QCheckBox, QFileDialog, QFormLayout, QHBoxLayout, QL
 
 from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state
 from half_linac.src.virtual_machine.workbench_data import observation_dir
-from .chain import load_adapter, resolve_settings
+from .chain import chain_signature, load_adapter, resolve_settings
 from .jobs import ACTIVE, PENDING, clear_request, configuration, on_line, submit
 
 
@@ -22,6 +22,7 @@ class TrackingPanel(QWidget):
         super().__init__(parent)
         self.runtime = runtime
         self.config = configuration(runtime)
+        self.signature = chain_signature(self.config)
         self.root = observation_dir(runtime.vm.runtime_json) / "tracking"
         self.form = QFormLayout(self)
         self.form.setContentsMargins(0, 0, 0, 0)
@@ -152,23 +153,38 @@ class TrackingPanel(QWidget):
             clear_request(self.runtime.vm.runtime_json, self.token)
 
     def summary(self, record):
-        details = []
+        if record.get("chain", self.signature) != self.signature:
+            return f"Tracking beam · {record['id'][:8]} (configuration changed)"
+        details = [self.config["label"], record["id"][:8]]
         for index, adapter in self.adapters.items():
             if hasattr(adapter, "summary"):
                 details.append(adapter.summary(record["settings"].get(index, {})))
-        return " · ".join([record["id"][:8], *details])
+        return " · ".join(filter(None, details))
 
     def refresh(self, state, phase=None):
         active, pending = state.get(ACTIVE), state.get(PENDING)
+        tooltip = ""
         if not state:
             label = "Waiting for VM state"
         elif active:
             label = self.summary(active)
+            stages = active.get("stages", [])
+            if stages and stages[-1].get("handoff"):
+                handoff = stages[-1]["handoff"]
+                source = {"cached": "from cache", "computed": "newly computed"}[stages[-1]["preparation"]]
+                label += (f"\n{handoff['boundary']} ({source}) · p_ref {handoff['p_ref_mev_c']:.4g} MeV/c"
+                          f" · |Q| {handoff['charge_magnitude_pc']:.4g} pC"
+                          f" · RMS x/y {handoff['sigma_x_mm']:.4g} / {handoff['sigma_y_mm']:.4g} mm")
+                tooltip = "\n".join(f"{stage['kind']}: {stage['preparation']}" for stage in stages)
+                if "macroparticles" in handoff:
+                    tooltip += f"\nMacroparticles at handoff: {handoff['macroparticles']:,}"
         elif phase == "Waiting for entrance beam":
             label = phase
         else:
-            label = "SDDS beam" if "sdds_beam" in state.get("control", {}) else "Generated bunch"
+            source = "SDDS beam" if "sdds_beam" in state.get("control", {}) else "Generated bunch"
+            label = f"{source} → ELEGANT"
         self.active.setText(label)
+        self.active.setToolTip(tooltip)
         self.token = pending["id"] if pending else None
         self.cancel.setEnabled(bool(pending))
         status = _read(self.root / "status.json")
