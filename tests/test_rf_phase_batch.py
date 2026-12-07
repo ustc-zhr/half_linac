@@ -345,22 +345,31 @@ def test_crest_station_selection_and_apply_policy(monkeypatch):
     window = RFPhaseScanWindow()
     stations = window.crest_stations
     try:
-        assert stations.table.rowCount() == 21
+        expected_stations = [f"LLRF{index:02d}" for index in range(1, 21)]
+        assert list(stations.rows) == expected_stations
+        assert stations.table.rowCount() == len(expected_stations)
         assert [d.element_id for d in stations.selected_devices()] == ["LLRF01"]
-        assert not stations.apply_qualified.isChecked()
+        assert stations.apply_qualified.isChecked()
+        assert not stations.extrapolate.isHidden()
+        assert not stations.extrapolate.isChecked()
         assert window.start.isEnabled()
         stations.table.selectRow(stations.rows["LLRF03"])
         assert window.displayed_station == "LLRF03"
         assert [d.element_id for d in stations.selected_devices()] == ["LLRF01"]
-        stations.apply_qualified.setChecked(True)
         stations.extrapolate.setChecked(True)
         assert stations.extension_limit.isEnabled()
         stations.all_button.click()
-        assert "LLRFPB" in [d.element_id for d in stations.selected_devices()]
-        assert not stations.apply_qualified.isChecked()
-        assert not stations.apply_qualified.isEnabled()
+        assert [d.element_id for d in stations.selected_devices()] == expected_stations
+        assert stations.apply_qualified.isChecked()
         stations.clear_button.click()
         assert not window.start.isEnabled()
+        assert not stations.apply_qualified.isEnabled()
+        stations.select_stations(["LLRF01"])
+        assert stations.apply_qualified.isChecked()
+        stations.apply_qualified.setChecked(False)
+        stations.all_button.click()
+        assert not stations.apply_qualified.isChecked()
+        assert stations.extrapolate.isHidden()
     finally:
         window.close()
         app.processEvents()

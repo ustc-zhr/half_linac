@@ -210,6 +210,8 @@ def discover_crest_devices(context, workflow, phase_readback_channel):
     for element in list_elements(context, kind="rf"):
         if not {"llrf", "wrapped_phase"}.issubset(element.tags):
             continue
+        if excluded_tags.intersection(element.tags):
+            continue
         try:
             target = resolve_write_target(
                 context, element.id, logical_channel="phase_set", unit="deg"
@@ -225,7 +227,7 @@ def discover_crest_devices(context, workflow, phase_readback_channel):
                 target=target,
                 phase_pv=target.pv_name,
                 phase_readback_pv=readback,
-                apply_eligible=bool(batch.get("enabled")) and not excluded_tags.intersection(element.tags),
+                apply_eligible=bool(batch.get("enabled")),
             )
         )
     return tuple(sorted(devices, key=lambda item: (item.order, item.element_id)))
@@ -1054,8 +1056,10 @@ class CrestStationPanel(QFrame):
                 self.table.setItem(row, column, QTableWidgetItem("—"))
         layout.addWidget(self.table, 1)
         self.apply_qualified = QCheckBox("Apply qualified crests", self)
+        can_apply = any(device.apply_eligible for device in devices)
+        self.apply_qualified.setChecked(can_apply)
+        self.apply_qualified.setVisible(can_apply)
         self.apply_qualified.toggled.connect(self.refresh_controls)
-        self.apply_qualified.setVisible(any(d.apply_eligible for d in devices))
         self.extrapolate = None
         self.extension_limit = None
         extrapolation = window.batch_config.get("extrapolation")
@@ -1094,7 +1098,7 @@ class CrestStationPanel(QFrame):
         selected = self.selected_devices()
         idle = self.window.thread is None
         allowed = bool(selected) and all(device.apply_eligible for device in selected)
-        if not allowed:
+        if selected and not allowed:
             self.apply_qualified.setChecked(False)
         self.apply_qualified.setEnabled(idle and allowed)
         excluded = [d.display_name for d in selected if not d.apply_eligible]
@@ -1102,7 +1106,7 @@ class CrestStationPanel(QFrame):
             "Scan only: " + ", ".join(excluded) if excluded
             else "Apply each qualified crest phase and its coordinated energy before scanning the next station."
         )
-        apply = self.apply_qualified.isChecked()
+        apply = allowed and self.apply_qualified.isChecked()
         if self.extrapolate is not None:
             self.extrapolate.setVisible(apply)
             self.extension_limit.setVisible(apply)
