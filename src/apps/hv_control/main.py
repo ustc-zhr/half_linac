@@ -68,6 +68,7 @@ class HvControlWindow(QMainWindow):
         self.batch_enable_buttons = {}
         self.operation_labels = {}
         self.dirty_targets = set()
+        self._batch_text_edited = False
         self._active_operation_names = set()
         self._active_voltage_names = set()
         self.selection_boxes = {}
@@ -103,7 +104,10 @@ class HvControlWindow(QMainWindow):
         self.select_all_box = QCheckBox("Select all", controls); self.select_all_box.setObjectName("selectionCheck"); self.select_all_box.setTristate(True); self.select_all_box.setChecked(True); self.select_all_box.clicked.connect(self._set_all_selection); row.addWidget(self.select_all_box)
         self.selection_count = QLabel("20 selected", controls); self.selection_count.setObjectName("sectionLabel"); row.addWidget(self.selection_count)
         self.global_spin = QDoubleSpinBox(controls); self.global_spin.setRange(self.runtime.low, self.runtime.high); self.global_spin.setDecimals(1); self.global_spin.setSuffix(f" {self.runtime.unit}"); self.global_spin.setKeyboardTracking(False); row.addWidget(self.global_spin)
-        self.fill_button = QPushButton("Fill selected", controls); self.fill_button.setObjectName("toolbarAction"); self.fill_button.clicked.connect(self._fill_all); row.addWidget(self.fill_button)
+        self.global_spin.setToolTip("Edit the HV setpoint for the selected rows. Click Apply selected to write their values.")
+        self.global_spin.lineEdit().textEdited.connect(self._batch_text_changed)
+        self.global_spin.valueChanged.connect(self._stage_selected_voltage)
+        self.global_spin.editingFinished.connect(self._finish_batch_edit)
         self.apply_button = QPushButton("Apply selected", controls); self.apply_button.setObjectName("toolbarAction"); self.apply_button.clicked.connect(self._apply_all); row.addWidget(self.apply_button)
         self.read_button = QPushButton("Refresh", controls); self.read_button.setObjectName("toolbarAction"); self.read_button.clicked.connect(self._read_back); row.addWidget(self.read_button)
         divider = QFrame(controls); divider.setFrameShape(QFrame.VLine); divider.setStyleSheet("color:#2a3943;"); row.addWidget(divider)
@@ -161,7 +165,7 @@ class HvControlWindow(QMainWindow):
             self.select_all_box.blockSignals(False)
         self._refresh_batch_enable()
         self.apply_button.setEnabled(bool(selected) and self.worker is None)
-        self.fill_button.setEnabled(bool(selected) and self.worker is None)
+        self.global_spin.setEnabled(bool(selected) and self.worker is None)
 
     def _set_all_selection(self, checked):
         checked = bool(checked)
@@ -265,17 +269,23 @@ class HvControlWindow(QMainWindow):
     def _row(self, name): return next(i for i, mod in enumerate(self.runtime.modulators) if mod.name == name)
     def _can_write(self): return self.runtime.context.control_backend.name == "real" and self.worker is None
 
-    def _fill_all(self):
-        selected = set(self._selected_names())
-        value = self.global_spin.value()
-        for mod in self.runtime.modulators:
-            if mod.name not in selected:
-                continue
-            with QSignalBlocker(self.values[(mod.name, "target_widget")]): self.values[(mod.name, "target_widget")].setValue(value)
-            self.values[(mod.name, "target")] = value
-            self.dirty_targets.add(mod.name)
-            self.operation_labels[mod.name].setText("Pending")
-        self.statusBar().showMessage(f"Filled {value:g} {self.runtime.unit} into {len(selected)} selected rows")
+    def _batch_text_changed(self):
+        self._batch_text_edited = self.global_spin.hasAcceptableInput()
+
+    def _finish_batch_edit(self):
+        # Re-entering the same voltage for a new selection doesn't emit valueChanged.
+        if self._batch_text_edited:
+            self._stage_selected_voltage(self.global_spin.value())
+
+    def _stage_selected_voltage(self, value):
+        self._batch_text_edited = False
+        selected = self._selected_names()
+        for name in selected:
+            widget = self.values[(name, "target_widget")]
+            with QSignalBlocker(widget):
+                widget.setValue(value)
+            self._set_target(name, value)
+        self.statusBar().showMessage(f"Pending: {value:g} {self.runtime.unit} for {len(selected)} selected rows")
 
     def _apply_all(self):
         selected = set(self._selected_names())
@@ -365,7 +375,7 @@ class HvControlWindow(QMainWindow):
         self._set_busy(False)
 
     def _set_busy(self, busy):
-        for widget in (self.save_button, self.restore_button, self.fill_button, self.apply_button, self.read_button):
+        for widget in (self.save_button, self.restore_button, self.apply_button, self.read_button):
             widget.setEnabled(not busy)
         self.global_spin.setEnabled(not busy)
         if self.select_all_box is not None:
