@@ -14,18 +14,17 @@ from PyQt5.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QDialog,
+    QDialogButtonBox,
     QDoubleSpinBox,
     QFormLayout,
     QFrame,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QMessageBox,
     QProgressBar,
     QPushButton,
-    QScrollArea,
     QSpinBox,
     QSplitter,
     QTabWidget,
@@ -112,7 +111,6 @@ class TimingScanWorker(QThread):
     state = pyqtSignal(str)
     progress = pyqtSignal(int, int)
     match_state = pyqtSignal(object)
-    done = pyqtSignal(object)
     group_started = pyqtSignal(int, str)
     group_finished = pyqtSignal(str, object)
     batch_done = pyqtSignal(str, str)
@@ -123,7 +121,7 @@ class TimingScanWorker(QThread):
         request: TimingEnergyScanRequest,
         parent=None,
         *,
-        batch_groups: tuple[TimingGroup, ...] = (),
+        batch_groups: tuple[TimingGroup, ...],
         write_best: bool = False,
     ):
         super().__init__(parent)
@@ -140,24 +138,16 @@ class TimingScanWorker(QThread):
             match_state=self.match_state.emit,
             batch_write=self.batch_write.emit,
         )
-        if self.batch_groups:
-            status, message = run_timing_energy_batch(
-                self.request,
-                self.batch_groups,
-                cancel_requested=self.isInterruptionRequested,
-                callbacks=callbacks,
-                group_started=self.group_started.emit,
-                group_finished=self.group_finished.emit,
-                write_best=self.write_best,
-            )
-            self.batch_done.emit(status, message)
-            return
-        executor = TimingEnergyScanExecutor(
+        status, message = run_timing_energy_batch(
             self.request,
+            self.batch_groups,
             cancel_requested=self.isInterruptionRequested,
             callbacks=callbacks,
+            group_started=self.group_started.emit,
+            group_finished=self.group_finished.emit,
+            write_best=self.write_best,
         )
-        self.done.emit(executor.run())
+        self.batch_done.emit(status, message)
 
 
 class TimingWriteWorker(QThread):
@@ -307,25 +297,24 @@ class LinkedTimingEnergyScanDialog(QDialog):
         runtime: TimingRuntime,
         group: TimingGroup | None,
         *,
-        batch_groups: tuple[TimingGroup, ...] = (),
         theme: str = "dark",
         parent=None,
     ) -> None:
         super().__init__(parent)
         if runtime.linked_energy_scan is None:
             raise ValueError("Linked timing-energy scan is not configured.")
-        if group is None and not batch_groups:
-            raise ValueError("Select a power-source group first.")
+        if not runtime.scan_groups:
+            raise ValueError("Linked scan requires a complete timing chain.")
         self.runtime = runtime
-        self.group = group
-        self.batch_groups = batch_groups
+        self.current_group = group
+        self._current_group_wait_reason = None
+        self.batch_groups = runtime.scan_groups
         self.batch_rows = {
-            group.element_id: row for row, group in enumerate(batch_groups)
+            group.element_id: row for row, group in enumerate(self.batch_groups)
         }
         self.config = runtime.linked_energy_scan
         self.theme = theme
         self.points_data: list[dict[str, Any]] = []
-        self.result: TimingEnergyScanResult | None = None
         self.batch_results: dict[str, TimingEnergyScanResult] = {}
         self._batch_best_writes = 0
         self.scan_request: TimingEnergyScanRequest | None = None
@@ -350,10 +339,8 @@ class LinkedTimingEnergyScanDialog(QDialog):
             self.runtime_paths["latest_dir"] / "linked_scan_background.json"
         )
 
-        self.setWindowTitle(
-            "Linked Timing Energy Batch Scan" if batch_groups
-            else f"{group.element_id} · Linked Timing Energy Scan"
-        )
+        self.setObjectName("linkedEnergyScan")
+        self.setWindowTitle("Linked Energy Scan")
         self.setModal(True)
         self.resize(1420, 900)
         self.setMinimumSize(1120, 720)
@@ -383,35 +370,18 @@ class LinkedTimingEnergyScanDialog(QDialog):
         root.setSpacing(8)
 
         heading = QHBoxLayout()
-        self.scan_title = QLabel(
-            "Batch Scan" if self.batch_groups
-            else f"{self.group.element_id} · HV / LLRF / SSA / KLY",
-            self,
-        )
+        self.scan_title = QLabel("Linked Energy Scan", self)
+        self.scan_title.setToolTip("Linked timing channels: HV, LLRF, SSA, and KLY")
         self.scan_title.setStyleSheet("font-size: 18px; font-weight: 700;")
         heading.addWidget(self.scan_title)
         heading.addStretch(1)
-        self.machine_state = QLabel("Machine state will be restored after scanning", self)
+        self.machine_state = QLabel(self)
         heading.addWidget(self.machine_state)
         root.addLayout(heading)
 
-        results_splitter = QSplitter(Qt.Vertical, self)
-        results_splitter.setChildrenCollapsible(False)
-        results_splitter.setHandleWidth(8)
-        splitter = QSplitter(Qt.Horizontal, results_splitter)
-        splitter.setChildrenCollapsible(False)
-        scroll = QScrollArea(splitter)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        left = QWidget(scroll)
-        scroll.setWidget(left)
-        left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(0, 0, 4, 0)
-        left_layout.setSpacing(6)
-
-        scan_box = QGroupBox("Linked timing scan", left)
-        scan_form = QFormLayout(scan_box)
+        parameters = QFrame(self)
+        parameters.setObjectName("panel")
+        scan_form = QGridLayout(parameters)
         cfg = self.config
         self.low = self._double(
             cfg.offset_low_us,
@@ -438,7 +408,7 @@ class LinkedTimingEnergyScanDialog(QDialog):
             60.0,
             suffix=" s",
         )
-        self.samples = QSpinBox(scan_box)
+        self.samples = QSpinBox(parameters)
         self.samples.setRange(1, 100)
         self.samples.setValue(cfg.samples_per_point)
         self.sample_interval = self._double(
@@ -447,110 +417,111 @@ class LinkedTimingEnergyScanDialog(QDialog):
             60.0,
             suffix=" s",
         )
-        scan_form.addRow("Negative limit", self.low)
-        scan_form.addRow("Positive limit", self.high)
-        scan_form.addRow("Step", self.step)
-        scan_form.addRow("After timing change", self.timing_settle)
-        scan_form.addRow("Frames per point", self.samples)
-        scan_form.addRow("Frame interval", self.sample_interval)
-        limit = QLabel(
-            f"Hard limit ±{cfg.hard_limit_us:g} μs · zero is always measured first",
-            scan_box,
+        fields = (
+            ("Negative limit", self.low), ("Positive limit", self.high),
+            ("Step", self.step), ("Timing settle", self.timing_settle),
+            ("Frames per point", self.samples), ("Frame interval", self.sample_interval),
         )
-        limit.setWordWrap(True)
-        scan_form.addRow(limit)
-        left_layout.addWidget(scan_box)
+        for column, (text, editor) in enumerate(fields):
+            label = QLabel(text, parameters)
+            label.setBuddy(editor)
+            scan_form.addWidget(label, 0, column)
+            scan_form.addWidget(editor, 1, column)
+            scan_form.setColumnStretch(column, 1)
+        self.energy_settings_dialog = EnergyMatchSettingsDialog(cfg, self)
+        self.energy_settings = QPushButton("Energy Match…", parameters)
+        self.energy_settings.clicked.connect(self._show_energy_settings)
+        self.energy_summary = QLabel(parameters)
+        self.energy_summary.setWordWrap(True)
+        self._update_energy_summary()
+        scan_form.addWidget(self.energy_settings, 2, 0)
+        scan_form.addWidget(self.energy_summary, 2, 1, 1, 3)
+        limit = QLabel(f"Limit ±{cfg.hard_limit_us:g} μs · zero measured first", parameters)
+        scan_form.addWidget(limit, 2, 4, 1, 2, Qt.AlignRight)
+        root.addWidget(parameters)
 
-        diagnostic_box = QGroupBox("ENY diagnostics", left)
-        diagnostic_layout = QVBoxLayout(diagnostic_box)
-        background_row = QHBoxLayout()
-        self.use_background = QCheckBox("Use background", diagnostic_box)
-        self.capture_background = QPushButton("Capture / Replace", diagnostic_box)
-        self.preview = QPushButton("Preview", diagnostic_box)
-        background_row.addWidget(self.use_background)
-        background_row.addWidget(self.capture_background)
-        background_row.addWidget(self.preview)
-        diagnostic_layout.addLayout(background_row)
-        self.background_status = QLabel("Background: none", diagnostic_box)
-        self.background_status.setWordWrap(True)
-        diagnostic_layout.addWidget(self.background_status)
+        workspace = QSplitter(Qt.Horizontal, self)
+        workspace.setChildrenCollapsible(False)
+        self.batch_tabs = QTabWidget()
+        self.batch_panel = self._build_batch_panel()
+        self.table = create_points_table(self.batch_tabs)
+        self.batch_tabs.addTab(self.batch_panel, "Groups")
+        self.batch_tabs.addTab(self.table, "Scan Points")
+        workspace.addWidget(self.batch_tabs)
 
+        plots = QSplitter(Qt.Vertical)
+        plots.setChildrenCollapsible(False)
+        self.energy_plot = MplWidget()
+        self.energy_plot.setMinimumHeight(145)
+        plots.addWidget(self.energy_plot)
+        image_panel = QWidget()
+        image_layout = QVBoxLayout(image_panel)
+        image_layout.setContentsMargins(0, 4, 0, 0)
+        image_layout.setSpacing(4)
+        diagnostic_header = QHBoxLayout()
+        image_title = QLabel(f"{cfg.flag_element} image", image_panel)
+        image_title.setProperty("role", "sectionTitle")
+        diagnostic_header.addWidget(image_title)
+        self.background_status = QLabel(image_panel)
+        self.background_status.setProperty("role", "field")
+        diagnostic_header.addWidget(self.background_status)
+        diagnostic_header.addStretch()
+        image_layout.addLayout(diagnostic_header)
+
+        self.roi_dialog = QDialog(self)
+        self.roi_dialog.setWindowTitle(f"Software ROI — {cfg.flag_element}")
+        self.roi_dialog.setMinimumWidth(340)
+        roi_layout = QVBoxLayout(self.roi_dialog)
         geometry = cfg.image_geometry
         self.roi_control = ROIControl(
             image_shape=(geometry.shape[1], geometry.shape[0]),
-            runtime_path=(
-                self.runtime_paths["latest_dir"]
-                / "roi"
-                / f"{cfg.flag_element}.json"
-            ),
+            runtime_path=self.runtime_paths["latest_dir"] / "roi" / f"{cfg.flag_element}.json",
             configured=geometry.default_roi,
-            parent=diagnostic_box,
+            parent=self.roi_dialog,
         )
+        roi_layout.addWidget(self.roi_control)
+        close_roi = QDialogButtonBox(QDialogButtonBox.Close, parent=self.roi_dialog)
+        close_roi.rejected.connect(self.roi_dialog.close)
+        roi_layout.addWidget(close_roi)
+        controls = QHBoxLayout()
+        self.roi_button = QPushButton(image_panel)
+        self.roi_button.setToolTip("Edit software ROI")
+        self.roi_button.clicked.connect(self._show_roi_dialog)
         self.roi_control.warningRaised.connect(self._show_status)
-        self.roi_control.roiChanged.connect(
-            lambda _roi, _enabled: self._redraw_latest_image()
-        )
-        diagnostic_layout.addWidget(self.roi_control)
-        left_layout.addWidget(diagnostic_box)
-
-        energy_box = QGroupBox("Energy Match", left)
-        energy_layout = QVBoxLayout(energy_box)
-        self.energy_settings_dialog = EnergyMatchSettingsDialog(cfg, self)
-        self.energy_summary = QLabel(energy_box)
-        self.energy_summary.setWordWrap(True)
-        self.energy_settings = QPushButton("Advanced Settings…", energy_box)
-        self.energy_settings.clicked.connect(self._show_energy_settings)
-        energy_layout.addWidget(self.energy_summary)
-        energy_layout.addWidget(self.energy_settings)
-        left_layout.addWidget(energy_box)
-        left_layout.addStretch(1)
-        self._update_energy_summary()
-        scroll.setMinimumWidth(
-            left.minimumSizeHint().width() + scroll.verticalScrollBar().sizeHint().width()
-        )
-
-        right = QSplitter(Qt.Vertical, splitter)
-        right.setChildrenCollapsible(False)
-        right.setHandleWidth(8)
-        self.energy_plot = MplWidget(right)
-        self.energy_plot.setMinimumHeight(145)
-        self.image_plot = MplWidget(right)
+        self.roi_control.roiChanged.connect(self._update_roi_summary)
+        self.roi_control.roiChanged.connect(self._redraw_latest_image)
+        self._update_roi_summary()
+        self.use_background = QCheckBox("Apply BG", image_panel)
+        self.capture_background = QPushButton("Capture BG…", image_panel)
+        self.capture_background.setToolTip("Capture or replace the ENY background")
+        self.preview = QPushButton("Preview", image_panel)
+        controls.addWidget(self.roi_button)
+        controls.addWidget(self.use_background)
+        controls.addWidget(self.capture_background)
+        controls.addWidget(self.preview)
+        controls.addStretch()
+        image_layout.addLayout(controls)
+        self.image_plot = MplWidget()
         self.image_plot.setMinimumHeight(145)
-        right.addWidget(self.energy_plot)
-        right.addWidget(self.image_plot)
-        right.setSizes([290, 290])
-        splitter.addWidget(scroll)
-        splitter.addWidget(right)
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
-        splitter.setSizes([380, 980])
-        results_splitter.addWidget(splitter)
+        image_layout.addWidget(self.image_plot, 1)
+        plots.addWidget(image_panel)
+        plots.setSizes([290, 350])
+        workspace.addWidget(plots)
+        workspace.setStretchFactor(1, 1)
+        workspace.setSizes([460, 920])
+        root.addWidget(workspace, 1)
 
-        self.table = create_points_table(self)
-        if self.batch_groups:
-            self.batch_tabs = QTabWidget(self)
-            self.batch_panel = self._build_batch_panel()
-            self.batch_tabs.addTab(self.batch_panel, "Groups")
-            self.batch_tabs.addTab(self.table, "Scan Points")
-            results_splitter.addWidget(self.batch_tabs)
-        else:
-            results_splitter.addWidget(self.table)
-        results_splitter.setStretchFactor(0, 1)
-        results_splitter.setStretchFactor(1, 0)
-        results_splitter.setSizes([600, 212])
-        root.addWidget(results_splitter, 1)
-
+        self.write_best = QCheckBox("Write best after each group", self)
+        self.write_best.setToolTip(
+            "Write each valid best timing and shared energy setpoint before the next group"
+        )
         bottom = QHBoxLayout()
         self.status = QLabel("Ready", self)
         self.status.setWordWrap(True)
         self.progress = QProgressBar(self)
         self.progress.setTextVisible(True)
-        self.progress.setMinimumWidth(260)
+        self.progress.setMinimumWidth(190)
         self.start = QPushButton("Start", self)
-        if self.batch_groups:
-            self.start_write_best = QPushButton("Scan + Write Best", self)
-            self.start_write_best.setToolTip("Write each valid best before scanning the next selected group")
-            self.start_write_best.clicked.connect(lambda: self._start_scan(write_best=True))
         self.stop = QPushButton("Stop", self)
         self.apply_best = QPushButton("Write Best", self)
         self.restore = QPushButton("Restore", self)
@@ -563,25 +534,32 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self.restore.clicked.connect(lambda: self._write_result(restore=True))
         self.history.clicked.connect(self._load_history)
         self.close_button.clicked.connect(self.close)
-        bottom.addWidget(self.status, 1)
-        bottom.addWidget(self.progress)
+        bottom.addWidget(self.write_best)
         bottom.addWidget(self.start)
-        if self.batch_groups:
-            bottom.addWidget(self.start_write_best)
         bottom.addWidget(self.stop)
+        bottom.addWidget(self.progress, 1)
         bottom.addWidget(self.apply_best)
         bottom.addWidget(self.restore)
         bottom.addWidget(self.history)
         bottom.addWidget(self.close_button)
+        root.addWidget(self.status)
         root.addLayout(bottom)
 
         self.capture_background.clicked.connect(
             lambda: self._read_image("background")
         )
         self.preview.clicked.connect(lambda: self._read_image("preview"))
-        self._refresh_actions()
-        self._redraw_energy_plot()
-        self._draw_image(None)
+        self.use_background.toggled.connect(self._redraw_latest_image)
+        self._show_batch_result()
+
+    def _show_roi_dialog(self) -> None:
+        self.roi_dialog.show()
+        self.roi_dialog.raise_()
+        self.roi_dialog.activateWindow()
+
+    def _update_roi_summary(self) -> None:
+        roi = self.roi_control.active_roi()
+        self.roi_button.setText(f"ROI: {roi.width} × {roi.height} px…" if roi else "ROI: Off…")
 
     def _build_batch_panel(self) -> QWidget:
         panel = QWidget(self)
@@ -600,21 +578,24 @@ class LinkedTimingEnergyScanDialog(QDialog):
 
         table = QTableWidget(len(self.batch_groups), 4, panel)
         table.setHorizontalHeaderLabels(
-            ("Group", "Status", "Best Offset (μs)", "Measured Energy (MeV)")
+            ("Group", "Status", "Best Δt (μs)", "Energy (MeV)")
         )
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         table.setSelectionBehavior(QAbstractItemView.SelectRows)
         table.setSelectionMode(QAbstractItemView.SingleSelection)
         table.verticalHeader().hide()
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
-        table.horizontalHeader().setStretchLastSection(True)
+        table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        table.horizontalHeaderItem(3).setToolTip("Measured energy at the best offset")
         for row, group in enumerate(self.batch_groups):
             item = QTableWidgetItem(group.element_id)
-            item.setCheckState(Qt.Unchecked)
+            item.setCheckState(Qt.Checked if group == self.current_group else Qt.Unchecked)
             table.setItem(row, 0, item)
             for column in range(1, table.columnCount()):
                 table.setItem(row, column, QTableWidgetItem("—"))
         self.batch_table = table
+        if self.current_group in self.batch_groups:
+            table.setCurrentCell(self.batch_rows[self.current_group.element_id], 0)
         table.itemChanged.connect(self._refresh_actions)
         table.currentCellChanged.connect(self._show_batch_result)
         layout.addWidget(table)
@@ -694,11 +675,8 @@ class LinkedTimingEnergyScanDialog(QDialog):
         }
 
     def _build_request(
-        self, group: TimingGroup | None = None
+        self, group: TimingGroup
     ) -> TimingEnergyScanRequest:
-        group = group or self.group
-        if group is None:
-            raise ValueError("Select a power-source group first.")
         settings_values = self.energy_settings_dialog.values()
         settings = TimingEnergyScanSettings(
             low_offset_us=self.low.value(),
@@ -753,26 +731,21 @@ class LinkedTimingEnergyScanDialog(QDialog):
             readback_poll_interval_s=self.config.readback_poll_interval_s,
         )
 
-    def _start_scan(self, *, write_best: bool = False) -> None:
+    def _start_scan(self) -> None:
         if not self.start.isEnabled():
             return
         groups = self._selected_batch_groups()
+        write_best = self.write_best.isChecked()
         try:
-            request = self._build_request(groups[0] if groups else self.group)
+            request = self._build_request(groups[0])
         except Exception as exc:
             QMessageBox.warning(self, "Invalid Scan Settings", str(exc))
             return
-        target = request.group.element_id
+        target = ", ".join(group.element_id for group in groups)
         sequence = (
-            "HV, LLRF, SSA, and KLY delays will move together. "
-            "The initial timing and energy will be restored at the end."
+            "HV, LLRF, SSA, and KLY delays will move together. Groups run in beamline order. "
+            "Initial timing and energy will be restored after each group."
         )
-        if groups:
-            target = ", ".join(group.element_id for group in groups)
-            sequence = (
-                "Groups will run in beamline order. Initial timing and energy will be "
-                "restored after each group. Best points are saved for review."
-            )
         if write_best:
             sequence = (
                 "After each selected group, its best HV, LLRF, SSA and KLY delays and the "
@@ -791,7 +764,9 @@ class LinkedTimingEnergyScanDialog(QDialog):
         )
         if answer != QMessageBox.Yes:
             return
-        self.result = None
+        if not self.start.isEnabled():
+            self._show_status(self.start.toolTip())
+            return
         self.batch_results.clear()
         self._batch_best_writes = 0
         self.scan_request = request
@@ -809,19 +784,15 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self.worker.state.connect(self._show_status)
         self.worker.progress.connect(self._progress_received)
         self.worker.match_state.connect(self._match_state_received)
-        if groups:
-            selected = {group.element_id for group in groups}
-            for group in self.batch_groups:
-                state = "Queued" if group.element_id in selected else "—"
-                self._set_batch_row(group.element_id, state)
-            self.scan_title.setText("Batch Scan")
-            self.batch_tabs.setCurrentWidget(self.batch_panel)
-            self.worker.group_started.connect(self._batch_group_started)
-            self.worker.group_finished.connect(self._batch_group_finished)
-            self.worker.batch_done.connect(self._batch_done)
-            self.worker.batch_write.connect(self._batch_write_done)
-        else:
-            self.worker.done.connect(self._scan_done)
+        selected = {group.element_id for group in groups}
+        for group in self.batch_groups:
+            state = "Queued" if group.element_id in selected else "—"
+            self._set_batch_row(group.element_id, state)
+        self.batch_tabs.setCurrentWidget(self.table if len(groups) == 1 else self.batch_panel)
+        self.worker.group_started.connect(self._batch_group_started)
+        self.worker.group_finished.connect(self._batch_group_finished)
+        self.worker.batch_done.connect(self._batch_done)
+        self.worker.batch_write.connect(self._batch_write_done)
         self.worker.finished.connect(self.worker.deleteLater)
         self._set_running(True)
         self.worker.start()
@@ -848,7 +819,7 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self.batch_table.item(row, 1).setToolTip(tooltip)
 
     def _batch_group_started(self, index: int, group_id: str) -> None:
-        self.scan_title.setText(f"{group_id} · HV / LLRF / SSA / KLY")
+        self.scan_title.setText(f"Timing Group · {group_id}")
         total_groups = len(self.worker.batch_groups)
         self.progress.setFormat(f"Group {index + 1}/{total_groups} · %v/%m points")
         self._reset_scan_points(self.progress.maximum())
@@ -903,7 +874,8 @@ class LinkedTimingEnergyScanDialog(QDialog):
 
     def _batch_done(self, status: str, message: str) -> None:
         write_best = self.worker.write_best
-        for group in self.worker.batch_groups:
+        groups = self.worker.batch_groups
+        for group in groups:
             cell = self.batch_table.item(self.batch_rows[group.element_id], 1)
             if cell.text() == "Queued":
                 cell.setText("Not run")
@@ -911,9 +883,17 @@ class LinkedTimingEnergyScanDialog(QDialog):
                 cell.setText(status.capitalize())
                 cell.setToolTip(message)
         self.worker = None
-        self.batch_tabs.setCurrentWidget(self.batch_panel)
+        if len(groups) > 1:
+            self.batch_tabs.setCurrentWidget(self.batch_panel)
         self._set_running(False)
         self._show_batch_result()
+        if status == "DONE" and len(groups) == 1:
+            result = self.batch_results[groups[0].element_id]
+            if result.best_point is not None:
+                best = result.best_point
+                message += f" · best {best.offset_us:+g} μs / {best.matched_energy_mev:.3f} MeV"
+                if result.best_at_boundary:
+                    message += " · WARNING: best point is on the scan boundary"
         self._show_status(message)
         if write_best:
             self.machine_state.setText(f"Groups with verified best writes: {self._batch_best_writes}")
@@ -922,8 +902,6 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self._finish_scan_close(status)
 
     def _selected_result(self) -> tuple[TimingGroup | None, TimingEnergyScanResult | None]:
-        if not self.batch_groups:
-            return self.group, self.result
         row = self.batch_table.currentRow()
         if row < 0:
             return None, None
@@ -934,13 +912,14 @@ class LinkedTimingEnergyScanDialog(QDialog):
         if self.worker is not None:
             return
         group, result = self._selected_result()
+        self.scan_title.setText(
+            f"Timing Group · {group.element_id}" if group else "Linked Energy Scan"
+        )
         if result is None:
-            self.scan_title.setText("Batch Scan")
             self.points_data.clear()
             self.table.setRowCount(0)
             self._redraw_energy_plot()
         else:
-            self.scan_title.setText(f"{group.element_id} · HV / LLRF / SSA / KLY")
             self._show_result(result)
         self._redraw_latest_image()
         self._refresh_actions()
@@ -953,26 +932,6 @@ class LinkedTimingEnergyScanDialog(QDialog):
                 "Stop requested · finishing current restore or write" if self.worker.write_best
                 else "Stop requested · restoring machine state"
             )
-
-    def _scan_done(self, result: TimingEnergyScanResult) -> None:
-        self.result = result
-        self.worker = None
-        self._set_running(False)
-        self._show_result(result)
-        if result.status == "DONE":
-            self.machine_state.setText("Initial timing and energy restored")
-            text = "Scan complete · initial timing and energy restored"
-            if result.best_point is not None:
-                text += (
-                    f" · best {result.best_point.offset_us:+g} μs / "
-                    f"{result.best_point.matched_energy_mev:.3f} MeV"
-                )
-            if result.best_at_boundary:
-                text += " · WARNING: best point is on the scan boundary"
-        else:
-            text = result.message or result.status
-        self._show_status(text)
-        self._finish_scan_close(result.status)
 
     def _finish_scan_close(self, status: str) -> None:
         if status == "RESTORE_FAILED":
@@ -1048,7 +1007,7 @@ class LinkedTimingEnergyScanDialog(QDialog):
 
         if payload.get("log_warning"):
             message += f" · {payload['log_warning']}"
-        if self.batch_groups and (success or unverified):
+        if success or unverified:
             cell = self.batch_table.item(self.batch_rows[group_id], 1)
             cell.setText(status.replace("_", " ").capitalize())
             cell.setToolTip(message)
@@ -1133,7 +1092,7 @@ class LinkedTimingEnergyScanDialog(QDialog):
         extent = (-width / 2, width / 2, -height / 2, height / 2)
         if image is None:
             group, result = self._selected_result()
-            missing = result is not None and self.batch_groups and self._image_group_id != group.element_id
+            missing = result is not None and self._image_group_id != group.element_id
             axes.text(
                 0.5,
                 0.5,
@@ -1174,7 +1133,7 @@ class LinkedTimingEnergyScanDialog(QDialog):
     def _redraw_latest_image(self) -> None:
         group, _ = self._selected_result()
         image = self._latest_image
-        if self.batch_groups and group is not None and group.element_id != self._image_group_id:
+        if group is not None and group.element_id != self._image_group_id:
             image = None
         self._draw_image(image)
 
@@ -1306,27 +1265,35 @@ class LinkedTimingEnergyScanDialog(QDialog):
             self.high,
             self.step,
             self.timing_settle,
+            self.write_best,
             self.samples,
             self.sample_interval,
             self.use_background,
             self.capture_background,
             self.preview,
             self.energy_settings,
+            self.roi_button,
             self.roi_control,
         ):
             widget.setEnabled(not running)
-        if self.batch_groups:
-            self.batch_choices.setEnabled(not running)
-            flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable
-            if not running:
-                flags |= Qt.ItemIsUserCheckable
-            with QSignalBlocker(self.batch_table):
-                for row in range(self.batch_table.rowCount()):
-                    self.batch_table.item(row, 0).setFlags(flags)
+        if running:
+            self.roi_dialog.hide()
+        self.batch_choices.setEnabled(not running)
+        flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable
+        if not running:
+            flags |= Qt.ItemIsUserCheckable
+        with QSignalBlocker(self.batch_table):
+            for row in range(self.batch_table.rowCount()):
+                self.batch_table.item(row, 0).setFlags(flags)
         self._refresh_actions()
         self.stop.setEnabled(self.worker is not None)
         self.close_button.setEnabled(self.write_worker is None)
         self.scanActiveChanged.emit(running)
+
+    def set_current_group_readiness(self, reason: str | None) -> None:
+        if reason != self._current_group_wait_reason:
+            self._current_group_wait_reason = reason
+            self._refresh_actions()
 
     def _refresh_actions(self) -> None:
         idle = (
@@ -1334,9 +1301,10 @@ class LinkedTimingEnergyScanDialog(QDialog):
             and self.write_worker is None
             and self.image_worker is None
         )
-        self.start.setEnabled(idle and (not self.batch_groups or bool(self._selected_batch_groups())))
-        if self.batch_groups:
-            self.start_write_best.setEnabled(self.start.isEnabled())
+        groups = self._selected_batch_groups()
+        reason = self._current_group_wait_reason if self.current_group in groups else None
+        self.start.setEnabled(idle and bool(groups) and not reason)
+        self.start.setToolTip(reason or ("Scan checked groups" if groups else "Check at least one group"))
         self.history.setEnabled(idle)
         _, result = self._selected_result()
         can_apply = result is not None and result.can_write_best

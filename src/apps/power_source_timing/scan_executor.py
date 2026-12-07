@@ -760,18 +760,22 @@ def run_timing_energy_batch(
     write_best: bool = False,
 ) -> tuple[str, str]:
     context = request.context
-    operation = "Linked Timing Energy Batch Scan + Write Best" if write_best else "Linked Timing Energy Batch Scan"
+    operation = "Linked Timing Energy Scan"
+    if write_best:
+        operation += " + Write Best"
     metadata = {"app": "power_source_timing", "operation": operation}
     active_group = ""
     applied = skipped = 0
     try:
         require_workflow_write_allowed(context, "power_source_timing", operation)
-        runs_dir = new_app_run_dir(
-            Path(__file__).resolve().parent,
-            context,
-            kind="linked_timing_batch",
-            suffix=uuid4().hex[:8],
-        )
+        runs_dir = None
+        if len(groups) > 1:
+            runs_dir = new_app_run_dir(
+                Path(__file__).resolve().parent,
+                context,
+                kind="linked_timing_batch",
+                suffix=uuid4().hex[:8],
+            )
         with (
             TimingControlLock.for_machine(context.machine.id, metadata),
             EnergyControlLock.for_machine(context.machine.id, metadata),
@@ -779,7 +783,7 @@ def run_timing_energy_batch(
             epics.ca.use_initial_context()
             for index, group in enumerate(groups):
                 if cancel_requested():
-                    return "CANCELLED", "Batch stopped"
+                    return "CANCELLED", "Scan stopped"
                 active_group = group.element_id
                 group_started(index, active_group)
                 executor = TimingEnergyScanExecutor(
@@ -820,11 +824,11 @@ def run_timing_energy_batch(
                             return "RESTORE_FAILED", f"{message} · Rollback failed: {detail}"
                         return status, message
                     if cancel_requested():
-                        return "CANCELLED", "Batch stopped after the current group"
+                        return "CANCELLED", "Scan stopped after the current group"
                 active_group = ""
     except Exception as exc:
         detail = f"{active_group} · {exc}" if active_group else str(exc)
         return "FAILED", detail
     if write_best:
-        return "DONE", f"Batch complete · {applied} best written · {skipped} skipped"
-    return "DONE", "Batch complete · initial timing and energy restored after each group"
+        return "DONE", f"Scan complete · {applied} best written · {skipped} skipped"
+    return "DONE", "Scan complete · initial timing and energy restored after each group"

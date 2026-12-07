@@ -107,6 +107,10 @@ class TimingRuntime:
     waveform_alignment: WaveformAlignmentConfig
     linked_energy_scan: "TimingEnergyScanConfig | None" = None
 
+    @property
+    def scan_groups(self) -> tuple[TimingGroup, ...]:
+        return tuple(group for group in self.groups if group.devices == DEVICES)
+
 
 def load_timing_runtime() -> TimingRuntime:
     context = load_app_context("power_source_timing")

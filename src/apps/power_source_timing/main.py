@@ -124,6 +124,16 @@ QPushButton[triggerState="pending"] {{ color: {palette['warning']};
   border-color: {palette['warning']}; font-weight: 700; }}
 QPushButton[triggerState="unavailable"] {{ color: {palette['muted']}; }}
 QCheckBox {{ background: transparent; spacing: 6px; }}
+QDialog#linkedEnergyScan QCheckBox::indicator {{
+  width: 14px; height: 14px; border-radius: 3px;
+  border: 1px solid {palette['muted']}; background: {palette['input']}; }}
+QDialog#linkedEnergyScan QCheckBox::indicator:checked {{
+  background: {palette['accent']}; border-color: {palette['text']}; }}
+QDialog#linkedEnergyScan QHeaderView::section {{
+  color: {palette['text']}; padding: 3px 5px; }}
+QDialog#linkedEnergyScan QTableWidget {{
+  background: {palette['input']}; color: {palette['text']}; gridline-color: {palette['border']};
+  selection-background-color: {palette['accent']}; selection-color: {palette['input']}; }}
 QHeaderView::section {{ background: {palette['panel']}; }}
 QStatusBar {{ background: {palette['panel']}; color: {palette['muted']}; }}
 QSplitter::handle {{ background: {palette['border']}; height: 3px; }}
@@ -179,9 +189,6 @@ class TimingWindow(QMainWindow):
         super().__init__()
         self.runtime = runtime
         self.groups = {group.element_id: group for group in runtime.groups}
-        self.scan_groups = tuple(
-            group for group in runtime.groups if group.devices == DEVICES
-        )
         self.current_group: TimingGroup | None = None
         self.values = TimingValues(minimum_us=runtime.minimum_us)
         self.queue = CoalescingWriteQueue()
@@ -228,15 +235,8 @@ class TimingWindow(QMainWindow):
         title_box.addWidget(title)
         heading.addLayout(title_box)
         heading.addStretch(1)
-        self.scan_button = QPushButton("Linked Energy Scan", root)
-        self.scan_button.setToolTip(
-            "Scan the selected HV/LLRF/SSA/KLY timing chain against ENY energy"
-        )
+        self.scan_button = QPushButton("Linked Energy Scan…", root)
         self.scan_button.clicked.connect(self._open_linked_energy_scan)
-        self.batch_scan_button = QPushButton("Batch Scan…", root)
-        self.batch_scan_button.clicked.connect(
-            lambda: self._open_linked_energy_scan(batch=True)
-        )
         self.save_button = QPushButton("Save", root)
         self.restore_button = QPushButton("Restore", root)
         self.save_button.setToolTip("Save all RF timing delay and width AO values")
@@ -244,7 +244,6 @@ class TimingWindow(QMainWindow):
         self.save_button.clicked.connect(self._save_snapshot)
         self.restore_button.clicked.connect(self._restore_snapshot)
         heading.addWidget(self.scan_button)
-        heading.addWidget(self.batch_scan_button)
         heading.addWidget(self.save_button)
         heading.addWidget(self.restore_button)
         heading.addWidget(
@@ -423,7 +422,7 @@ class TimingWindow(QMainWindow):
         self.waveform_view.apply_theme(palette)
 
 
-    def _scan_unavailable_reason(self, *, batch: bool = False) -> str | None:
+    def _scan_unavailable_reason(self) -> str | None:
         config = self.runtime.linked_energy_scan
         if config is None or not config.enabled:
             return "Linked timing-energy scan is not configured for this machine."
@@ -436,14 +435,11 @@ class TimingWindow(QMainWindow):
             or self._snapshot_busy()
         ):
             return "Wait for the current timing operation to finish."
-        if batch:
-            if not self.scan_groups:
-                return "Batch scan requires at least one complete timing chain."
-            return None
-        if self.current_group is None:
-            return "Select a power-source group first."
-        if self.current_group.devices != DEVICES:
+        if not self.runtime.scan_groups:
             return "Linked scan requires a complete HV / LLRF / SSA / KLY chain."
+        return None
+
+    def _current_scan_group_unavailable_reason(self) -> str | None:
         required_fields = ("delay_set", "delay_readback", "enable")
         missing = [
             f"{device.upper()} {field}"
@@ -465,20 +461,15 @@ class TimingWindow(QMainWindow):
         reason = self._scan_unavailable_reason()
         self.scan_button.setEnabled(reason is None)
         self.scan_button.setToolTip(
-            reason
-            or (
-                "Open the linked HV/LLRF/SSA/KLY timing-energy scan for "
-                f"{self.current_group.element_id}"
+            reason or "Select one or more timing chains for a linked energy scan"
+        )
+        if self._scan_dialog is not None:
+            self._scan_dialog.set_current_group_readiness(
+                self._current_scan_group_unavailable_reason()
             )
-        )
-        batch_reason = self._scan_unavailable_reason(batch=True)
-        self.batch_scan_button.setEnabled(batch_reason is None)
-        self.batch_scan_button.setToolTip(
-            batch_reason or "Select timing chains for a sequential linked energy scan"
-        )
 
-    def _open_linked_energy_scan(self, *, batch: bool = False) -> None:
-        reason = self._scan_unavailable_reason(batch=batch)
+    def _open_linked_energy_scan(self) -> None:
+        reason = self._scan_unavailable_reason()
         if reason is not None:
             self.statusBar().showMessage(reason)
             return
@@ -489,11 +480,11 @@ class TimingWindow(QMainWindow):
         dialog = LinkedTimingEnergyScanDialog(
             self.runtime,
             self.current_group,
-            batch_groups=self.scan_groups if batch else (),
             theme=self._theme,
             parent=self,
         )
         self._scan_dialog = dialog
+        dialog.set_current_group_readiness(self._current_scan_group_unavailable_reason())
         dialog.scanActiveChanged.connect(self._set_scan_active)
         try:
             dialog.exec_()

@@ -528,7 +528,7 @@ def test_runtime_and_dialog_expose_linked_scan_defaults():
     group = next(item for item in runtime.groups if item.element_id == "KLY01")
     dialog = LinkedTimingEnergyScanDialog(runtime, group)
     try:
-        request = dialog._build_request()
+        request = dialog._build_request(group)
         assert len(request.settings.offsets()) == 21
         assert request.settings.offsets()[1] == 0.1
         assert request.readback_tolerance_us == config.readback_tolerance_us
@@ -537,7 +537,7 @@ def test_runtime_and_dialog_expose_linked_scan_defaults():
         dialog.close()
 
 
-def test_main_window_disables_scan_for_prebuncher_and_enables_complete_group(
+def test_unified_scan_entry_and_default_group(
     monkeypatch,
 ):
     with patch.dict(
@@ -564,44 +564,65 @@ def test_main_window_disables_scan_for_prebuncher_and_enables_complete_group(
     )
     try:
         window._select_group("PREBUNCHER")
-        assert not window.scan_button.isEnabled()
-        assert "complete" in window.scan_button.toolTip().lower()
-        assert window.batch_scan_button.isEnabled()
+        assert window.scan_button.isEnabled()
         for theme in ("dark", "light"):
             if window._theme != theme:
                 window.theme_button.click()
-            window.batch_scan_button.click()
-            batch = opened[-1]
-            assert batch.batch_groups and batch.theme == theme
-            assert all(group.devices == DEVICES for group in batch.batch_groups)
-            batch.show()
+            window.scan_button.click()
+            dialog = opened[-1]
+            assert dialog.batch_groups == runtime.scan_groups and dialog.theme == theme
+            assert all(group.devices == DEVICES for group in dialog.batch_groups)
+            dialog.show()
             app.processEvents()
-            batch.batch_table.item(0, 0).setCheckState(Qt.Checked)
-            assert batch.start_write_best.isVisible() and batch.start_write_best.isEnabled()
-            assert batch.start_write_best.width() >= batch.start_write_best.sizeHint().width()
+            dialog.roi_button.click()
+            assert dialog.roi_dialog.isVisible() and dialog.roi_control.isVisible()
+            dialog.roi_control.use_roi.setChecked(False)
+            assert "Off" in dialog.roi_button.text()
+            dialog.roi_control.use_roi.setChecked(True)
+            roi = dialog.roi_control.active_roi()
+            assert f"{roi.width} × {roi.height}" in dialog.roi_button.text()
+            dialog.roi_dialog.close()
+            assert dialog._build_request(runtime.scan_groups[0]).roi == roi
+            assert not dialog._selected_batch_groups() and not dialog.start.isEnabled()
+            assert not dialog.write_best.isChecked()
+            dialog.batch_table.item(0, 0).setCheckState(Qt.Checked)
+            dialog.batch_table.setCurrentCell(1, 0)
+            assert dialog._selected_batch_groups() == (runtime.scan_groups[0],)
+            assert dialog.start.isEnabled()
+            dialog.write_best.click()
             with patch.object(QMessageBox, "question", return_value=QMessageBox.No) as confirm:
-                batch.start_write_best.click()
-                assert confirm.call_args.args[-1] == QMessageBox.No
-            assert batch.worker is None
-            batch.close()
+                dialog.start.click()
+            assert confirm.call_args.args[-1] == QMessageBox.No
+            assert runtime.scan_groups[0].element_id in confirm.call_args.args[2]
+            assert "shared energy setpoint" in confirm.call_args.args[2]
+            assert dialog.worker is None
+            dialog.close()
 
         window._select_group("KLY01")
-        for device in DEVICES:
-            for field in ("delay_set", "delay_readback", "enable"):
-                window._on_connection(device, field, True)
-            window._on_pv_value(device, "delay_set", 10.0)
-            window._on_pv_value(device, "delay_readback", 10.0)
-            window._on_pv_value(device, "enable", 1)
-        assert window.scan_button.isEnabled()
+
+        def check_live_readiness(dialog):
+            assert dialog._selected_batch_groups() == (window.current_group,)
+            assert dialog._selected_result() == (window.current_group, None)
+            assert not dialog.start.isEnabled()
+            assert "Waiting" in dialog.start.toolTip()
+            for device in DEVICES:
+                for field in ("delay_set", "delay_readback", "enable"):
+                    window._on_connection(device, field, True)
+                window._on_pv_value(device, "delay_set", 10.0)
+                window._on_pv_value(device, "delay_readback", 10.0)
+                window._on_pv_value(device, "enable", 1)
+            assert dialog.start.isEnabled()
+            window._on_connection("hv", "delay_readback", False)
+            assert not dialog.start.isEnabled()
+
+        monkeypatch.setattr(LinkedTimingEnergyScanDialog, "exec_", check_live_readiness)
         window.scan_button.click()
-        assert not opened[-1].batch_groups
-        assert opened[-1].group.element_id == "KLY01"
     finally:
         window.close()
 
 
 @pytest.mark.parametrize(("outcome", "write_best"), [
-    ("DONE", False), ("RESTORE_FAILED", False), ("CANCELLED", False),
+    ("DONE", False), ("SINGLE", False), ("SINGLE", True), ("RESTORE_FAILED", False), ("CANCELLED", False),
     ("DONE", True), ("MISSING_SETPOINT", True), ("RESTORE_FAILED", True), ("CANCEL_AFTER_SCAN", True),
     ("WRITE_FAILED", True), ("ROLLBACK_FAILED", True),
 ])
@@ -633,7 +654,7 @@ def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
     def executor(request, *, cancel_requested, callbacks, runs_dir, manage_locks):
         def run():
             assert active_locks == ["timing", "energy"]
-            assert runs_dir == tmp_path
+            assert runs_dir == (None if outcome == "SINGLE" else tmp_path)
             assert not manage_locks
             assert request.readback_tolerance_us == config.readback_tolerance_us
             scanned.append(request.group.element_id)
@@ -729,10 +750,11 @@ def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
     monkeypatch.setattr(QMessageBox, "question", lambda *_: QMessageBox.Yes)
 
     app = QApplication.instance() or QApplication([])
-    dialog = LinkedTimingEnergyScanDialog(runtime, None, batch_groups=groups)
+    dialog = LinkedTimingEnergyScanDialog(runtime, groups[0] if outcome == "SINGLE" else None)
     dialog.show()
     try:
-        assert not dialog.start.isEnabled() and not dialog.start_write_best.isEnabled()
+        assert dialog.start.isEnabled() == (outcome == "SINGLE")
+        assert not dialog.write_best.isChecked()
         assert dialog.apply_best.isVisible() and not dialog.apply_best.isEnabled()
         assert dialog.history.isEnabled() and not dialog.restore.isEnabled()
         if outcome == "DONE":
@@ -741,15 +763,15 @@ def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
                 upper, lower = splitter.sizes()
                 splitter.moveSplitter(upper - 60, 1)
                 assert splitter.sizes()[0] < upper and splitter.sizes()[1] > lower
-        dialog.batch_table.item(2, 0).setCheckState(Qt.Checked)
-        dialog.batch_table.item(0, 0).setCheckState(Qt.Checked)
+        if outcome != "SINGLE":
+            dialog.batch_table.item(2, 0).setCheckState(Qt.Checked)
+            dialog.batch_table.item(0, 0).setCheckState(Qt.Checked)
+            if write_best:
+                dialog.batch_table.item(3, 0).setCheckState(Qt.Checked)
         dialog.high.setValue(0.2)
-        if write_best:
-            dialog.batch_table.item(3, 0).setCheckState(Qt.Checked)
-            dialog.start_write_best.click()
-        else:
-            dialog.start.click()
-        assert not dialog.start_write_best.isEnabled()
+        dialog.write_best.setChecked(write_best)
+        dialog.start.click()
+        assert not dialog.write_best.isEnabled()
         worker = dialog.worker
         assert worker is not None
         if outcome in ("CANCELLED", "CANCEL_AFTER_SCAN"):
@@ -763,6 +785,15 @@ def test_batch_scan_runs_in_order_and_stops_after_failed_restore_or_cancel(
         assert not active_locks
         assert dialog.worker is None
         assert dialog.batch_table.item(1, 1).text() == "—"
+        if outcome == "SINGLE":
+            first = groups[0].element_id
+            assert scanned == [first]
+            assert written == ([(first, 2200.75)] if write_best else [])
+            assert dialog.table.rowCount() == 1
+            assert dialog.batch_tabs.currentWidget() is dialog.table
+            assert dialog.apply_best.isEnabled() and dialog.restore.isEnabled()
+            assert "best point is on the scan boundary" in dialog.status.text()
+            return
         if write_best and outcome != "RESTORE_FAILED":
             first = groups[0].element_id
             if outcome == "CANCEL_AFTER_SCAN":
