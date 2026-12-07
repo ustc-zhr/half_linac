@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from half_linac.src.shared.machine_profile.limits import LimitRange
 from half_linac.src.shared.machine_profile import resolve_write_target, resolve_channel
 
@@ -14,6 +14,26 @@ class Magnet:
     set_pv: str = ''
     read_pv: str = ''
     error: str = ''
+
+    def with_endpoints(self, lower, upper):
+        values = []
+        for label, raw in (('lower', lower), ('upper', upper)):
+            try:
+                if isinstance(raw, bool):
+                    raise ValueError
+                value = float(raw)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError(f'Enter a numeric {label} endpoint in amperes for {self.name}.') from None
+            if not self.low <= value <= self.high:
+                raise ValueError(
+                    f'{self.name} {label} endpoint must be within the configured range '
+                    f'[{self.low}, {self.high}] A.'
+                )
+            values.append(value)
+        low, high = values
+        if low >= high:
+            raise ValueError(f'{self.name} lower endpoint must be below the upper endpoint.')
+        return replace(self, low=low, high=high)
 
 
 def load_magnets(context, simulate=False):

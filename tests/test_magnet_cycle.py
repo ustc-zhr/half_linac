@@ -1,10 +1,14 @@
+import json
+import os
+from pathlib import Path
+import tempfile
 import threading
 import unittest
 from unittest.mock import patch
 
 from repo_bootstrap import ensure_repo_import_path
 ensure_repo_import_path(__file__)
-from half_linac.src.apps.magnet_cycle.model import DIRECT_SETPOINT, Cycle, Parameters
+from half_linac.src.apps.magnet_cycle.model import DIRECT_SETPOINT, STEP_RAMP, Cycle, Parameters
 from half_linac.src.apps.magnet_cycle.profile_runtime import Magnet, group_magnets, load_magnets
 from half_linac.src.apps.magnet_cycle.runner import Simulator, Stopped, run_cycles
 from half_linac.src.shared.machine_profile import load_app_context
@@ -15,7 +19,7 @@ class CycleTests(unittest.TestCase):
         return Parameters(**dict(dict(cycles=2, rate=2, hold=.02, tolerance=.01, stable=.02, timeout=1, period=.1), **kwargs))
 
     def test_full_bipolar_cycle_and_restore(self):
-        cycle = Cycle(-1, 1, .3, .3, self.parameters(), 0)
+        cycle = Cycle(-1, 1, .3, .3, self.parameters(mode=STEP_RAMP), 0)
         visited = []
         previous = cycle.command
         for i in range(1, 500):
@@ -34,7 +38,8 @@ class CycleTests(unittest.TestCase):
         self.assertAlmostEqual(cycle.command, .3)
 
     def test_direct_cycle_writes_each_target_once_and_restores_initial(self):
-        parameters = self.parameters(mode=DIRECT_SETPOINT, rate=None)
+        parameters = self.parameters(rate=None)
+        self.assertEqual(parameters.mode, DIRECT_SETPOINT)
         cycle = Cycle(-59, 59, .3, .3, parameters, 0)
         writes = []
         for i in range(40):
@@ -70,7 +75,7 @@ class CycleTests(unittest.TestCase):
             cycle.tick(1.3, command, 1)
 
     def test_delayed_tick_does_not_jump(self):
-        cycle = Cycle(0, 10, 5, 5, self.parameters(), 0)
+        cycle = Cycle(0, 10, 5, 5, self.parameters(mode=STEP_RAMP), 0)
         self.assertAlmostEqual(cycle.tick(100, 5, 5), 4.8)
 
     def test_hold_restarts_on_readback_excursion(self):
@@ -139,6 +144,76 @@ class CycleTests(unittest.TestCase):
         context = load_app_context('magnet_cycle', machine_id='irfel', control_backend='real')
         magnets = load_magnets(context)
         self.assertTrue(next(m for m in magnets if m.name == 'BM01').error)
+
+
+class CyclePresetTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from PyQt5.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+        cls.context = load_app_context('magnet_cycle', machine_id='half', control_backend='vm')
+
+    def setUp(self):
+        from half_linac.src.apps.magnet_cycle.main import CycleWindow
+        self.window = CycleWindow(self.context)
+        self.addCleanup(self.window.close)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.window.preset_dir = Path(directory.name)
+        self.path = self.window.preset_dir / '日常四极铁.json'
+
+    def test_named_preset_round_trip_through_buttons(self):
+        from PyQt5.QtCore import Qt
+        from PyQt5.QtWidgets import QFileDialog
+        from half_linac.src.apps.magnet_cycle.main import CycleWindow, LOWER_COLUMN, UPPER_COLUMN
+
+        w = self.window
+        self.assertEqual(w.current_mode.currentData(), DIRECT_SETPOINT)
+        self.assertFalse(w.rate.isEnabled())
+        for i, name in enumerate(('QL17', 'QL18')):
+            row = w.rows[name]
+            w.table.item(row, 0).setCheckState(Qt.Checked)
+            w.table.cellWidget(row, LOWER_COLUMN).setText(str(-8 - i))
+            w.table.cellWidget(row, UPPER_COLUMN).setText(str(10 + i))
+        w.current_mode.setCurrentIndex(w.current_mode.findData(STEP_RAMP))
+        for name, value in dict(cycles=4, rate=1.25, hold=1.5, tolerance=0.03, stable=0.75, timeout=45).items():
+            w.parameter_inputs[name].setValue(value)
+        expected = w.current_configuration()
+        w.search.setText('QL17')  # Include checked magnets hidden by the filter.
+        with patch.object(QFileDialog, 'exec_', return_value=QFileDialog.Accepted), \
+             patch.object(QFileDialog, 'selectedFiles', return_value=[str(self.path)]):
+            w.save_preset_button.click()
+            self.assertTrue(self.path.exists())
+            reopened = CycleWindow(self.context)
+            self.addCleanup(reopened.close)
+            reopened.preset_dir = self.path.parent
+            reopened.table.item(reopened.rows['QL19'], 0).setCheckState(Qt.Checked)
+            reopened.load_preset_button.click()
+        self.assertEqual(reopened.current_configuration(), expected)
+        self.assertTrue(reopened.rate.isEnabled())
+        self.assertIsNone(reopened.worker)
+
+    def test_invalid_preset_does_not_partially_apply(self):
+        from PyQt5.QtCore import Qt
+        w = self.window
+        w.table.item(w.rows['QL17'], 0).setCheckState(Qt.Checked)
+        original = w.current_configuration()
+        w.save_preset(self.path)
+        payload = json.loads(self.path.read_text())
+        for bad in (
+            dict(payload, machine_id='irfel'),
+            dict(payload, magnets={'QL18': {'lower_a': -10, 'upper_a': 10}, 'unknown': {}}),
+            dict(payload, magnets={'QL18': {'lower_a': -1, 'upper_a': 1e6}}),
+            dict(payload, parameters=dict(payload['parameters'], timeout=0.1)),
+            dict(payload, parameters=dict(payload['parameters'], cycles=101)),
+        ):
+            with self.subTest(bad=bad):
+                self.path.write_text(json.dumps(bad))
+                with self.assertRaises(ValueError):
+                    w.load_preset(self.path)
+                self.assertEqual(w.current_configuration(), original)
+                self.assertIsNone(w.worker)
 
 
 if __name__ == '__main__':

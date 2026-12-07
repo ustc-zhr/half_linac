@@ -18,7 +18,7 @@ class Parameters:
     stable: float = 1.0
     timeout: float = 30.0
     period: float = 0.2
-    mode: str = STEP_RAMP
+    mode: str = DIRECT_SETPOINT
 
     def __post_init__(self):
         if isinstance(self.cycles, bool) or not isinstance(self.cycles, int) or self.cycles < 1:

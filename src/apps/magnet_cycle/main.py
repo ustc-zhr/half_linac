@@ -16,12 +16,13 @@ ensure_repo_import_path(__file__)
 from PyQt5.QtCore import QSignalBlocker, Qt, QThread, pyqtSignal
 from PyQt5.QtGui import QColor, QPalette
 from PyQt5.QtWidgets import (
-    QApplication, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFrame,
+    QApplication, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFrame,
     QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
     QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QTableWidget,
     QTableWidgetItem, QToolButton, QVBoxLayout, QWidget,
 )
 from half_linac.src.shared.app_theme import resolve_initial_theme
+from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state
 from half_linac.src.shared.machine_profile import (
     RuntimeContextWidget, load_app_context, require_workflow_write_allowed,
 )
@@ -128,6 +129,7 @@ class CycleWindow(QMainWindow):
         self.worker = None
         self.magnets = load_magnets(context, simulate=simulate)
         self.rows = {m.name: i for i, m in enumerate(self.magnets)}
+        self.preset_dir = Path(__file__).parent / 'runtime' / context.machine.id / 'presets'
         live = context.control_backend.name == 'real'
         self.mode = 'Offline Simulation' if simulate else ('Real Machine · EPICS' if live else 'VM · EPICS')
         self.current_theme = resolve_initial_theme()
@@ -312,6 +314,12 @@ class CycleWindow(QMainWindow):
         sequence.setProperty('role', 'field')
         sequence.setWordWrap(True)
         header.addWidget(sequence, 1)
+        self.load_preset_button = QPushButton('Load Preset…')
+        self.load_preset_button.clicked.connect(lambda: self.choose_preset(saving=False))
+        self.save_preset_button = QPushButton('Save Preset…')
+        self.save_preset_button.clicked.connect(lambda: self.choose_preset(saving=True))
+        header.addWidget(self.load_preset_button)
+        header.addWidget(self.save_preset_button)
         self.toggle = QPushButton('Advanced Settings')
         self.toggle.setCheckable(True)
         header.addWidget(self.toggle)
@@ -321,6 +329,7 @@ class CycleWindow(QMainWindow):
         self.current_mode = QComboBox()
         for mode, label in CURRENT_MODES.items():
             self.current_mode.addItem(label, mode)
+        self.current_mode.setCurrentIndex(self.current_mode.findData(Parameters().mode))
         self.cycles = QSpinBox()
         self.cycles.setRange(1, 100)
         self.cycles.setValue(3)
@@ -329,6 +338,7 @@ class CycleWindow(QMainWindow):
         self.current_mode.currentIndexChanged.connect(
             lambda: self.rate.setEnabled(self.current_mode.currentData() == STEP_RAMP)
         )
+        self.rate.setEnabled(self.current_mode.currentData() == STEP_RAMP)
         self.hold = self.spin(2, 0.01, 3600)
         self.build_parameter_fields(self.parameters, [
             ('Current mode', self.current_mode), ('Cycles', self.cycles),
@@ -352,6 +362,10 @@ class CycleWindow(QMainWindow):
         self.tolerance = self.spin(0.05, 0.000001, 100, 6)
         self.stable = self.spin(1, 0.01, 3600)
         self.timeout = self.spin(30, 0.1, 10000)
+        self.parameter_inputs = {
+            'cycles': self.cycles, 'rate': self.rate, 'hold': self.hold,
+            'tolerance': self.tolerance, 'stable': self.stable, 'timeout': self.timeout,
+        }
         self.build_parameter_fields(self.advanced, [
             ('Readback tolerance (A)', self.tolerance), ('Stable time (s)', self.stable), ('Timeout (s)', self.timeout),
         ])
@@ -407,7 +421,14 @@ class CycleWindow(QMainWindow):
         self.setPalette(palette)
         self.setStyleSheet(f"""
             QWidget {{ font-family: "IBM Plex Sans", "Source Han Sans SC", "Segoe UI", sans-serif; }}
-            QWidget#cycleRoot, QDialog#cycleConfirmation {{ background: {colors['window']}; }}
+            QWidget#cycleRoot, QDialog#cycleConfirmation, QFileDialog, QMessageBox {{
+                background: {colors['window']}; color: {colors['text']};
+            }}
+            QFileDialog QLabel, QMessageBox QLabel {{ color: {colors['text']}; }}
+            QFileDialog QAbstractItemView, QFileDialog QComboBox {{
+                background: {colors['base']}; color: {colors['text']};
+                selection-background-color: {colors['selection']}; selection-color: {colors['text']};
+            }}
             QFrame#summaryPanel {{
                 background: {colors['summary']}; border: 1px solid {colors['summary_border']};
                 border-radius: 14px;
@@ -528,28 +549,112 @@ class CycleWindow(QMainWindow):
         self.selection_label.setToolTip('Every selected magnet is included, even when a filter hides it.')
         idle = self.worker is None
         self.start.setEnabled(idle and bool(selected))
+        self.save_preset_button.setEnabled(idle and bool(selected))
+        self.load_preset_button.setEnabled(idle)
         self.clear.setEnabled(idle and bool(selected))
         self.select.setEnabled(idle and any(not magnet.error for magnet in visible))
 
-    def with_cycle_endpoints(self, magnet):
-        row = self.rows[magnet.name]
-        values = []
-        for col, endpoint in ENDPOINT_COLUMNS.items():
-            editor = self.table.cellWidget(row, col)
-            try:
-                value = float(editor.text())
-            except ValueError:
-                raise ValueError(f'Enter a numeric {endpoint} endpoint in amperes for {magnet.name}.') from None
-            if not magnet.low <= value <= magnet.high:
-                raise ValueError(
-                    f'{magnet.name} {endpoint} endpoint must be within '
-                    f'the configured range [{magnet.low}, {magnet.high}] A.'
-                )
-            values.append(value)
-        low, high = values
-        if low >= high:
-            raise ValueError(f'{magnet.name} lower endpoint must be below the upper endpoint.')
-        return replace(magnet, low=low, high=high)
+    def configured_magnets(self, endpoints):
+        if not isinstance(endpoints, dict) or not endpoints:
+            raise ValueError('Select at least one magnet with cycle endpoints.')
+        originals, configured = [], []
+        for name, limits in endpoints.items():
+            if name not in self.rows:
+                raise ValueError(f'{name} is not a magnet in this machine.')
+            magnet = self.magnets[self.rows[name]]
+            if magnet.error:
+                raise ValueError(f'{name} is unavailable: {magnet.error}')
+            if not isinstance(limits, dict) or not {'lower_a', 'upper_a'} <= limits.keys():
+                raise ValueError(f'{name} requires lower_a and upper_a.')
+            originals.append(magnet)
+            configured.append(magnet.with_endpoints(limits['lower_a'], limits['upper_a']))
+        group_magnets(originals)
+        group_magnets(configured)
+        return configured
+
+    def current_configuration(self):
+        endpoints = {}
+        for magnet in self.checked_magnets():
+            row = self.rows[magnet.name]
+            endpoints[magnet.name] = {
+                'lower_a': self.table.cellWidget(row, LOWER_COLUMN).text(),
+                'upper_a': self.table.cellWidget(row, UPPER_COLUMN).text(),
+            }
+        inputs = {name: widget.value() for name, widget in self.parameter_inputs.items()}
+        parameters = Parameters(mode=self.current_mode.currentData(), **inputs)
+        return self.configured_magnets(endpoints), parameters
+
+    def choose_preset(self, *, saving):
+        if self.worker is not None:
+            return
+        title = 'Save Magnet Cycle Preset' if saving else 'Load Magnet Cycle Preset'
+        try:
+            self.preset_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            # Allow choosing another directory on a read-only installation.
+            pass
+        dialog = QFileDialog(self, title, str(self.preset_dir), 'Magnet Cycle presets (*.json)')
+        dialog.setAttribute(Qt.WA_WindowPropagation)
+        dialog.setAcceptMode(QFileDialog.AcceptSave if saving else QFileDialog.AcceptOpen)
+        dialog.setFileMode(QFileDialog.AnyFile if saving else QFileDialog.ExistingFile)
+        dialog.setDefaultSuffix('json')
+        try:
+            if dialog.exec_() == QDialog.Accepted:
+                path = Path(dialog.selectedFiles()[0])
+                if saving:
+                    self.save_preset(path)
+                else:
+                    self.load_preset(path)
+                self.preset_dir = path.parent
+        except (ValueError, OSError, TypeError) as exc:
+            QMessageBox.warning(self, title, str(exc))
+        finally:
+            dialog.deleteLater()
+
+    def save_preset(self, path):
+        magnets, parameters = self.current_configuration()
+        values = {name: getattr(parameters, name) for name in self.parameter_inputs}
+        write_runtime_state(path, {
+            'schema_version': 'magnet_cycle_preset_v1',
+            'machine_id': self.context.machine.id,
+            'magnets': {m.name: {'lower_a': m.low, 'upper_a': m.high} for m in magnets},
+            'parameters': dict(values, mode=parameters.mode),
+        })
+        self.status.setText(f'Saved preset · {path.stem}')
+
+    def load_preset(self, path):
+        data = read_runtime_state(path)
+        if not isinstance(data, dict) or data.get('schema_version') != 'magnet_cycle_preset_v1':
+            raise ValueError('Select a Magnet Cycle preset JSON file.')
+        if data.get('machine_id') != self.context.machine.id:
+            raise ValueError(f'This preset is for a different machine ({data.get("machine_id")}).')
+        magnets = self.configured_magnets(data.get('magnets'))
+        values = data.get('parameters')
+        if not isinstance(values, dict) or set(values) != {'mode', *self.parameter_inputs}:
+            raise ValueError('The preset must include the current mode and all cycle parameters.')
+        for name, widget in self.parameter_inputs.items():
+            value = values[name]
+            if type(value) not in (int, float) or not widget.minimum() <= value <= widget.maximum():
+                raise ValueError(f'{name} must be within [{widget.minimum()}, {widget.maximum()}].')
+            if isinstance(widget, QDoubleSpinBox) and round(value, widget.decimals()) != value:
+                raise ValueError(f'{name} supports at most {widget.decimals()} decimal places.')
+        parameters = Parameters(**values)
+
+        # Apply only after every magnet and parameter has passed validation.
+        names = {m.name for m in magnets}
+        with QSignalBlocker(self.table):
+            for row, magnet in enumerate(self.magnets):
+                if not magnet.error:
+                    self.table.item(row, 0).setCheckState(Qt.Checked if magnet.name in names else Qt.Unchecked)
+            for magnet in magnets:
+                row = self.rows[magnet.name]
+                self.table.cellWidget(row, LOWER_COLUMN).setText(str(magnet.low))
+                self.table.cellWidget(row, UPPER_COLUMN).setText(str(magnet.high))
+        self.current_mode.setCurrentIndex(self.current_mode.findData(parameters.mode))
+        for name, widget in self.parameter_inputs.items():
+            widget.setValue(getattr(parameters, name))
+        self.refresh_selection()
+        self.status.setText(f'Loaded preset · {path.stem} · {len(magnets)} selected')
 
     def confirm_cycle(self, magnets, parameters):
         dialog = QDialog(self)
@@ -598,19 +703,10 @@ class CycleWindow(QMainWindow):
         return confirmed
 
     def start_cycle(self):
-        selected = self.checked_magnets()
         try:
-            if not selected:
-                raise ValueError('Select at least one magnet.')
-            group_magnets(selected)
-            selected = [self.with_cycle_endpoints(m) for m in selected]
-            group_magnets(selected)
-            mode = self.current_mode.currentData()
-            p = Parameters(
-                cycles=self.cycles.value(), rate=self.rate.value() if mode == STEP_RAMP else None,
-                hold=self.hold.value(), tolerance=self.tolerance.value(),
-                stable=self.stable.value(), timeout=self.timeout.value(), mode=mode,
-            )
+            selected, p = self.current_configuration()
+            if p.mode == DIRECT_SETPOINT:
+                p = replace(p, rate=None)
             if not self.simulate:
                 require_workflow_write_allowed(self.context, 'magnet_cycle', 'Magnet Cycle')
                 if not self.confirm_cycle(selected, p):

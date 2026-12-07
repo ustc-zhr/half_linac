@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from half_linac.src.apps.hv_control.profile_runtime import load_hv_runtime
-from half_linac.src.apps.magnet_cycle.model import Parameters, RampParameters, finite
+from half_linac.src.apps.magnet_cycle.model import STEP_RAMP, Parameters, RampParameters, finite
 from half_linac.src.apps.magnet_cycle.profile_runtime import KINDS, Magnet, group_magnets, load_magnets
 from half_linac.src.shared.machine_profile import (
     AppContext,
@@ -69,7 +69,7 @@ class Runtime:
                 magnet = self.magnets[0]
                 # Leave the software limits intact for the full-machine zero step.
                 demo = replace(magnet, low=max(magnet.low, -0.5), high=min(magnet.high, 0.5))
-                cycle = CycleGroup((demo,), Parameters(1, 4, 0.2, 0.05, 0.2, 5, 0.05))
+                cycle = CycleGroup((demo,), Parameters(1, 4, 0.2, 0.05, 0.2, 5, 0.05, mode=STEP_RAMP))
                 return RunPlan(action, switches, 1, 2, cycle_groups=(cycle,))
             zero = RampParameters(rate=4, tolerance=0.05, stable=0.2, timeout=5, period=0.05)
             return RunPlan(action, switches, 1, 2, zero=zero)
@@ -160,7 +160,7 @@ def _parameters(raw, parameter_type, label):
     config = _mapping(raw, label)
     values = {key: _number(config, key) for key in ("rate", "tolerance", "stable", "timeout")}
     if parameter_type is Parameters:
-        values.update(cycles=config.get("cycles"), hold=_number(config, "hold"))
+        values.update(cycles=config.get("cycles"), hold=_number(config, "hold"), mode=STEP_RAMP)
     return parameter_type(**values)
 
 
