@@ -141,6 +141,16 @@ class TimingEnergyScanResult:
     json_path: str | None = None
 
     @property
+    def can_write_best(self) -> bool:
+        best = self.best_point
+        return bool(
+            self.status == "DONE" and self.timing_restored and self.energy_restored
+            and best is not None and best.status == "ok"
+            and best.matched_energy_mev is not None and math.isfinite(best.matched_energy_mev)
+            and best.energy_setpoint_mev is not None and math.isfinite(best.energy_setpoint_mev)
+        )
+
+    @property
     def best_at_boundary(self) -> bool:
         if self.best_point is None:
             return False

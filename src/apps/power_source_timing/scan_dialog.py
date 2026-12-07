@@ -116,6 +116,7 @@ class TimingScanWorker(QThread):
     group_started = pyqtSignal(int, str)
     group_finished = pyqtSignal(str, object)
     batch_done = pyqtSignal(str, str)
+    batch_write = pyqtSignal(str, object)
 
     def __init__(
         self,
@@ -123,10 +124,12 @@ class TimingScanWorker(QThread):
         parent=None,
         *,
         batch_groups: tuple[TimingGroup, ...] = (),
+        write_best: bool = False,
     ):
         super().__init__(parent)
         self.request = request
         self.batch_groups = batch_groups
+        self.write_best = write_best
 
     def run(self) -> None:
         callbacks = TimingEnergyScanCallbacks(
@@ -135,6 +138,7 @@ class TimingScanWorker(QThread):
             state=self.state.emit,
             progress=self.progress.emit,
             match_state=self.match_state.emit,
+            batch_write=self.batch_write.emit,
         )
         if self.batch_groups:
             status, message = run_timing_energy_batch(
@@ -144,6 +148,7 @@ class TimingScanWorker(QThread):
                 callbacks=callbacks,
                 group_started=self.group_started.emit,
                 group_finished=self.group_finished.emit,
+                write_best=self.write_best,
             )
             self.batch_done.emit(status, message)
             return
@@ -322,6 +327,7 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self.points_data: list[dict[str, Any]] = []
         self.result: TimingEnergyScanResult | None = None
         self.batch_results: dict[str, TimingEnergyScanResult] = {}
+        self._batch_best_writes = 0
         self.scan_request: TimingEnergyScanRequest | None = None
         self.worker: TimingScanWorker | None = None
         self.write_worker: TimingWriteWorker | None = None
@@ -541,6 +547,10 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self.progress.setTextVisible(True)
         self.progress.setMinimumWidth(260)
         self.start = QPushButton("Start", self)
+        if self.batch_groups:
+            self.start_write_best = QPushButton("Scan + Write Best", self)
+            self.start_write_best.setToolTip("Write each valid best before scanning the next selected group")
+            self.start_write_best.clicked.connect(lambda: self._start_scan(write_best=True))
         self.stop = QPushButton("Stop", self)
         self.apply_best = QPushButton("Write Best", self)
         self.restore = QPushButton("Restore", self)
@@ -556,6 +566,8 @@ class LinkedTimingEnergyScanDialog(QDialog):
         bottom.addWidget(self.status, 1)
         bottom.addWidget(self.progress)
         bottom.addWidget(self.start)
+        if self.batch_groups:
+            bottom.addWidget(self.start_write_best)
         bottom.addWidget(self.stop)
         bottom.addWidget(self.apply_best)
         bottom.addWidget(self.restore)
@@ -741,7 +753,7 @@ class LinkedTimingEnergyScanDialog(QDialog):
             readback_poll_interval_s=self.config.readback_poll_interval_s,
         )
 
-    def _start_scan(self) -> None:
+    def _start_scan(self, *, write_best: bool = False) -> None:
         if not self.start.isEnabled():
             return
         groups = self._selected_batch_groups()
@@ -761,9 +773,16 @@ class LinkedTimingEnergyScanDialog(QDialog):
                 "Groups will run in beamline order. Initial timing and energy will be "
                 "restored after each group. Best points are saved for review."
             )
+        if write_best:
+            sequence = (
+                "After each selected group, its best HV, LLRF, SSA and KLY delays and the "
+                "shared energy setpoint will be written and verified before the next scan. "
+                "Valid boundary points are included. Groups without a valid best are skipped. "
+                "Stopping keeps completed writes."
+            )
         answer = QMessageBox.question(
             self,
-            "Start Linked Timing Energy Scan",
+            "Scan + Write Best" if write_best else "Start Linked Timing Energy Scan",
             f"Scan {target} from {request.settings.low_offset_us:g} "
             f"to {request.settings.high_offset_us:g} μs in "
             f"{request.settings.step_us:g} μs steps?\n\n{sequence}",
@@ -774,13 +793,17 @@ class LinkedTimingEnergyScanDialog(QDialog):
             return
         self.result = None
         self.batch_results.clear()
+        self._batch_best_writes = 0
         self.scan_request = request
         self.status.setStyleSheet("")
         self._show_status("Starting scan")
-        self.machine_state.setText("Machine state will be restored after scanning")
+        self.machine_state.setText(
+            "Valid bests will be written after each group" if write_best
+            else "Machine state will be restored after scanning"
+        )
         self.progress.setFormat("%p%")
         self._reset_scan_points(len(request.settings.offsets()))
-        self.worker = TimingScanWorker(request, self, batch_groups=groups)
+        self.worker = TimingScanWorker(request, self, batch_groups=groups, write_best=write_best)
         self.worker.point.connect(self._point_received)
         self.worker.diagnostic.connect(self._diagnostic_received)
         self.worker.state.connect(self._show_status)
@@ -796,6 +819,7 @@ class LinkedTimingEnergyScanDialog(QDialog):
             self.worker.group_started.connect(self._batch_group_started)
             self.worker.group_finished.connect(self._batch_group_finished)
             self.worker.batch_done.connect(self._batch_done)
+            self.worker.batch_write.connect(self._batch_write_done)
         else:
             self.worker.done.connect(self._scan_done)
         self.worker.finished.connect(self.worker.deleteLater)
@@ -859,7 +883,26 @@ class LinkedTimingEnergyScanDialog(QDialog):
             tooltip,
         )
 
+    def _batch_write_done(self, group_id: str, action: dict[str, Any]) -> None:
+        status = action["status"]
+        detail = action.get("message", "")
+        if status == "APPLIED":
+            self._batch_best_writes += 1
+            label = "Best written"
+            if self.batch_results[group_id].best_at_boundary:
+                label += " · boundary"
+            detail = f"Shared energy setpoint: {action['energy_setpoint_mev']:g} MeV"
+            self.machine_state.setText(f"{group_id} · {detail}")
+        elif action.get("rollback_errors"):
+            label = "Rollback failed"
+        else:
+            label = status.replace("_", " ").capitalize()
+        cell = self.batch_table.item(self.batch_rows[group_id], 1)
+        cell.setText(label)
+        cell.setToolTip("\n".join(filter(None, (cell.toolTip(), detail, action.get("log_warning")))))
+
     def _batch_done(self, status: str, message: str) -> None:
+        write_best = self.worker.write_best
         for group in self.worker.batch_groups:
             cell = self.batch_table.item(self.batch_rows[group.element_id], 1)
             if cell.text() == "Queued":
@@ -872,7 +915,9 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self._set_running(False)
         self._show_batch_result()
         self._show_status(message)
-        if status == "DONE":
+        if write_best:
+            self.machine_state.setText(f"Groups with verified best writes: {self._batch_best_writes}")
+        elif status == "DONE":
             self.machine_state.setText("Initial timing and energy restored after each group")
         self._finish_scan_close(status)
 
@@ -904,7 +949,10 @@ class LinkedTimingEnergyScanDialog(QDialog):
         if self.worker is not None and self.worker.isRunning():
             self.worker.requestInterruption()
             self.stop.setEnabled(False)
-            self._show_status("Stop requested · restoring machine state")
+            self._show_status(
+                "Stop requested · finishing current restore or write" if self.worker.write_best
+                else "Stop requested · restoring machine state"
+            )
 
     def _scan_done(self, result: TimingEnergyScanResult) -> None:
         self.result = result
@@ -1287,17 +1335,11 @@ class LinkedTimingEnergyScanDialog(QDialog):
             and self.image_worker is None
         )
         self.start.setEnabled(idle and (not self.batch_groups or bool(self._selected_batch_groups())))
+        if self.batch_groups:
+            self.start_write_best.setEnabled(self.start.isEnabled())
         self.history.setEnabled(idle)
         _, result = self._selected_result()
-        best = result.best_point if result is not None else None
-        can_apply = bool(
-            result is not None
-            and result.status == "DONE"
-            and result.timing_restored
-            and result.energy_restored
-            and best is not None
-            and best.energy_setpoint_mev is not None
-        )
+        can_apply = result is not None and result.can_write_best
         can_restore = bool(
             result is not None
             and result.initial_energy_mev is not None
