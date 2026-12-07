@@ -153,8 +153,27 @@ the scan page. Power Scan and Transmission Recovery use the
 `rf_phase_scan` workflow's `write_control` policy for the active backend.
 
 The **Use Accel / Decel** checkbox in Transmission Recovery defaults to off.
-The HALF profile enables this mode for `LLRF02`–`LLRF20`. For `LLRF02`, it uses
-`BPM08` SUM for transmission and measures `BPM10` X/SUM with `XC10` and `QL16`
+The separate **All downstream BPMs** checkbox covers BPM08–11 for LLRF02 and
+BPM20–22 for LLRF19 and LLRF20. Other HALF stages use their single target BPM.
+`downstream_bpm_ends` gives the last BPM for a target. Machine BPM order
+supplies the intermediate stations. Both checkboxes can be used independently.
+
+For a multi-BPM section, each phase records fresh, timestamped SUM samples
+from every BPM before stepping the corrector. Each BPM must supply enough valid
+samples. Starting at the target, consecutive BPMs must clear
+`minimum_transmission_sum` in their median and in at least `min_valid_samples`
+samples. BPMs that saw beam at the initial phase must still clear that floor
+and stay within `maximum_relative_sum_change` on the low side. Selection
+prioritizes the furthest BPM reached, then its SUM. In SUM-only mode, the
+initial phase takes priority at equal reach if the gain over it is within the
+combined median absolute deviations of the two measurements. In joint mode,
+the existing high-SUM rule applies among confirmed accelerating phases of equal
+maximal reach. Each applied multi-BPM choice is remeasured and the initial
+phase is restored if the transmission check fails.
+
+The HALF profile supports independent response measurements for `LLRF02`–`LLRF20`.
+In the default single-BPM mode, `LLRF02` uses `BPM08` SUM for transmission
+and measures `BPM10` X/SUM with `XC10` and `QL16`
 defocusing. The default corrector step is ±0.2 A, with LLRF AMP held fixed.
 **Start Selected** lets operators edit the corrector step for each selected station.
 The default scan covers ±180° in 30° steps. The scan checks quadrupole current

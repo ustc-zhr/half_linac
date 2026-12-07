@@ -141,6 +141,7 @@
       "sample_interval_s": 1,
       "min_valid_samples": 2
     },
+    "downstream_bpm_ends": {"BPM08": "BPM11", "BPM20": "BPM22"},
     "phase_response_defaults": {
       "amplitude": {"tolerance": 0.1},
       "current": {"step": 0.2, "tolerance": 0.005},

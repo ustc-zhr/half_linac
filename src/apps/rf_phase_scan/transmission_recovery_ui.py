@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from pathlib import Path
 from threading import Event
 from typing import Any
@@ -33,6 +34,7 @@ from half_linac.src.apps.rf_phase_scan.acceleration_check import (
 )
 from half_linac.src.apps.rf_phase_scan.joint_phase_scan import (
     DEFAULT_CORRECTOR_SETTLE_TIME_S,
+    furthest_transmission_points,
     joint_phase_spec,
     resolve_joint_phase_scan,
 )
@@ -44,7 +46,6 @@ from half_linac.src.apps.rf_phase_scan.scan_widgets import (
 from half_linac.src.apps.rf_phase_scan.transmission_recovery import (
     TransmissionRecoveryCallbacks,
     TransmissionRecoveryRunner,
-    TransmissionRecoverySettings,
     discover_recovery_stages,
     restore_recovery_snapshot,
     settings_from_config,
@@ -311,11 +312,17 @@ class TransmissionRecoveryPage(QWidget):
 
         self.all_button = QPushButton("All", self)
         self.clear_button = QPushButton("Clear", self)
+        self.all_downstream = QCheckBox("All downstream BPMs", self)
+        self.all_downstream.setEnabled(any(stage.extra_bpms for stage in self.candidates))
+        self.all_downstream.setToolTip(
+            "Use every BPM in each station's section. Prefer phases reaching the furthest BPM, "
+            "then compare its SUM. Accel / Decel uses the independent corrector response."
+        )
         self.table = QTableWidget(len(self.candidates), len(self.COLUMNS), self)
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
         splitter, self.plot, self.plot_title = scan_workspace(
             self, self.table, f"Stages · {len(self.candidates)} configured",
-            (42, 68, 86, 65, 65, 89, 70, 96), (self.all_button, self.clear_button),
+            (42, 68, 102, 65, 65, 89, 70, 96), (self.all_button, self.clear_button, self.all_downstream),
             "Current phase scan",
         )
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -346,6 +353,7 @@ class TransmissionRecoveryPage(QWidget):
 
         self.all_button.clicked.connect(lambda: self._select_all(True))
         self.clear_button.clicked.connect(lambda: self._select_all(False))
+        self.all_downstream.toggled.connect(self._update_bpm_mode)
         self.start_button.clicked.connect(self._start)
         self.stop_button.clicked.connect(self.stop)
         self.restore_button.clicked.connect(self._restore_snapshot)
@@ -421,6 +429,18 @@ class TransmissionRecoveryPage(QWidget):
             )
         self._update_summary()
 
+    def _bpm_label(self, stage):
+        if self.all_downstream.isChecked() and stage.extra_bpms:
+            return f"{stage.target_bpm}–{stage.extra_bpms[-1]}"
+        return stage.target_bpm
+
+    def _update_bpm_mode(self):
+        for row, stage in enumerate(self.candidates):
+            cell = self.table.item(row, 2)
+            cell.setText(self._bpm_label(stage))
+            cell.setToolTip(", ".join(stage.bpms) if self.all_downstream.isChecked() else stage.target_bpm)
+        self._update_summary()
+
     def select_stations(self, stations):
         for stage, selector in zip(self.candidates, self.stage_checkboxes):
             previous = selector.blockSignals(True)
@@ -429,19 +449,14 @@ class TransmissionRecoveryPage(QWidget):
         self._update_summary()
 
     def _settings(self):
-        settings = TransmissionRecoverySettings(
+        settings = replace(
+            self.default_settings,
             half_range_deg=float(self.half_range.value()),
             points=int(self.points.value()),
             settle_time_s=float(self.settle.value()),
             samples_per_point=int(self.samples.value()),
             sample_interval_s=float(self.sample_interval.value()),
-            min_valid_samples=self.default_settings.min_valid_samples,
-            readback_channel=self.default_settings.readback_channel,
-            readback_tolerance_deg=self.default_settings.readback_tolerance_deg,
-            readback_timeout_s=self.default_settings.readback_timeout_s,
-            readback_poll_interval_s=(
-                self.default_settings.readback_poll_interval_s
-            ),
+            all_downstream_bpms=self.all_downstream.isChecked(),
         )
         settings.validate()
         return settings
@@ -469,6 +484,10 @@ class TransmissionRecoveryPage(QWidget):
                     f"{len(rows)} selected · approximately {minutes:.1f} min · "
                     "each accepted BPM SUM maximum will be applied immediately."
                 )
+            if self.all_downstream.isChecked() and rows:
+                detail = f"{len(rows)} selected · Furthest reached BPM, then its SUM."
+                if self.use_acceleration.isChecked():
+                    detail += " Automatic selection requires an accelerating response."
         except ValueError as exc:
             detail = f"Invalid settings · {exc}"
         self.summary.setText(detail)
@@ -491,6 +510,7 @@ class TransmissionRecoveryPage(QWidget):
         ):
             widget.setEnabled(not running)
         self.use_acceleration.setEnabled(not running and bool(self.response_specs))
+        self.all_downstream.setEnabled(not running and any(stage.extra_bpms for stage in self.candidates))
         self.start_button.setEnabled(
             not running and bool(self._selected_rows()) and self.write_enabled
         )
@@ -532,7 +552,7 @@ class TransmissionRecoveryPage(QWidget):
             step.setPrefix("± ")
             step.setToolTip("Corrector current step per side")
             station_layout.addRow(
-                f"{stage.rf_element} · {stage.target_bpm} SUM · {corrector.element} → {response.bpm}",
+                f"{stage.rf_element} · {self._bpm_label(stage)} SUM · {corrector.element} → {response.bpm}",
                 step,
             )
             controls[stage.rf_element] = step
@@ -613,7 +633,7 @@ class TransmissionRecoveryPage(QWidget):
             self.corrector_steps.update(steps)
             self.corrector_settle_time_s = settle_time_s
         else:
-            mapping = "\n".join(f"{stage.rf_element} → {stage.target_bpm}" for stage in stages)
+            mapping = "\n".join(f"{stage.rf_element} → {self._bpm_label(stage)}" for stage in stages)
             if QMessageBox.question(
                 self,
                 "Start Transmission Recovery",
@@ -635,6 +655,7 @@ class TransmissionRecoveryPage(QWidget):
         for row in range(len(self.candidates)):
             for column in range(3, self.ACCELERATION_COLUMN):
                 self.table.item(row, column).setText("—")
+                self.table.item(row, column).setToolTip("")
             self._reset_check(row)
             if row not in rows:
                 self.table.item(row, 7).setText("Not Selected")
@@ -687,7 +708,8 @@ class TransmissionRecoveryPage(QWidget):
             phase = self._number(request[f"{key}_phase_deg"], "°")
             transmission = self._number(request[f"{key}_sum"], precision=0)
             acceleration = self.ACCELERATION_LABELS[request[f"{key}_acceleration"]]
-            lines.append(f"{label}  {phase} · {bpm} SUM {transmission} · {acceleration}")
+            source = request.get(f"{key}_bpm", bpm)
+            lines.append(f"{label}  {phase} · {source} SUM {transmission} · {acceleration}")
         lines.append(f"Required SUM  {self._number(request['minimum_sum'], precision=0)}")
         lines.append("The initial phase has been restored. SUM is rechecked before continuing.")
         dialog.setInformativeText("\n".join(lines))
@@ -1029,6 +1051,8 @@ class TransmissionRecoveryPage(QWidget):
         }
         for column, value in values.items():
             self.table.item(row, column).setText(value)
+        if record.get("peak_bpm"):
+            self.table.item(row, 5).setToolTip(f"Peak SUM at {record['peak_bpm']}")
         message = record.get("error") or ""
         self.table.item(row, 7).setToolTip(str(message))
         analysis = record.get("acceleration_analysis")
@@ -1043,18 +1067,20 @@ class TransmissionRecoveryPage(QWidget):
                 status = record.get("initial_phase_acceleration", "undetermined")
             acceleration.setText(self.ACCELERATION_LABELS[status])
             if applied and decision:
-                measured = decision["sum_recheck"]["median_sum"]
+                recheck = decision["sum_recheck"]
+                bpm = record.get("selected_bpm", record["target_bpm"])
+                measured = recheck.get("bpm_sums", {}).get(bpm, recheck)["median_sum"]
                 acceleration.setToolTip(
                     f"Operator decision · {status_label}\n"
-                    f"Rechecked BPM SUM {measured:.3f}\n{analysis['reason']}"
+                    f"Rechecked {bpm} SUM {measured:.3f}\n{analysis['reason']}"
                 )
             elif applied:
                 acceleration.setToolTip(
-                    f"Applied BPM SUM {record['selected_sum']:.3f}\n"
+                    f"Applied {record.get('selected_bpm', record['target_bpm'])} SUM {record['selected_sum']:.3f}\n"
                     f"Corrector response {record['selected_response']:.4g} BPM units/A"
                 )
             elif retained:
-                acceleration.setToolTip(f"Initial phase retained. {analysis['reason']}")
+                acceleration.setToolTip(f"Initial phase retained. {message or analysis.get('reason', '')}")
             else:
                 acceleration.setToolTip(analysis.get("reason") or message)
             if task_index == self.current_task_index:
@@ -1063,15 +1089,17 @@ class TransmissionRecoveryPage(QWidget):
                     record.get("selected_acquisition_index") if applied else None
                 )
                 self._draw_plot()
+        elif worker_status == "applied" and record.get("selected_bpm"):
+            self.current_applied_index = record["selected_acquisition_index"]
+            self._draw_plot()
         elif message and "response_snapshot" in record:
             self.table.item(row, self.ACCELERATION_COLUMN).setToolTip(str(message))
         if worker_status == "scanning":
             self.current_task_index = task_index
             self.current_points = []
             self.current_applied_index = None
-            self.plot_title.setText(
-                f"{record['rf_element']} → {record['target_bpm']}"
-            )
+            targets = ", ".join(record.get("transmission_bpms", [record["target_bpm"]]))
+            self.plot_title.setText(f"{record['rf_element']} → {targets}")
             self._draw_plot()
         completed = sum(
             self.table.item(selected_row, 7).text()
@@ -1191,24 +1219,28 @@ class TransmissionRecoveryPage(QWidget):
             for point in self.current_points
             if point.get("median_sum") is not None
         ]
-        axes = prepare_scan_axes(self.plot, self.palette, has_data=bool(valid))
-        if valid:
+        multi = bool(self.current_points and "bpm_sums" in self.current_points[0])
+        axes = prepare_scan_axes(self.plot, self.palette, has_data=multi or bool(valid))
+        if multi or valid:
             if show_response:
                 axes.tick_params(labelbottom=False)
             else:
                 axes.set_xlabel("Phase offset (deg)", color=self.palette["muted"])
             axes.set_ylabel("BPM SUM median", color=self.palette["muted"])
             ordered = sorted(valid, key=lambda point: float(point["offset_deg"]))
-            x_values = [float(point["offset_deg"]) for point in ordered]
-            y_values = [float(point["median_sum"]) for point in ordered]
-            axes.plot(
-                x_values,
-                y_values,
-                "o-",
-                color=self.palette["trace"],
-                linewidth=1.8,
-                markersize=5,
-            )
+            if multi:
+                all_points = sorted(self.current_points, key=lambda point: point["offset_deg"])
+                for bpm in all_points[0]["bpm_sums"]:
+                    axes.plot(
+                        [p["offset_deg"] for p in all_points],
+                        [p["bpm_sums"][bpm]["median_sum"] for p in all_points],
+                        "o-", label=bpm, linewidth=1.5, markersize=4,
+                    )
+            else:
+                axes.plot(
+                    [p["offset_deg"] for p in ordered], [p["median_sum"] for p in ordered],
+                    "o-", color=self.palette["trace"], linewidth=1.8, markersize=5,
+                )
             if any("acceleration" in point for point in ordered):
                 for status, color in self.ACCELERATION_COLORS.items():
                     classified = [point for point in ordered if point.get("acceleration") == status]
@@ -1218,28 +1250,23 @@ class TransmissionRecoveryPage(QWidget):
                             [point["median_sum"] for point in classified],
                             color=color, label=self.ACCELERATION_LABELS[status], s=32, zorder=3,
                         )
-                selected = next(
-                    (point for point in ordered if point["acquisition_index"] == self.current_applied_index),
-                    None,
+            elif ordered:
+                peak = max(furthest_transmission_points(ordered), key=lambda point: point["median_sum"])
+                axes.scatter([peak["offset_deg"]], [peak["median_sum"]], color=self.palette["fit"], s=55, zorder=3)
+            selected = next(
+                (point for point in ordered if self.current_applied_index is not None
+                 and point["acquisition_index"] == self.current_applied_index), None,
+            )
+            if selected is not None:
+                axes.scatter(
+                    [selected["offset_deg"]], [selected["median_sum"]],
+                    marker="*", color=self.ACCELERATION_COLORS[selected.get("acceleration", "undetermined")],
+                    s=130, label="Applied phase", zorder=4,
                 )
-                if selected is not None:
-                    axes.scatter(
-                        [selected["offset_deg"]], [selected["median_sum"]],
-                        marker="*", color=self.ACCELERATION_COLORS[selected.get("acceleration", "undetermined")],
-                        s=130, label="Applied phase", zorder=4,
-                    )
+            if axes.get_legend_handles_labels()[0]:
                 axes.legend(
                     loc="best", facecolor=self.palette["plot"], edgecolor=self.palette["border"],
                     labelcolor=self.palette["muted"],
-                )
-            else:
-                peak = max(ordered, key=lambda point: float(point["median_sum"]))
-                axes.scatter(
-                    [float(peak["offset_deg"])],
-                    [float(peak["median_sum"])],
-                    color=self.palette["fit"],
-                    s=55,
-                    zorder=3,
                 )
         if show_response:
             self._draw_response_plot()

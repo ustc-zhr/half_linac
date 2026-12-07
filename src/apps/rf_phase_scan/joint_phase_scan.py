@@ -319,6 +319,13 @@ def usable_phase_responses(points):
     return usable, quality
 
 
+def furthest_transmission_points(points):
+    """Compare SUM only among phases reaching the same furthest consecutive BPM."""
+    valid = [point for point in points if point["median_sum"] is not None]
+    reach = max((point.get("transmission_reach", 1) for point in valid), default=0)
+    return [point for point in valid if point.get("transmission_reach", 1) == reach]
+
+
 def select_joint_phase(points, reference, repeat, route):
     """Choose a high-transmission point with a resolved accelerating sign."""
     usable, quality = usable_phase_responses(points)
@@ -393,9 +400,15 @@ def select_joint_phase(points, reference, repeat, route):
     if not accelerating:
         analysis["reason"] = "No confirmed accelerating point has a usable BPM response."
         return None, analysis
+    accelerating = furthest_transmission_points(accelerating)
+    if not accelerating:
+        analysis["reason"] = "No confirmed accelerating point has usable downstream transmission."
+        return None, analysis
     accelerating_peak = max(point["median_sum"] for point in accelerating)
     minimum_sum = max(route.minimum_transmission_sum, accelerating_peak * route.high_sum_fraction)
     analysis.update(accelerating_peak_sum=accelerating_peak, selection_minimum_sum=minimum_sum)
+    if "transmission_bpm" in accelerating[0]:
+        analysis["selection_bpm"] = accelerating[0]["transmission_bpm"]
     candidates = [point for point in accelerating if point["median_sum"] >= minimum_sum]
     if not candidates:
         analysis["reason"] = "No confirmed accelerating point meets the transmission SUM limit."

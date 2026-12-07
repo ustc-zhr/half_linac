@@ -18,7 +18,7 @@ from half_linac.src.apps.rf_phase_scan.transmission_recovery import (
     discover_recovery_stages,
     settings_from_config,
 )
-from half_linac.src.shared.machine_profile import get_workflow, load_app_context
+from half_linac.src.shared.machine_profile import get_workflow, load_app_context, resolve_channel
 
 
 @pytest.fixture
@@ -199,6 +199,107 @@ def test_scan_with_and_without_acceleration(joint_setup, tmp_path, enabled, appl
         assert not beam.current_commands
         assert not beam.closed
         assert "acceleration_analysis" not in record
+
+
+@pytest.mark.parametrize("joint, expected_phase", [(False, 20.0), (True, -130.0)])
+@pytest.mark.parametrize("lose_beam_on_recheck", [False, True])
+def test_downstream_reach_selection_and_application(
+    joint_setup, tmp_path, joint, expected_phase, lose_beam_on_recheck,
+):
+    runner, beam = make_runner(joint_setup, tmp_path, enabled=joint)
+    runner.settings = replace(runner.settings, all_downstream_bpms=True)
+    stage = runner.stages[0]
+    assert stage.bpms == ("BPM08", "BPM09", "BPM10", "BPM11")
+    assert [s.bpms for s in runner.candidates[-2:]] == [("BPM20", "BPM21", "BPM22")] * 2
+    assert all(len(s.bpms) == 1 for s in runner.candidates[1:-2])
+    names = {resolve_channel(runner.context, bpm, "sum"): bpm for bpm in stage.bpms}
+    stamp = 0
+
+    def read_sum(pv):
+        nonlocal stamp
+        stamp += 1
+        phase = beam.phase
+        sums = {
+            "BPM08": 50000, "BPM09": 15000 if phase == 140 else 32000,
+            "BPM10": 22000 if phase in (140, 20, -130) else 0,
+            "BPM11": {140: 90000, 20: 48000, -130: 21500}.get(phase, 0),
+        }
+        if lose_beam_on_recheck and runner.records[0]["status"] == "applying":
+            sums["BPM10"] = 0
+        return AmpReading(sums[names[pv]], stamp)
+
+    runner.transmission_client_factory = lambda: SimpleNamespace(read=read_sum, close=lambda: None)
+    result = runner.run()
+    record = json.loads((tmp_path / "run.json").read_text())["items"][0]
+    points = {p["command_phase_deg"]: p for p in record["points"]}
+    assert points[170]["transmission_bpm"] == "BPM09"
+    assert points[140]["median_sum"] is None
+    assert "BPM09" in points[140]["transmission_reason"]
+    assert record["peak_phase_deg"] == 20.0
+    assert record["selected_phase_deg"] == expected_phase
+    assert record["selected_bpm"] == record["peak_bpm"] == "BPM11"
+    assert record["transmission_bpms"] == list(stage.bpms)
+    assert set(record["sum_recheck"]["bpm_sums"]) == set(stage.bpms)
+    if joint:
+        assert points[20]["acceleration"] == "decelerating"
+        assert points[expected_phase]["acceleration"] == "accelerating"
+        assert record["response_reference_repeat"]["status"] == "valid"
+    else:
+        assert "acceleration_analysis" not in record
+        assert not beam.current_commands
+    if lose_beam_on_recheck:
+        assert result["status"] == "undetermined"
+        assert "applied_phase_deg" not in record
+        assert beam.phase == 170
+    else:
+        assert result["status"] == "completed", result["error"]
+        assert record["applied_phase_deg"] == beam.phase == expected_phase
+
+
+def test_downstream_missing_or_stale_data_is_not_beam_loss(joint_setup, tmp_path, monkeypatch):
+    runner, _ = make_runner(joint_setup, tmp_path)
+    stage = runner.stages[0]
+    now = 0.0
+
+    def advance(seconds):
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr("time.monotonic", lambda: now)
+    monkeypatch.setattr(runner, "_wait", advance)
+    signals = {bpm: bpm for bpm in stage.bpms}
+    runner.transmission_signals[stage.rf_element] = signals
+    runner.transmission_client = SimpleNamespace(
+        read=lambda bpm: AmpReading(40000, 0 if bpm == "BPM11" else now)
+    )
+    result = runner._measure_transmission(stage)
+    assert result["status"] == "invalid"
+    assert result["transmission_bpm"] is None
+    assert result["bpm_sums"]["BPM11"]["samples"] == [None, None]
+    assert result["bpm_sums"]["BPM10"]["valid_samples"] == 2
+    assert "BPM11" in result["transmission_reason"]
+
+
+def test_downstream_sum_only_keeps_initial_within_sample_spread(joint_setup, tmp_path):
+    runner, beam = make_runner(joint_setup, tmp_path, enabled=False)
+    runner.settings = replace(runner.settings, all_downstream_bpms=True)
+    last = resolve_channel(runner.context, "BPM11", "sum")
+    stamps = {}
+
+    def read_sum(pv):
+        stamps[pv] = stamps.get(pv, 0) + 1
+        value = 40000
+        if pv == last:
+            value += 100 * (-1) ** stamps[pv] + (50 if beam.phase == 20 else 0)
+        return AmpReading(value, stamps[pv])
+
+    runner.transmission_client_factory = lambda: SimpleNamespace(read=read_sum, close=lambda: None)
+    result = runner.run()
+    assert result["status"] == "completed", result["error"]
+    record = result["items"][0]
+    assert record["peak_phase_deg"] == 20.0
+    assert record["applied_phase_deg"] == 170.0
+    assert "acceleration_analysis" not in record
 
 
 @pytest.mark.parametrize("initial_sum, applied", [(49000, 170.0), (45000, -130.0)])
@@ -415,6 +516,19 @@ def test_gui_checkbox_switches_supported_stations(joint_setup, tmp_path, monkeyp
     )
     assert page.use_acceleration.isEnabled()
     assert not page.use_acceleration.isChecked()
+    assert not page.all_downstream.isChecked()
+    page.all_downstream.click()
+    assert page._settings().all_downstream_bpms
+    assert not page.use_acceleration.isChecked()
+    assert page.table.item(0, 2).toolTip() == "BPM08, BPM09, BPM10, BPM11"
+    assert page.table.item(18, 2).toolTip() == "BPM20, BPM21, BPM22"
+    page._point(0, {
+        "offset_deg": 0, "median_sum": None,
+        "bpm_sums": {bpm: {"median_sum": None} for bpm in stages[0].bpms},
+    })
+    assert [line.get_label() for line in page.plot.axes.lines] == list(stages[0].bpms)
+    page.all_downstream.click()
+    assert page.table.item(0, 2).text() == "BPM08"
     assert page._selected_rows() == list(range(len(stages)))
     page.use_acceleration.setChecked(True)
     assert not page.response_unavailable

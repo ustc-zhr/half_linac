@@ -4,7 +4,7 @@ import json
 import math
 import statistics
 import time
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -17,6 +17,7 @@ from half_linac.src.apps.rf_phase_scan.amp_scan import EpicsAmpClient
 from half_linac.src.apps.rf_phase_scan.joint_phase_scan import (
     JointPhaseScanConfig,
     PhaseResponseMeasurement,
+    furthest_transmission_points,
     select_joint_phase,
     usable_phase_responses,
 )
@@ -27,6 +28,7 @@ from half_linac.src.apps.rf_phase_scan.phase_energy_scan import (
 )
 from half_linac.src.shared.machine_profile import (
     EnergyControlLock,
+    list_elements,
     require_workflow_write_allowed,
     resolve_channel,
     resolve_write_target,
@@ -49,6 +51,9 @@ class TransmissionRecoverySettings:
     readback_tolerance_deg: float = 0.1
     readback_timeout_s: float = 2.0
     readback_poll_interval_s: float = 0.05
+    all_downstream_bpms: bool = False
+    minimum_transmission_sum: float = 10000.0
+    maximum_relative_sum_change: float = 0.2
 
     def validate(self) -> None:
         numeric = (
@@ -71,6 +76,11 @@ class TransmissionRecoverySettings:
             raise ValueError("Samples per point must be at least 1.")
         if not 1 <= self.min_valid_samples <= self.samples_per_point:
             raise ValueError("Minimum valid samples must be within samples per point.")
+        if self.all_downstream_bpms and not (
+            math.isfinite(self.minimum_transmission_sum) and self.minimum_transmission_sum > 0
+            and 0 <= self.maximum_relative_sum_change < 1
+        ):
+            raise ValueError("Invalid downstream BPM SUM limits.")
         if (
             self.readback_tolerance_deg < 0
             or self.readback_timeout_s < 0
@@ -95,6 +105,12 @@ class TransmissionRecoveryStage:
     phase_pv: str
     phase_readback_pv: str
     signal_pv: str
+    extra_bpms: tuple[str, ...] = ()
+    signal_channel: str = "sum"
+
+    @property
+    def bpms(self):
+        return (self.target_bpm, *self.extra_bpms)
 
 
 @dataclass(frozen=True)
@@ -115,6 +131,7 @@ def settings_from_config(
     phase = dict(recovery_config["phase_scan"])
     measurement = dict(recovery_config["measurement"])
     verification = dict(phase.get("readback_verification", {}))
+    defaults = recovery_config.get("phase_response_defaults", {})
     settings = TransmissionRecoverySettings(
         half_range_deg=float(phase["half_range_deg"]),
         points=int(phase["points"]),
@@ -123,6 +140,8 @@ def settings_from_config(
         sample_interval_s=float(measurement["sample_interval_s"]),
         min_valid_samples=int(measurement["min_valid_samples"]),
         readback_channel=str(verification.get("channel", "phase_readback")),
+        minimum_transmission_sum=float(defaults.get("minimum_transmission_sum", 10000)),
+        maximum_relative_sum_change=float(defaults.get("maximum_relative_sum_change", 0.2)),
         readback_tolerance_deg=float(verification.get("tolerance_deg", 0.1)),
         readback_timeout_s=float(verification.get("timeout_s", 2.0)),
         readback_poll_interval_s=float(
@@ -146,6 +165,18 @@ def discover_recovery_stages(
     verification = dict(recovery_config["phase_scan"].get("readback_verification", {}))
     readback_channel = str(verification.get("channel", "phase_readback"))
     stages = []
+    bpm_ranges = {}
+    if recovery_config.get("downstream_bpm_ends"):
+        bpms = sorted(list_elements(context.profile, kind="bpm"), key=lambda bpm: bpm.order)
+        ordered = [bpm.id for bpm in bpms]
+        targets = {stage["target_bpm"] for stage in recovery_config["stages"]}
+        for first, last in recovery_config["downstream_bpm_ends"].items():
+            if first not in targets or first not in ordered or last not in ordered:
+                raise ValueError(f"Invalid downstream BPM range: {first} to {last}.")
+            start, end = ordered.index(first), ordered.index(last)
+            if end < start:
+                raise ValueError(f"Downstream BPM {last} precedes {first}.")
+            bpm_ranges[first] = tuple(ordered[start + 1:end + 1])
     for index, item in enumerate(recovery_config["stages"]):
         rf_element = str(item["rf_element"])
         target_bpm = str(item["target_bpm"])
@@ -161,6 +192,8 @@ def discover_recovery_stages(
                 index=index,
                 rf_element=rf_element,
                 target_bpm=target_bpm,
+                extra_bpms=bpm_ranges.get(target_bpm, ()),
+                signal_channel=signal_channel,
                 phase_pv=target.pv_name,
                 phase_readback_pv=resolve_channel(
                     context, rf_element, readback_channel, mode=mode
@@ -174,7 +207,7 @@ def discover_recovery_stages(
 
 
 class TransmissionRecoveryRunner:
-    """UI-independent sequential phase scan using one downstream BPM SUM per RF."""
+    """Sequential RF phase scan with optional downstream transmission and response measurements."""
 
     def __init__(
         self,
@@ -192,6 +225,7 @@ class TransmissionRecoveryRunner:
         sleeper: Callable[[float], None] = time.sleep,
         response_routes: Mapping[str, JointPhaseScanConfig] | None = None,
         response_client_factory=EpicsAmpClient,
+        transmission_client_factory=EpicsAmpClient,
     ) -> None:
         self.context = context
         self.candidates = tuple(candidates)
@@ -209,12 +243,15 @@ class TransmissionRecoveryRunner:
         self.sleeper = sleeper
         self.response_routes = dict(response_routes) if response_routes is not None else None
         self.response_client_factory = response_client_factory
+        self.transmission_client_factory = transmission_client_factory
+        self.transmission_client = None
         self.stopping = False
         self.status = "pending"
         self.error = ""
         self.initial_snapshot: dict[str, Any] | None = None
         self.expected_phases: dict[str, float] = {}
         self.phase_commands: dict[str, tuple[float, ...]] = {}
+        self.transmission_signals: dict[str, dict[str, str]] = {}
         self.records = [
             {
                 "rf_element": stage.rf_element,
@@ -298,6 +335,14 @@ class TransmissionRecoveryRunner:
             raise RuntimeError(
                 "Selected Transmission Recovery stages must follow configured order."
             )
+        if self.settings.all_downstream_bpms:
+            for stage, record in zip(self.stages, self.records):
+                signals = {stage.target_bpm: stage.signal_pv}
+                for bpm in stage.extra_bpms:
+                    signals[bpm] = resolve_channel(self.context, bpm, stage.signal_channel)
+                record["transmission_bpms"] = list(signals)
+                if stage.extra_bpms:
+                    self.transmission_signals[stage.rf_element] = signals
         if self.response_routes is not None:
             for stage in self.stages:
                 route = self.response_routes.get(stage.rf_element)
@@ -428,25 +473,96 @@ class TransmissionRecoveryRunner:
         self.callbacks.item(index, dict(self.records[index]))
         self._save()
 
-    def _measure_transmission(self, stage):
-        samples: list[float | None] = []
+    def _summarize_sum(self, samples):
+        valid = [sample for sample in samples if sample is not None]
+        median = statistics.median(valid) if len(valid) >= self.settings.min_valid_samples else None
+        return dict(samples=samples, valid_samples=len(valid), median_sum=median,
+                    status="valid" if median is not None else "invalid")
+
+    def _sample_downstream(self, signals):
+        """Collect new source updates for each BPM within the same sampling round."""
+        watermarks = dict.fromkeys(signals)
+        values = {bpm: [] for bpm in signals}
+        timestamps = {bpm: [] for bpm in signals}
         for sample_index in range(self.settings.samples_per_point):
-            self._check_cancelled()
-            samples.append(self._optional_finite(self.read(stage.signal_pv)))
+            fresh = {}
+            deadline = time.monotonic() + 2.0
+            while len(fresh) < len(signals) and time.monotonic() < deadline:
+                for bpm, pv in signals.items():
+                    self._check_cancelled()
+                    if bpm in fresh:
+                        continue
+                    try:
+                        reading = self.transmission_client.read(pv)
+                    except RuntimeError:
+                        continue
+                    stamp = reading.timestamp
+                    if stamp is None:
+                        continue
+                    previous = watermarks[bpm]
+                    if previous is None or stamp > previous:
+                        watermarks[bpm] = stamp
+                        if previous is not None:
+                            fresh[bpm] = reading
+                if len(fresh) < len(signals):
+                    self._wait(0.05)
+            for bpm in signals:
+                reading = fresh.get(bpm)
+                values[bpm].append(reading.value if reading else None)
+                timestamps[bpm].append(reading.timestamp if reading else None)
             if sample_index + 1 < self.settings.samples_per_point:
                 self._wait(self.settings.sample_interval_s)
-        valid = [sample for sample in samples if sample is not None]
-        median_sum = (
-            float(statistics.median(valid))
-            if len(valid) >= self.settings.min_valid_samples
-            else None
-        )
         return {
-            "samples": samples,
-            "valid_samples": len(valid),
-            "median_sum": median_sum,
-            "status": "valid" if median_sum is not None else "invalid",
+            bpm: dict(self._summarize_sum(values[bpm]), timestamps=timestamps[bpm])
+            for bpm in signals
         }
+
+    def _measure_transmission(self, stage, reference=None):
+        signals = self.transmission_signals.get(stage.rf_element)
+        if not signals:
+            samples = []
+            for i in range(self.settings.samples_per_point):
+                self._check_cancelled()
+                samples.append(self._optional_finite(self.read(stage.signal_pv)))
+                if i + 1 < self.settings.samples_per_point:
+                    self._wait(self.settings.sample_interval_s)
+            return self._summarize_sum(samples)
+
+        readings = self._sample_downstream(signals)
+        minimum, tolerance = self._sum_limits(stage)
+        for reading in readings.values():
+            value = reading["median_sum"]
+            seen = sum(v is not None and v >= minimum for v in reading["samples"])
+            reading["beam_detected"] = (value >= minimum and seen >= self.settings.min_valid_samples
+                                        if value is not None else None)
+        result = dict(bpm_sums=readings, transmission_reach=0, transmission_bpm=None,
+                      median_sum=None, status="invalid")
+        reach = 0
+        for i, (bpm, reading) in enumerate(readings.items()):
+            value = reading["median_sum"]
+            if value is None:
+                result["transmission_reason"] = f"{bpm}: insufficient valid samples."
+                return result
+            reached = reading["beam_detected"]
+            baseline = reference["bpm_sums"][bpm] if reference else None
+            if baseline and baseline["beam_detected"]:
+                if not reached or value < baseline["median_sum"] * (1 - tolerance):
+                    result["transmission_reason"] = f"{bpm}: transmission fell below the reference limit."
+                    return result
+            if reached and i == reach:
+                reach += 1
+        if reach == 0:
+            result["transmission_reason"] = f"{stage.target_bpm}: insufficient transmission SUM."
+        else:
+            bpm = stage.bpms[reach - 1]
+            result.update(readings[bpm], transmission_reach=reach, transmission_bpm=bpm)
+        return result
+
+    def _sum_limits(self, stage):
+        route = (self.response_routes or {}).get(stage.rf_element)
+        if route is not None:
+            return route.minimum_transmission_sum, route.response.maximum_relative_sum_change
+        return self.settings.minimum_transmission_sum, self.settings.maximum_relative_sum_change
 
     def _acquire_point(
         self,
@@ -460,18 +576,19 @@ class TransmissionRecoveryRunner:
         self._check_cancelled()
         command = self._set_phase(stage, initial_phase + offset_deg)
         self._wait(self.settings.settle_time_s)
+        points = self.records[index]["points"]
         point = {
             "acquisition_index": acquisition_index,
             "offset_deg": float(offset_deg),
             "requested_phase_unwrapped_deg": float(initial_phase + offset_deg),
             "command_phase_deg": command,
-            **self._measure_transmission(stage),
+            **self._measure_transmission(stage, points[0] if points else None),
         }
         self.records[index]["points"].append(point)
         if response is not None:
             self._save()
             point["response"] = {}
-            median_sum = point["median_sum"]
+            median_sum = point.get("bpm_sums", {}).get(stage.target_bpm, point)["median_sum"]
             if median_sum is None or median_sum < response.route.minimum_transmission_sum:
                 point["response"].update(
                     status="skipped", reason=f"{stage.target_bpm}: insufficient transmission SUM.",
@@ -552,7 +669,7 @@ class TransmissionRecoveryRunner:
 
     @staticmethod
     def _sum_peak(stage, points, *, require_variation):
-        valid = [point for point in points if point["median_sum"] is not None]
+        valid = furthest_transmission_points(points)
         if len(valid) < (2 if require_variation else 1):
             raise RuntimeError(
                 f"{stage.target_bpm} did not provide enough valid scan points."
@@ -576,7 +693,9 @@ class TransmissionRecoveryRunner:
 
     def _choose_phase(self, index, stage, points, response):
         record = self.records[index]
-        if response is not None and not any(point["median_sum"] is not None for point in points):
+        has_sum = any(point["median_sum"] is not None for point in points)
+        multi = stage.rf_element in self.transmission_signals
+        if response is not None and not has_sum and not multi:
             for point in points:
                 point["acceleration"] = "undetermined"
             record["initial_phase_acceleration"] = "undetermined"
@@ -584,14 +703,30 @@ class TransmissionRecoveryRunner:
                 "status": "undetermined", "reason": f"{stage.target_bpm}: no usable transmission SUM.",
             }
             return None
-        peak = self._sum_peak(stage, points, require_variation=response is None)
-        record.update(
-            peak_phase_deg=peak["command_phase_deg"],
-            peak_offset_deg=peak["offset_deg"],
-            peak_sum=peak["median_sum"],
-            peak_acquisition_index=peak["acquisition_index"],
-        )
+        peak = None
+        if has_sum or not multi:
+            peak = self._sum_peak(stage, points, require_variation=response is None and not multi)
+            record.update(
+                peak_phase_deg=peak["command_phase_deg"],
+                peak_offset_deg=peak["offset_deg"],
+                peak_sum=peak["median_sum"],
+                peak_acquisition_index=peak["acquisition_index"],
+            )
+            if multi:
+                record["peak_bpm"] = peak["transmission_bpm"]
+        elif response is None:
+            reasons = sorted({point["transmission_reason"] for point in points})
+            record["error"] = "No phase with usable downstream transmission. " + " ".join(reasons)
         if response is None:
+            initial = points[0]
+            if multi and peak and initial["transmission_bpm"] == peak["transmission_bpm"]:
+                # Keep the initial phase when the two measured SUM bands overlap.
+                spread = sum(
+                    statistics.median(abs(v - p["median_sum"]) for v in p["samples"] if v is not None)
+                    for p in (initial, peak)
+                )
+                if peak["median_sum"] - initial["median_sum"] <= spread:
+                    return initial
             return peak
         repeat = record.get("response_reference_repeat", {})
         reference = points[repeat["acquisition_index"]] if repeat else None
@@ -622,9 +757,11 @@ class TransmissionRecoveryRunner:
             "reason": reason,
             "initial_phase_deg": record["initial_phase_deg"],
             "initial_sum": initial["median_sum"],
+            "initial_bpm": initial.get("transmission_bpm") or stage.target_bpm,
             "initial_acceleration": initial["acceleration"],
             "peak_phase_deg": record.get("peak_phase_deg"),
             "peak_sum": record.get("peak_sum"),
+            "peak_bpm": record.get("peak_bpm", stage.target_bpm),
             "peak_acceleration": peak["acceleration"] if peak is not None else "undetermined",
             "minimum_sum": minimum,
             "can_keep": can_keep,
@@ -641,15 +778,27 @@ class TransmissionRecoveryRunner:
         record["operator_decision"] = {"action": choice}
         return best
 
-    def _verify_manual_sum(self, stage, point, route, decision):
-        self.callbacks.state(f"{stage.rf_element}: rechecking {stage.target_bpm} SUM")
-        repeat = self._measure_transmission(stage)
-        decision["sum_recheck"] = repeat
-        measured = repeat["median_sum"]
-        if measured is None or measured < route.minimum_transmission_sum:
-            raise BeamResponseUnavailable(f"{stage.target_bpm}: rechecked SUM is below the required level.")
-        if abs(measured / point["median_sum"] - 1) > route.response.maximum_relative_sum_change:
-            raise BeamResponseUnavailable(f"{stage.target_bpm}: rechecked SUM did not reproduce.")
+    def _verify_sum(self, stage, point, initial, record):
+        bpm = point.get("transmission_bpm", stage.target_bpm)
+        self.callbacks.state(f"{stage.rf_element}: rechecking transmission to {bpm}")
+        repeat = self._measure_transmission(stage, initial)
+        record["sum_recheck"] = repeat
+        minimum, tolerance = self._sum_limits(stage)
+        if "bpm_sums" in point:
+            if repeat["transmission_reach"] < point["transmission_reach"]:
+                reason = repeat.get("transmission_reason") or f"Beam no longer reaches {bpm}."
+                raise BeamResponseUnavailable(reason)
+            for upstream in stage.bpms[:point["transmission_reach"] - 1]:
+                previous = point["bpm_sums"][upstream]["median_sum"]
+                if repeat["bpm_sums"][upstream]["median_sum"] < previous * (1 - tolerance):
+                    raise BeamResponseUnavailable(f"{upstream}: rechecked SUM did not reproduce.")
+            measured = repeat["bpm_sums"][bpm]["median_sum"]
+        else:
+            measured = repeat["median_sum"]
+        if measured is None or measured < minimum:
+            raise BeamResponseUnavailable(f"{bpm}: rechecked SUM is below the required level.")
+        if abs(measured - point["median_sum"]) > tolerance * point["median_sum"]:
+            raise BeamResponseUnavailable(f"{bpm}: rechecked SUM did not reproduce.")
 
     def _run_stage(self, index, stage, initial_phase, response):
         self._check_cancelled()
@@ -663,16 +812,20 @@ class TransmissionRecoveryRunner:
             if best is None and response is not None:
                 best = self._manual_selection(index, stage, points, response.route)
             if best is None:
-                reason = record["acceleration_analysis"]["reason"]
+                reason = record.get("acceleration_analysis", {}).get("reason") or record["error"]
                 self._update(index, status="undetermined", error=reason)
                 return False
-            if response is not None:
+            multi = "transmission_bpm" in best
+            if multi:
+                record["selected_bpm"] = best["transmission_bpm"]
+            if multi or response is not None:
                 record.update(
                     selected_phase_deg=best["command_phase_deg"],
                     selected_acquisition_index=best["acquisition_index"],
                     selected_sum=best["median_sum"],
-                    selected_response=best["response"].get("slope"),
                 )
+            if response is not None:
+                record["selected_response"] = best["response"].get("slope")
             self._update(index, status="applying", error="")
             if response is not None:
                 self._check_expected_state()
@@ -682,11 +835,12 @@ class TransmissionRecoveryRunner:
                 applied = best["command_phase_deg"]
                 if response is None or best["offset_deg"] != 0.0:
                     applied = self._set_phase(stage, applied)
-                if response is not None:
+                if multi or response is not None:
                     self._wait(self.settings.settle_time_s)
                     decision = record.get("operator_decision")
-                    if decision is not None:
-                        self._verify_manual_sum(stage, best, response.route, decision)
+                    if multi or decision is not None:
+                        self._verify_sum(stage, best, points[0], decision if decision is not None else record)
+                if response is not None:
                     verification["after"] = {}
                     response.verify_phase(applied, verification["after"])
                 self._check_cancelled()
@@ -737,7 +891,11 @@ class TransmissionRecoveryRunner:
                         client_factory=self.response_client_factory,
                         sleep=self.sleeper,
                     )
-                if not self._run_stage(active_index, stage, initial_phase, response):
+                client = (closing(self.transmission_client_factory())
+                          if stage.rf_element in self.transmission_signals else nullcontext())
+                with client as self.transmission_client:
+                    applied = self._run_stage(active_index, stage, initial_phase, response)
+                if not applied:
                     self.status = "undetermined"
                     self.error = self.records[active_index]["error"]
                     break
