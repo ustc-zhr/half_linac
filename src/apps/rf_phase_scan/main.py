@@ -43,7 +43,7 @@ from half_linac.src.apps.rf_phase_scan.history import (
     RFPhaseHistoryError,
     format_peak_history,
     latest_batch_history_path, latest_scan_history_path,
-    BatchHistory, load_crest_history,
+    BatchHistory, load_crest_history, load_peak_history,
 )
 from half_linac.src.apps.energy_spectrum.mplwidget import MplWidget as SpectrumPlot
 from half_linac.src.apps.rf_phase_scan.mplwidget import MplWidget
@@ -1418,16 +1418,58 @@ class RFPhaseScanWindow(QMainWindow):
         try:
             history = load_crest_history(path)
             if isinstance(history, BatchHistory):
-                RFPhaseBatchHistoryDialog(history, self).exec_()
+                dialog = RFPhaseBatchHistoryDialog(history, self)
+                dialog.curve_requested.connect(
+                    lambda path, title: self._show_station_curve(path, title, dialog)
+                )
+                self._fit_crest_dialog(dialog)
+                dialog.exec_()
+                dialog.deleteLater()
                 return
         except RFPhaseHistoryError as exc:
             QMessageBox.warning(self, "Historical RF Crest", str(exc))
             return
-        QMessageBox.information(
-            self,
-            "Historical RF Crest",
-            format_peak_history(history),
-        )
+        self._show_curve_history(history, "Crest & Gain · Historical scan", self)
+
+    def _show_station_curve(self, path, title, parent):
+        try:
+            history = load_peak_history(path)
+        except RFPhaseHistoryError as exc:
+            QMessageBox.warning(parent, title, str(exc))
+            return
+        self._show_curve_history(history, title, parent)
+
+    def _show_curve_history(self, history, title, parent):
+        dialog = QDialog(parent)
+        dialog.setObjectName("energySpectrumDialog")
+        dialog.setWindowTitle(title)
+        dialog.resize(880, 660)
+        layout = QVBoxLayout(dialog)
+        summary = QLabel(format_peak_history(history), dialog)
+        summary.setTextFormat(Qt.PlainText)
+        summary.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        summary.setWordWrap(True)
+        layout.addWidget(summary)
+        plot = SpectrumPlot(dialog)
+        palette = PALETTES[self.current_theme]
+        plot.set_toolbar_colors(palette["plot"], palette["text"])
+        layout.addWidget(plot, 1)
+        self._draw_phase_curve(plot, history.points, history.phase_mode, history.fit, history.initial_phase_deg)
+        if not history.points:
+            plot.axes.text(
+                0.5, 0.5, "No saved phase points", ha="center", va="center",
+                color=plot.axes.xaxis.label.get_color(), transform=plot.axes.transAxes,
+            )
+        elif history.fit is None:
+            summary.setText(summary.text() + "\nNo saved fit for this curve.")
+        elif history.phase_mode == "relative" and history.initial_phase_deg is None:
+            summary.setText(summary.text() + "\nInitial phase unavailable for the saved fit.")
+        buttons = QDialogButtonBox(QDialogButtonBox.Close, dialog)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        self._fit_crest_dialog(dialog)
+        dialog.exec_()
+        dialog.deleteLater()
 
     def _build_auto_tune_dialog(self):
         self.auto_tune_settings_dialog = QDialog(self)
@@ -1906,16 +1948,20 @@ class RFPhaseScanWindow(QMainWindow):
             self._update_diagnostics(image, energy, quality)
 
     def _redraw_plot(self, fit=None, initial_phase=None):
+        self._draw_phase_curve(self.plot, self.points_data, self.active_phase_mode, fit, initial_phase)
+
+    def _draw_phase_curve(self, plot, points, phase_mode, fit, initial_phase):
         palette = PALETTES.get(self.current_theme, PALETTES["dark"])
-        axes = self.plot.axes
+        axes = plot.axes
+        plot.fig.patch.set_facecolor(palette["plot"])
         axes.clear()
         valid = [
-            point for point in self.points_data
+            point for point in points
             if point.get("use_in_fit", point.get("status") == "ok")
             and point.get("matched_energy_mev") is not None
         ]
         frame_x, frame_energy = _frame_sample_plot_data(
-            self.points_data, self.active_phase_mode
+            points, phase_mode
         )
         if frame_energy:
             axes.scatter(
@@ -1923,7 +1969,7 @@ class RFPhaseScanWindow(QMainWindow):
                 edgecolors="none", zorder=1, label="frame samples",
             )
         excluded_frame_x, excluded_frame_energy = _excluded_frame_sample_plot_data(
-            self.points_data, self.active_phase_mode
+            points, phase_mode
         )
         if excluded_frame_energy:
             axes.scatter(
@@ -1934,7 +1980,7 @@ class RFPhaseScanWindow(QMainWindow):
         if valid:
             x_values = [
                 point["requested_phase_unwrapped_deg"]
-                if self.active_phase_mode == "absolute"
+                if phase_mode == "absolute"
                 else point["offset_deg"]
                 for point in valid
             ]
@@ -1954,7 +2000,7 @@ class RFPhaseScanWindow(QMainWindow):
                     ecolor=palette["trace"], alpha=0.65, capsize=3, zorder=2,
                 )
         low_signal = [
-            point for point in self.points_data
+            point for point in points
             if point.get("status") == "low_signal"
             and not point.get("use_in_fit", False)
             and point.get("matched_energy_mev") is not None
@@ -1962,7 +2008,7 @@ class RFPhaseScanWindow(QMainWindow):
         if low_signal:
             x_low_signal = [
                 point["requested_phase_unwrapped_deg"]
-                if self.active_phase_mode == "absolute"
+                if phase_mode == "absolute"
                 else point["offset_deg"]
                 for point in low_signal
             ]
@@ -1973,7 +2019,7 @@ class RFPhaseScanWindow(QMainWindow):
                 markeredgewidth=1.5, label="low signal",
             )
         excluded = [
-            point for point in self.points_data
+            point for point in points
             if point.get("status") not in {"failed", "low_signal"}
             and not point.get("use_in_fit", point.get("status") == "ok")
             and point.get("matched_energy_mev") is not None
@@ -1981,7 +2027,7 @@ class RFPhaseScanWindow(QMainWindow):
         if excluded:
             x_excluded = [
                 point["requested_phase_unwrapped_deg"]
-                if self.active_phase_mode == "absolute" else point["offset_deg"]
+                if phase_mode == "absolute" else point["offset_deg"]
                 for point in excluded
             ]
             axes.plot(
@@ -1989,11 +2035,11 @@ class RFPhaseScanWindow(QMainWindow):
                 "x", color=palette["muted"], markersize=7,
                 markeredgewidth=1.5, label="excluded phase",
             )
-        failed = [point for point in self.points_data if point.get("status") == "failed"]
+        failed = [point for point in points if point.get("status") == "failed"]
         if failed:
             x_failed = [
                 point["requested_phase_unwrapped_deg"]
-                if self.active_phase_mode == "absolute"
+                if phase_mode == "absolute"
                 else point["offset_deg"]
                 for point in failed
             ]
@@ -2004,23 +2050,23 @@ class RFPhaseScanWindow(QMainWindow):
                 x_failed, [baseline] * len(x_failed), "x", color=palette["warning"],
                 markersize=7, markeredgewidth=1.5, label="match failed",
             )
-        if fit and initial_phase is not None and self.points_data:
-            if self.active_phase_mode == "absolute":
-                low = min(point["requested_phase_unwrapped_deg"] for point in self.points_data)
-                high = max(point["requested_phase_unwrapped_deg"] for point in self.points_data)
+        if fit and points and (phase_mode == "absolute" or initial_phase is not None):
+            if phase_mode == "absolute":
+                low = min(point["requested_phase_unwrapped_deg"] for point in points)
+                high = max(point["requested_phase_unwrapped_deg"] for point in points)
                 x_values = np.linspace(low, high, 240)
                 phase = x_values
             else:
-                low = min(point["offset_deg"] for point in self.points_data)
-                high = max(point["offset_deg"] for point in self.points_data)
+                low = min(point["offset_deg"] for point in points)
+                high = max(point["offset_deg"] for point in points)
                 x_values = np.linspace(low, high, 240)
                 phase = float(initial_phase) + x_values
             energy = float(fit["baseline_energy_mev"]) + float(fit["amplitude_mev"]) * np.cos(
                 np.deg2rad(phase - float(fit["crest_phase_unwrapped_deg"]))
             )
-            axes.plot(x_values, energy, "--", color=palette["accent"], linewidth=1.4)
+            axes.plot(x_values, energy, "--", color=palette["accent"], linewidth=1.4, label="phase fit")
             crest = float(fit["crest_phase_unwrapped_deg"])
-            crest_x = crest if self.active_phase_mode == "absolute" else crest - float(initial_phase)
+            crest_x = crest if phase_mode == "absolute" else crest - float(initial_phase)
             if crest_x < low or crest_x > high:
                 axes.text(
                     0.02, 0.96, "Crest outside scan range", ha="left", va="top",
@@ -2032,14 +2078,14 @@ class RFPhaseScanWindow(QMainWindow):
                     color=palette["warning"], transform=axes.transAxes,
                 )
         self._style_axes(
-            axes, "Phase (deg)" if self.active_phase_mode == "absolute" else "Phase offset (deg)",
+            axes, "Phase (deg)" if phase_mode == "absolute" else "Phase offset (deg)",
             "Measured beam energy (MeV)",
         )
         if frame_energy or valid or failed or low_signal or excluded or excluded_frame_energy:
             legend = axes.legend(frameon=False, fontsize=8, loc="best")
             for text in legend.get_texts():
                 text.set_color(palette["text"])
-        self.plot.canvas.draw_idle()
+        plot.canvas.draw_idle()
 
     def _build_background_dialog(self):
         self.background_dialog = QDialog(self)

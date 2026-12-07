@@ -145,6 +145,89 @@ def test_batch_history_loads_fitted_and_applied_crests(tmp_path, filename):
     assert history.items[1].reasons == ("Curve R2 is below threshold.",)
 
 
+@pytest.mark.parametrize("theme,filename", [("light", "batch.json"), ("dark", "crest_gain.json")])
+def test_history_opens_station_and_verification_curves(tmp_path, monkeypatch, theme, filename):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("HALF_LINAC_MACHINE_ID", "half")
+    monkeypatch.setenv("HALF_LINAC_CONTROL_BACKEND", "vm")
+    from PyQt5.QtWidgets import QApplication, QDialog, QPushButton, QTableWidget
+    from matplotlib.colors import to_rgba
+    from half_linac.src.apps.rf_phase_scan import main
+
+    archive = tmp_path / "001_LLRF02"
+    (archive / "verification").mkdir(parents=True)
+    scan = archive / "scan.json"
+    verification = archive / "verification" / "scan.json"
+    result = dict(_scan_result(), schema_version="phase_energy_scan_v1", phase_mode="relative")
+    scan.write_text(json.dumps(result))
+    verification.write_text(json.dumps(dict(result, phase_mode="absolute", fit=None)))
+    copied_from = Path("/original/runs/001_LLRF02")
+    summary = tmp_path / filename
+    summary.write_text(json.dumps(dict(schema_version="rf_crest_batch_v1", items=[
+        dict(element_id="LLRF02", archive=str(copied_from), json_path=str(copied_from / "scan.json"),
+             extrapolation=dict(json_path=str(copied_from / "verification" / "scan.json"))),
+        dict(element_id="LLRF03", status="not_run"),
+    ])))
+
+    app = QApplication.instance() or QApplication([])
+    window = main.RFPhaseScanWindow()
+    window.current_theme = theme
+    window._apply_theme()
+    live_result = deepcopy(window.last_result)
+    chosen = iter([summary, scan])
+    monkeypatch.setattr(main.QFileDialog, "getOpenFileName", lambda *_: (str(next(chosen)), ""))
+    curves, disabled = [], []
+
+    def visit(dialog):
+        dialog.show()
+        app.processEvents()
+        if isinstance(dialog, main.RFPhaseBatchHistoryDialog):
+            table = dialog.findChild(QTableWidget)
+            buttons = {b.text(): b for b in dialog.findChildren(QPushButton)}
+            table.selectRow(1)
+            disabled.append(not buttons["View scan curve…"].isEnabled())
+            table.selectRow(0)
+            buttons["View scan curve…"].click()
+            buttons["View verification curve…"].click()
+        else:
+            plot = dialog.findChild(main.SpectrumPlot)
+            curves.append((plot.axes.get_xlabel(), [line.get_label() for line in plot.axes.lines],
+                           plot.fig.get_facecolor(), len(plot.axes.lines[0].get_xdata())))
+        dialog.close()
+        return QDialog.Rejected
+
+    monkeypatch.setattr(QDialog, "exec_", visit)
+    window.history_button.click()
+    window.history_button.click()
+    assert disabled == [True]
+    assert curves == [
+        ("Phase offset (deg)", ["phase mean", "phase fit"], to_rgba(main.PALETTES[theme]["plot"]), 7),
+        ("Phase (deg)", ["phase mean"], to_rgba(main.PALETTES[theme]["plot"]), 7),
+        ("Phase offset (deg)", ["phase mean", "phase fit"], to_rgba(main.PALETTES[theme]["plot"]), 7),
+    ]
+    assert not window.points_data and window.last_result == live_result
+    window.close()
+
+
+def test_review_curve_uses_reviewed_points_and_source_frames(tmp_path):
+    result = dict(_scan_result(phases=[10, -10]), schema_version="phase_energy_scan_v2", phase_mode="absolute")
+    result["points"][0]["frame_energies_mev"] = [1000, 1002, 1050]
+    (tmp_path / "scan.json").write_text(json.dumps(result))
+    review = tmp_path / "scan_review.json"
+    review.write_text(json.dumps(dict(
+        schema_version="phase_energy_review_v1", source_json_path="/old/scan.json", fit=result["fit"],
+        points=[dict(index=0, matched_energy_mev=1001, use_in_fit=True, frame_use=[True, True, False]),
+                dict(index=1, use_in_fit=False)],
+    )))
+    history = load_crest_history(review)
+    excluded, included = history.points
+    assert history.reviewed and history.source_json_path == tmp_path / "scan.json"
+    assert excluded["requested_phase_unwrapped_deg"] == -10 and not excluded["use_in_fit"]
+    assert included["matched_energy_mev"] == 1001
+    assert included["frame_energies_mev"] == [1000, 1002, 1050]
+    assert included["frame_use"] == [True, True, False]
+
+
 def test_history_picker_prefers_latest_run_summary_and_falls_back_to_scan(tmp_path, monkeypatch):
     from unittest.mock import Mock
     from half_linac.src.apps.rf_phase_scan import main

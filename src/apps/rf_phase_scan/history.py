@@ -7,6 +7,9 @@ from pathlib import Path
 from typing import Any, Mapping
 
 
+SCAN_SCHEMAS = {"phase_energy_scan_v1", "phase_energy_scan_v2"}
+
+
 class RFPhaseHistoryError(ValueError):
     """Raised when a saved RF phase result cannot be used for history review."""
 
@@ -21,12 +24,16 @@ class PeakHistory:
     backend: str | None
     element_id: str | None
     status: str | None
-    crest_phase_command_deg: float
+    crest_phase_command_deg: float | None
     crest_phase_unwrapped_deg: float | None
     energy_gain_mev: float | None
     r_squared: float | None
     points_used: int | None
     source_json_path: Path | None
+    phase_mode: str
+    initial_phase_deg: float | None
+    points: tuple[dict, ...]
+    fit: dict[str, float] | None
 
 
 @dataclass(frozen=True)
@@ -60,27 +67,19 @@ def _read_mapping(path: Path | str) -> tuple[Path, dict[str, Any]]:
     resolved = Path(path)
     try:
         payload = json.loads(resolved.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise RFPhaseHistoryError(f"Could not read {resolved}: {exc}") from exc
     if not isinstance(payload, dict):
         raise RFPhaseHistoryError(f"{resolved} does not contain a JSON object.")
     return resolved, payload
 
 
-def _finite(value: object, field: str, *, required: bool = False) -> float | None:
-    if value is None and not required:
-        return None
+def _finite(value: object) -> float | None:
     try:
         number = float(value)
-    except (TypeError, ValueError) as exc:
-        if not required:
-            return None
-        raise RFPhaseHistoryError(f"Saved result field {field} is unavailable.") from exc
-    if not math.isfinite(number):
-        if not required:
-            return None
-        raise RFPhaseHistoryError(f"Saved result field {field} is not finite.")
-    return number
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _optional_text(value: object) -> str | None:
@@ -90,12 +89,60 @@ def _optional_text(value: object) -> str | None:
     return text or None
 
 
-def _source_path(review_path: Path, payload: Mapping[str, Any]) -> Path | None:
-    raw = _optional_text(payload.get("source_json_path"))
+def _saved_path(raw, base: Path, local_dir: Path) -> Path | None:
+    raw = _optional_text(raw)
     if raw is None:
         return None
     source = Path(raw)
-    return source if source.is_absolute() else review_path.parent / source
+    recorded = base / source
+    local = local_dir / source.name
+    if local.is_file() and (source.is_absolute() or not recorded.is_file()):
+        return local
+    return recorded
+
+
+def _curve_points(payload, source, mode, initial):
+    raw = payload.get("points") or []
+    if not isinstance(raw, list):
+        raise RFPhaseHistoryError("The saved scan points must be a list.")
+    original_points = source.get("points")
+    originals = {
+        p["index"]: p for p in (original_points if isinstance(original_points, list) else ())
+        if isinstance(p, dict) and isinstance(p.get("index"), int)
+    }
+    phase_key = "offset_deg" if mode == "relative" else "requested_phase_unwrapped_deg"
+    points = []
+    for p in raw:
+        if not isinstance(p, dict):
+            continue
+        if isinstance(p.get("index"), int) and p["index"] in originals:
+            p = {**originals[p["index"]], **p}
+        offset = _finite(p.get("offset_deg"))
+        phase = _finite(p.get("requested_phase_unwrapped_deg"))
+        if phase is None and initial is not None and offset is not None:
+            phase = initial + offset
+        if offset is None and initial is not None and phase is not None:
+            offset = phase - initial
+        if (offset if mode == "relative" else phase) is None:
+            continue
+        energies, mask = [], []
+        frame_use = p.get("frame_use")
+        frames = p.get("frame_energies_mev")
+        for index, value in enumerate(frames if isinstance(frames, list) else ()):
+            energy = _finite(value)
+            if energy is not None:
+                energies.append(energy)
+                mask.append(frame_use[index] if isinstance(frame_use, list) and index < len(frame_use) else True)
+        use = p.get("use_in_fit")
+        status = _optional_text(p.get("status"))
+        points.append(dict(
+            offset_deg=offset, requested_phase_unwrapped_deg=phase, status=status,
+            use_in_fit=status == "ok" if use is None else bool(use),
+            matched_energy_mev=_finite(p.get("matched_energy_mev")),
+            energy_standard_deviation_mev=max(0.0, _finite(p.get("energy_standard_deviation_mev")) or 0.0),
+            frame_energies_mev=energies, frame_use=mask,
+        ))
+    return tuple(sorted(points, key=lambda point: point[phase_key]))
 
 
 def load_crest_history(path: Path | str) -> PeakHistory | BatchHistory:
@@ -111,13 +158,13 @@ def load_peak_history(path: Path | str) -> PeakHistory:
 
 def _peak_history(resolved, payload) -> PeakHistory:
     schema = str(payload.get("schema_version", ""))
-    if schema not in {"phase_energy_scan_v2", "phase_energy_review_v1"}:
+    if schema not in SCAN_SCHEMAS and schema != "phase_energy_review_v1":
         raise RFPhaseHistoryError(
             "Select a phase_energy_scan JSON or its _review.json result."
         )
 
     reviewed = schema == "phase_energy_review_v1"
-    source = _source_path(resolved, payload) if reviewed else resolved
+    source = _saved_path(payload.get("source_json_path"), resolved.parent, resolved.parent) if reviewed else resolved
     metadata: Mapping[str, Any] = payload
     if reviewed and source is not None and source.is_file():
         try:
@@ -125,18 +172,22 @@ def _peak_history(resolved, payload) -> PeakHistory:
         except RFPhaseHistoryError:
             pass
         else:
-            if source_payload.get("schema_version") == "phase_energy_scan_v2":
+            if str(source_payload.get("schema_version")) in SCAN_SCHEMAS:
                 metadata = source_payload
 
-    fit = payload.get("fit")
-    if not isinstance(fit, Mapping):
-        raise RFPhaseHistoryError("The saved result does not contain a phase-energy fit.")
-    crest = _finite(
-        fit.get("crest_phase_command_deg"),
-        "fit.crest_phase_command_deg",
-        required=True,
-    )
-    points_value = _finite(fit.get("points_used"), "fit.points_used")
+    mode = metadata.get("phase_mode", "absolute" if reviewed else "relative")
+    if mode not in ("relative", "absolute"):
+        raise RFPhaseHistoryError(f"Unknown saved phase mode: {mode!r}.")
+    initial = _finite(metadata.get("initial_phase_deg"))
+    points = _curve_points(payload, metadata if metadata is not payload else {}, mode, initial)
+    if initial is None:
+        initial = next((p["requested_phase_unwrapped_deg"] - p["offset_deg"] for p in points
+                        if p["requested_phase_unwrapped_deg"] is not None and p["offset_deg"] is not None), None)
+    fit = payload.get("fit") if isinstance(payload.get("fit"), Mapping) else {}
+    coefficients = {key: _finite(fit.get(key)) for key in (
+        "baseline_energy_mev", "amplitude_mev", "crest_phase_unwrapped_deg"
+    )}
+    points_value = _finite(fit.get("points_used"))
     return PeakHistory(
         path=resolved,
         schema_version=schema,
@@ -146,15 +197,14 @@ def _peak_history(resolved, payload) -> PeakHistory:
         backend=_optional_text(metadata.get("backend")),
         element_id=_optional_text(metadata.get("element_id")),
         status=("REVIEWED" if reviewed else _optional_text(payload.get("status"))),
-        crest_phase_command_deg=float(crest),
-        crest_phase_unwrapped_deg=_finite(
-            fit.get("crest_phase_unwrapped_deg"),
-            "fit.crest_phase_unwrapped_deg",
-        ),
-        energy_gain_mev=_finite(fit.get("amplitude_mev"), "fit.amplitude_mev"),
-        r_squared=_finite(fit.get("r_squared"), "fit.r_squared"),
+        crest_phase_command_deg=_finite(fit.get("crest_phase_command_deg")),
+        crest_phase_unwrapped_deg=_finite(fit.get("crest_phase_unwrapped_deg")),
+        energy_gain_mev=_finite(fit.get("amplitude_mev")),
+        r_squared=_finite(fit.get("r_squared")),
         points_used=(None if points_value is None else int(points_value)),
         source_json_path=source,
+        phase_mode=mode, initial_phase_deg=initial, points=points,
+        fit=coefficients if all(v is not None for v in coefficients.values()) else None,
     )
 
 
@@ -177,12 +227,9 @@ def _batch_history(resolved, payload) -> BatchHistory:
         quality = quality if isinstance(quality, Mapping) else {}
         extrapolation = raw_item.get("extrapolation")
         extrapolation = extrapolation if isinstance(extrapolation, Mapping) else {}
-        raw_json_path = _optional_text(raw_item.get("json_path"))
-        json_path = None
-        if raw_json_path is not None:
-            json_path = Path(raw_json_path)
-            if not json_path.is_absolute():
-                json_path = resolved.parent / json_path
+        archive = raw_item.get("archive") or f"{index + 1:03d}_{raw_item.get('element_id', '')}"
+        local_dir = resolved.parent / Path(str(archive)).name
+        json_path = _saved_path(raw_item.get("json_path"), resolved.parent, local_dir)
         raw_reasons = quality.get("reasons")
         reasons = (
             tuple(str(reason) for reason in raw_reasons)
@@ -190,7 +237,7 @@ def _batch_history(resolved, payload) -> BatchHistory:
             else ()
         )
         accepted = quality.get("accepted")
-        verification_path = _optional_text(extrapolation.get("json_path"))
+        verification_path = _saved_path(extrapolation.get("json_path"), resolved.parent, local_dir / "verification")
         items.append(
             BatchHistoryItem(
                 element_id=str(raw_item.get("element_id") or f"item-{index + 1}"),
@@ -200,21 +247,15 @@ def _batch_history(resolved, payload) -> BatchHistory:
                     or f"Item {index + 1}"
                 ),
                 status=str(raw_item.get("status") or "unknown"),
-                crest_phase_deg=_finite(
-                    quality.get("crest_phase_deg"), "quality.crest_phase_deg"
-                ),
-                applied_phase_deg=_finite(
-                    raw_item.get("applied_phase_deg"), "applied_phase_deg"
-                ),
-                energy_gain_mev=_finite(
-                    quality.get("energy_gain_mev"), "quality.energy_gain_mev"
-                ),
-                r_squared=_finite(quality.get("r_squared"), "quality.r_squared"),
+                crest_phase_deg=_finite(quality.get("crest_phase_deg")),
+                applied_phase_deg=_finite(raw_item.get("applied_phase_deg")),
+                energy_gain_mev=_finite(quality.get("energy_gain_mev")),
+                r_squared=_finite(quality.get("r_squared")),
                 accepted=(accepted if isinstance(accepted, bool) else None),
                 reasons=reasons,
                 json_path=json_path,
                 verified=extrapolation.get("verified") is True,
-                verification_json_path=(resolved.parent / verification_path if verification_path else None),
+                verification_json_path=verification_path,
             )
         )
     return BatchHistory(
@@ -256,17 +297,12 @@ def format_peak_history(history: PeakHistory) -> str:
         if value
     ) or "Unknown source"
     lines = [
-        "Historical result · read-only",
-        f"Source: {identity}",
-        f"Recorded: {history.created_at or '—'}",
-        f"Status: {history.status or '—'}",
-        "",
-        f"Crest phase (command): {number(history.crest_phase_command_deg, '°')}",
-        f"Crest phase (unwrapped): {number(history.crest_phase_unwrapped_deg, '°')}",
+        f"{identity}  ·  {history.created_at or '—'}  ·  {history.status or '—'}  ·  Read-only",
+        f"Crest phase (command): {number(history.crest_phase_command_deg, '°')}  ·  "
+        f"Unwrapped: {number(history.crest_phase_unwrapped_deg, '°')}  ·  "
         f"Energy gain: {number(history.energy_gain_mev, ' MeV')}",
-        f"R²: {number(history.r_squared, precision=4)}",
+        f"R²: {number(history.r_squared, precision=4)}  ·  "
         f"Points used: {history.points_used if history.points_used is not None else '—'}",
-        "",
         f"File: {history.path}",
     ]
     if history.reviewed:

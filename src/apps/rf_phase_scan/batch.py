@@ -911,6 +911,7 @@ def _batch_status_text(status: str, verified: bool) -> str:
 
 class RFPhaseBatchHistoryDialog(QDialog):
     COLUMNS = ("LLRF", "Fitted Crest", "Applied", "Gain", "R²", "Status")
+    curve_requested = pyqtSignal(object, str)
 
     def __init__(self, history: BatchHistory, parent=None):
         super().__init__(parent)
@@ -940,6 +941,7 @@ class RFPhaseBatchHistoryDialog(QDialog):
         table.setHorizontalHeaderLabels(self.COLUMNS)
         table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        table.setSelectionMode(QAbstractItemView.SingleSelection)
         table.setAlternatingRowColors(True)
         table.verticalHeader().hide()
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
@@ -967,6 +969,32 @@ class RFPhaseBatchHistoryDialog(QDialog):
                 table.item(row, column).setToolTip(tooltip)
         layout.addWidget(table, 1)
         buttons = QDialogButtonBox(QDialogButtonBox.Close, self)
+        view = buttons.addButton("View scan curve…", QDialogButtonBox.ActionRole)
+        verify = buttons.addButton("View verification curve…", QDialogButtonBox.ActionRole)
+        verify.setVisible(any(item.verification_json_path for item in history.items))
+
+        def update_actions():
+            row = table.currentRow()
+            item = history.items[row] if row >= 0 else None
+            view.setEnabled(item is not None and item.json_path is not None)
+            verify.setEnabled(item is not None and item.verification_json_path is not None)
+
+        def open_curve(verification=False):
+            row = table.currentRow()
+            if row >= 0:
+                item = history.items[row]
+                path = item.verification_json_path if verification else item.json_path
+                if path is not None:
+                    title = "Verification scan" if verification else "Phase scan"
+                    self.curve_requested.emit(path, f"{item.display_name} · {title}")
+
+        view.clicked.connect(lambda: open_curve())
+        verify.clicked.connect(lambda: open_curve(verification=True))
+        table.cellDoubleClicked.connect(lambda _row, _column: open_curve())
+        table.currentCellChanged.connect(update_actions)
+        if history.items:
+            table.selectRow(next((i for i, item in enumerate(history.items) if item.json_path), 0))
+        update_actions()
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
