@@ -164,7 +164,7 @@ def load_batch_history(path: Path | str) -> BatchHistory:
 
 def _batch_history(resolved, payload) -> BatchHistory:
     if payload.get("schema_version") != "rf_crest_batch_v1":
-        raise RFPhaseHistoryError("Select an RF Crest Batch batch.json file.")
+        raise RFPhaseHistoryError("Select a Crest & Gain run summary (crest_gain.json or batch.json).")
     raw_items = payload.get("items")
     if not isinstance(raw_items, list):
         raise RFPhaseHistoryError("The RF Crest Batch result has no item list.")
@@ -233,15 +233,15 @@ def latest_scan_history_path(runs_dir: Path | str) -> Path | None:
 
 
 def latest_batch_history_path(runs_dir: Path | str) -> Path | None:
-    return _latest_path(Path(runs_dir), "batch.json")
+    return _latest_path(Path(runs_dir), "crest_gain.json", "batch.json")
 
 
-def _latest_path(directory: Path, pattern: str) -> Path | None:
+def _latest_path(directory: Path, *patterns: str) -> Path | None:
     if not directory.is_dir():
         return None
     try:
-        paths = [path for path in directory.rglob(pattern) if path.is_file()]
-        return max(paths, key=lambda path: path.stat().st_mtime) if paths else None
+        paths = (path for pattern in patterns for path in directory.rglob(pattern) if path.is_file())
+        return max(paths, key=lambda path: path.stat().st_mtime_ns, default=None)
     except OSError:
         return None
 

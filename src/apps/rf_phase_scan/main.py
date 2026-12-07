@@ -42,7 +42,7 @@ from half_linac.src.apps.rf_phase_scan.image_acquisition import RFImageAcquisiti
 from half_linac.src.apps.rf_phase_scan.history import (
     RFPhaseHistoryError,
     format_peak_history,
-    latest_scan_history_path,
+    latest_batch_history_path, latest_scan_history_path,
     BatchHistory, load_crest_history,
 )
 from half_linac.src.apps.energy_spectrum.mplwidget import MplWidget as SpectrumPlot
@@ -1405,13 +1405,13 @@ class RFPhaseScanWindow(QMainWindow):
         self.review_dialog.activateWindow()
 
     def _show_peak_history(self):
-        latest = latest_scan_history_path(self.runtime_paths["runs_dir"])
-        start = latest or self.runtime_paths["runs_dir"]
+        runs_dir = self.runtime_paths["runs_dir"]
+        start = latest_batch_history_path(runs_dir) or latest_scan_history_path(runs_dir) or runs_dir
         path, _ = QFileDialog.getOpenFileName(
             self,
             "View Historical RF Crest",
             str(start),
-            "RF crest results (phase_energy_scan_*.json batch.json);;JSON files (*.json)",
+            "Crest & Gain results (crest_gain.json batch.json phase_energy_scan_*.json);;JSON files (*.json)",
         )
         if not path:
             return

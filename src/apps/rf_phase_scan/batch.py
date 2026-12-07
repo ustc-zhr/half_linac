@@ -370,7 +370,7 @@ class RFPhaseBatchRunner:
 
     def _save(self) -> None:
         self._write_json(
-            self.directory / "batch.json",
+            self.directory / "crest_gain.json",
             {
                 "schema_version": "rf_crest_batch_v1",
                 "machine_id": self.context.machine.id,
@@ -916,7 +916,7 @@ class RFPhaseBatchHistoryDialog(QDialog):
         super().__init__(parent)
         self.setModal(True)
         self.setObjectName("batchHistoryDialog")
-        self.setWindowTitle("Historical RF Crest Batch")
+        self.setWindowTitle("Crest & Gain Run Summary")
         self.resize(900, 520)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 14, 14, 14)
@@ -1126,7 +1126,7 @@ class CrestStationPanel(QFrame):
             QMessageBox.warning(self, "Crest & Gain", str(exc))
             return
         directory = self.window.runtime_paths["runs_dir"] / (
-            "batch_"
+            "crest_gain_"
             + datetime.now().strftime("%Y%m%d_%H%M%S")
             + "_"
             + uuid4().hex[:8]

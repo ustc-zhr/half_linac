@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from copy import deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -18,7 +19,7 @@ from half_linac.src.apps.rf_phase_scan.batch import (
     evaluate_crest_quality,
 )
 from half_linac.src.apps.rf_phase_scan.executor import RFPhaseScanRequest
-from half_linac.src.apps.rf_phase_scan.history import load_batch_history
+from half_linac.src.apps.rf_phase_scan.history import load_batch_history, load_crest_history
 from half_linac.src.apps.rf_phase_scan.phase_energy_scan import (
     EnergyMatchResult,
     PhaseScanPoint,
@@ -84,8 +85,9 @@ def test_crest_quality_accepts_valid_fit_and_one_step_boundary():
     assert assessment.crest_energy_mev == pytest.approx(1010.0)
 
 
-def test_batch_history_loads_fitted_and_applied_crests(tmp_path):
-    batch_path = tmp_path / "batch.json"
+@pytest.mark.parametrize("filename", ["crest_gain.json", "batch.json"])
+def test_batch_history_loads_fitted_and_applied_crests(tmp_path, filename):
+    batch_path = tmp_path / filename
     batch_path.write_text(
         json.dumps(
             {
@@ -128,7 +130,7 @@ def test_batch_history_loads_fitted_and_applied_crests(tmp_path):
         encoding="utf-8",
     )
 
-    history = load_batch_history(batch_path)
+    history = load_crest_history(batch_path)
 
     assert history.status == "completed_with_skips"
     assert len(history.items) == 2
@@ -141,6 +143,36 @@ def test_batch_history_loads_fitted_and_applied_crests(tmp_path):
     assert history.items[1].applied_phase_deg is None
     assert history.items[1].accepted is False
     assert history.items[1].reasons == ("Curve R2 is below threshold.",)
+
+
+def test_history_picker_prefers_latest_run_summary_and_falls_back_to_scan(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from half_linac.src.apps.rf_phase_scan import main
+
+    picker = Mock(return_value=("", ""))
+    monkeypatch.setattr(main.QFileDialog, "getOpenFileName", picker)
+    window = SimpleNamespace(runtime_paths={"runs_dir": tmp_path})
+
+    def assert_start(expected):
+        main.RFPhaseScanWindow._show_peak_history(window)
+        assert Path(picker.call_args.args[2]) == expected
+        filters = picker.call_args.args[3]
+        assert all(name in filters for name in ("crest_gain.json", "batch.json", "phase_energy_scan_*.json"))
+
+    assert_start(tmp_path)
+    scan = tmp_path / "phase_energy_scan_20261029_120000.json"
+    scan.touch()
+    assert_start(scan)
+    legacy = tmp_path / "batch_older" / "batch.json"
+    current = tmp_path / "crest_gain_newer" / "crest_gain.json"
+    for stamp, path in enumerate((legacy, current), 1):
+        path.parent.mkdir()
+        path.touch()
+        os.utime(path, (stamp, stamp))
+        assert_start(path)
+    # An archive written by the older application can still be the latest run.
+    os.utime(legacy, (3, 3))
+    assert_start(legacy)
 
 
 @pytest.mark.parametrize(
@@ -318,6 +350,7 @@ def test_crest_page_runs_selected_stations_and_reviews_each_result(monkeypatch, 
         while window.thread is not None and monotonic() < deadline:
             app.processEvents()
         assert window.thread is None
+        assert len(list(tmp_path.glob("crest_gain_*/crest_gain.json"))) == 1
         assert seen == ["LLRF01", "LLRF03"]
         assert writes == ([(name, field) for name in seen for field in ("phase", "energy")] if apply else [])
         for crest, name in enumerate(seen, 1):
@@ -581,7 +614,7 @@ def test_batch_applies_each_crest_and_next_scan_uses_followed_energy(
     assert observations["initial_energies"] == pytest.approx([1000.0, 1010.0])
     assert observations["manage_lock"] == [False, False]
     assert (lock.acquires, lock.releases) == (1, 1)
-    saved = json.loads((directory / "batch.json").read_text(encoding="utf-8"))
+    saved = json.loads((directory / "crest_gain.json").read_text(encoding="utf-8"))
     assert saved["status"] == "completed"
     assert saved["configuration"]["selected_elements"] == ["LLRF01", "LLRF02"]
     assert saved["initial_snapshot"]["energy_setpoint_mev"] == pytest.approx(1000.0)
@@ -602,7 +635,7 @@ def test_scan_and_restore_keeps_initial_settings_and_records_fits(monkeypatch, t
     assert [record["status"] for record in result.records] == ["restored"] * count
     assert all(record["quality"]["crest_phase_deg"] == 5 for record in result.records)
     assert (lock.acquires, lock.releases) == (1, 1)
-    assert not json.loads((directory / "batch.json").read_text())["configuration"]["apply_qualified"]
+    assert not json.loads((directory / "crest_gain.json").read_text())["configuration"]["apply_qualified"]
 
 
 def test_batch_skips_rejected_fit_and_continues(monkeypatch, tmp_path):
@@ -711,7 +744,7 @@ def test_batch_without_extrapolation_still_skips_outside_crest(monkeypatch, tmp_
     assert observations["extensions"] == []
     assert state["P1"] == 1.0
     assert state["ENERGY"] == 1000.0
-    saved = json.loads((directory / "batch.json").read_text(encoding="utf-8"))
+    saved = json.loads((directory / "crest_gain.json").read_text(encoding="utf-8"))
     assert "max_extension_deg" not in saved["configuration"]
     assert "extrapolation" not in saved["items"][0]
 
@@ -762,7 +795,7 @@ def test_batch_verifies_extrapolated_crest_and_applies_refit(
     assert state["ENERGY"] == pytest.approx(1020.0)
     assert (lock.acquires, lock.releases) == (1, 1)
 
-    saved_path = directory / "batch.json"
+    saved_path = directory / "crest_gain.json"
     saved = json.loads(saved_path.read_text(encoding="utf-8"))
     assert saved["configuration"]["max_extension_deg"] == runner.max_extension_deg
     record = saved["items"][0]["extrapolation"]
