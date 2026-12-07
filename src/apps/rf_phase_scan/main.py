@@ -175,17 +175,19 @@ QToolButton#themeToggleButton {{ background: {p['button']}; border: 1px solid {p
 QToolButton#themeToggleButton:hover {{ background: {p['button_hover']}; }}
 QToolButton#themeToggleButton:pressed {{ background: {p['input']}; }}
 QTableWidget {{ background: {p['input']}; color: {p['text']}; border: 1px solid {p['border']}; gridline-color: {p['border']}; selection-background-color: {p['button_hover']}; }}
-QDialog#batchHistoryDialog QTableWidget,
-QDialog#rfCrestBatchDialog QFileDialog QAbstractItemView,
-QDialog#rfCrestBatchDialog QFileDialog QLineEdit {{
+QDialog QTableWidget, QFileDialog QAbstractItemView, QFileDialog QLineEdit {{
   background: {p['input']}; color: {p['text']};
   alternate-background-color: {p['summary']};
-  selection-background-color: {p['border']}; selection-color: {p['text']};
+  selection-background-color: {p['accent']}; selection-color: {p['input']};
   border: 1px solid {p['border']};
 }}
-QDialog#rfCrestBatchDialog QFileDialog QLineEdit:focus {{ border-color: {p['accent']}; }}
+QFileDialog QComboBox QAbstractItemView::item:selected {{ background: {p['accent']}; color: {p['input']}; }}
+QFileDialog QLineEdit:focus {{ border-color: {p['accent']}; }}
+QFileDialog QToolButton {{ background: {p['window']}; color: {p['text']}; }}
+QFileDialog QToolButton:hover, QFileDialog QToolButton:checked {{ background: {p['border']}; }}
+QFileDialog QToolButton:disabled {{ color: {p['muted']}; }}
 QDialog#batchHistoryDialog QScrollBar,
-QDialog#rfCrestBatchDialog QFileDialog QScrollBar {{ background: {p['input']}; color: {p['text']}; }}
+QFileDialog QScrollBar {{ background: {p['input']}; color: {p['text']}; }}
 QHeaderView::section {{ background: {p['summary']}; color: {p['text']}; border: none; border-right: 1px solid {p['border']}; border-bottom: 1px solid {p['border']}; padding: 5px; font-weight: 700; }}
 QHeaderView#scanTableHeader::section {{ font-size: 13px; }}
 QCheckBox {{ color: {p['text']}; font-size: 12px; font-weight: 600; spacing: 8px; }}
