@@ -67,8 +67,20 @@ class BeamlineTests(unittest.TestCase):
         view.zoom_selection()
         downstream_limits = view.ax.get_xlim()
         view.stage_tabs.setCurrentIndex(0)
-        bodies = [(p.get_x(), p.get_width()) for p in view.ax.patches if p.get_y() < 0]
-        self.assertCountEqual(bodies, [(e.start, e.end - e.start) for e in injector if e.kind == 'Solenoid'])
+        patches = {p.get_x(): p for p in view.ax.patches}
+        for e in injector:
+            if e.kind == 'Handoff':
+                continue
+            patch = patches[e.start]
+            self.assertAlmostEqual(patch.get_width(), e.end - e.start)
+            self.assertAlmostEqual(patch.get_y() + patch.get_height() / 2, 0.)
+        short_height = patches[regions['SS01'].start].get_height()
+        self.assertEqual(patches[regions['SS02'].start].get_height(), short_height)
+        for name, cavity in [('SM01', 'Buncher'), ('SL01-1', 'L01A'), ('SL01-2', 'L01A')]:
+            coil = patches[regions[name].start]
+            rf = patches[regions[cavity].start]
+            self.assertGreater(coil.get_height(), max(short_height, rf.get_height()))
+            self.assertLess(coil.get_zorder(), rf.get_zorder())
         self.assertIn('9.2994809 m', view.hint.text())
         self.assertIn('C#1 entrance', view.hint.text())
 
@@ -76,9 +88,11 @@ class BeamlineTests(unittest.TestCase):
             event = SimpleNamespace(inaxes=view.ax, xdata=z, ydata=y, x=320, button=1)
             view._down(event)
             view._up(event)
-        click(3.24, .22)
+        click(3.24, 0)
         self.assertIn('L01A', view.hint.text())
-        click(.39, -.28)
+        click(3.24, .32)
+        self.assertIn('SL01-1', view.hint.text())
+        click(.39, 0)
         self.assertIn('SS01 · Solenoid center z = 0.4 m · Body length ≈ 4 cm', view.hint.text())
         click(3.46, -.28)
         self.assertIn('SL01-2', view.hint.text())

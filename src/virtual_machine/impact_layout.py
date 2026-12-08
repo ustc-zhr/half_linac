@@ -16,6 +16,12 @@ class InjectorElement:
     def center(self):
         return (self.start + self.end) / 2
 
+    @property
+    def schematic_half_height(self):
+        if self.kind == 'Solenoid':
+            return .43 if self.name in ('SM01', 'SL01-1', 'SL01-2') else .22
+        return .32 if self.kind == 'Handoff' else .16
+
     def description(self):
         if self.kind == 'Solenoid':
             length_cm = (self.end - self.start) * 100
@@ -52,20 +58,22 @@ def p0_layout():
 def hit_region(elements, z, y, tolerance):
     if y is None or not -.96 <= y <= 1.15:
         return None
-    # Prefer the symbol under the pointer over an adjacent symbol's hit padding.
     hits = []
     for index, e in enumerate(elements):
-        if (e.kind == 'Solenoid') != (y < -.05):
+        coil = e.kind == 'Solenoid'
+        within_height = abs(y) <= e.schematic_half_height
+        if not within_height and coil != (y < 0):
             continue
         distance = max(e.start - z, z - e.end, 0)
         if distance <= tolerance:
-            hits.append((distance, abs(z - e.center), index))
-    return min(hits)[2] if hits else None
+            # Prefer a visible body to a label, then the foreground RF at an overlap.
+            hits.append((not within_height, distance, coil, abs(z - e.center), index))
+    return min(hits)[-1] if hits else None
 
 
 def draw_layout(ax, elements, selected, foreground, background):
     colors = {'Gun': '#dc8652', 'RF': '#a67ace', 'Solenoid': '#259c93', 'Handoff': '#bd923b'}
-    ax.plot([0, elements[-1].end], [.22, .22], color=foreground, lw=.8, alpha=.55, zorder=0)
+    ax.plot([0, elements[-1].end], [0, 0], color=foreground, lw=.8, alpha=.55, zorder=0)
     lo, hi = ax.get_xlim()
     scale = ax.bbox.width / (hi - lo)
     labels = []
@@ -75,18 +83,17 @@ def draw_layout(ax, elements, selected, foreground, background):
         color = colors[e.kind]
         edge = foreground if index == selected else color
         lw = 1.8 if index == selected else 1.
-        if e.kind == 'Solenoid':
-            ax.plot([e.center, e.center], [.04, -.10], color=color, lw=lw)
-            ax.add_patch(Rectangle((e.start, -.46), e.end - e.start, .36,
-                                   facecolor=color, edgecolor=edge, lw=lw))
-            ax.plot([e.start, e.end], [-.28, -.28], color=background, lw=.8, solid_capstyle='butt')
-        elif e.kind == 'Handoff':
-            ax.plot([e.start, e.start], [-.12, .58], color=edge, lw=lw, linestyle='--')
-            ax.plot(e.start, .22, '>', color=color, ms=5)
-        else:
-            ax.add_patch(Rectangle((e.start, .06), e.end - e.start, .32,
-                                   facecolor=color, edgecolor=edge, lw=lw))
         coil = e.kind == 'Solenoid'
+        half = e.schematic_half_height
+        if e.kind == 'Handoff':
+            ax.plot([e.start, e.start], [-half, half], color=edge, lw=lw, linestyle='--')
+            ax.plot(e.start, 0, '>', color=color, ms=5)
+        else:
+            ax.add_patch(Rectangle((e.start, -half), e.end - e.start, 2 * half,
+                                   facecolor=color, edgecolor=edge, lw=lw, zorder=1 if coil else 2))
+            if coil:
+                ax.plot([e.start, e.end], [0, 0], color=background, lw=.8,
+                        solid_capstyle='butt', zorder=1.1)
         if lo <= e.center <= hi:
             labels.append((index != selected, index, coil))
     # Keep the selected label and suppress collisions independently on each row.
