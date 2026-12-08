@@ -55,6 +55,14 @@ class WorkbenchGuiTests(unittest.TestCase):
     def test_both_machines_layout_themes_and_handoff(self):
         for machine in ('half', 'irfel'):
             window = self.make_window(machine)
+            if machine == 'half':
+                mode = window.beam_source_combo.currentData()
+                window.beamline.stage_tabs.setCurrentIndex(0)
+                self.assertEqual(window.beam_source_combo.currentData(), mode)
+                self.assertIn('Plane 264', window.beamline.hint.text())
+                window.beamline.stage_tabs.setCurrentIndex(1)
+            else:
+                self.assertIsNone(window.beamline.stage_tabs)
             window.resize(1366, 768)
             self.app.processEvents()
             self.assertEqual((window.width(), window.height()), (1366, 768))

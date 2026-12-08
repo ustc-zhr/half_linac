@@ -162,7 +162,11 @@ class WorkbenchMixin:
         self.body_splitter = QSplitter(Qt.Vertical)
         self.body_splitter.setHandleWidth(8)
         self.body_splitter.setChildrenCollapsible(False)
-        self.beamline = BeamlineView(self._beamline_select)
+        injector = ()
+        if self.tracking_panel and any(stage['kind'] == 'impact_t' for stage in self.tracking_panel.config['stages']):
+            from .impact_layout import p0_layout
+            injector = p0_layout()
+        self.beamline = BeamlineView(self._beamline_select, injector=injector)
         beamline_card, beamline_layout = self._workbench_card()
         beamline_layout.setContentsMargins(8, 3, 8, 3)
         beamline_layout.addWidget(self.beamline)

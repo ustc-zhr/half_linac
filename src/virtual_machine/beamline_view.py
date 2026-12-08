@@ -2,10 +2,12 @@
 from collections import Counter
 
 from PyQt5.QtCore import QPoint
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QToolButton, QToolTip
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QLabel, QTabBar, QToolButton, QToolTip
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg
 from matplotlib.patches import Rectangle, Ellipse, Polygon
+
+from .impact_layout import draw_layout, hit_region
 
 
 def family(kind):
@@ -43,11 +45,15 @@ class BeamlineView(QWidget):
               'RF cavity': '#ae83d0', 'Screen': '#d5a345',
               'Bend': '#d67c51', 'Other': '#86969e', 'Drift': '#86969e'}
 
-    def __init__(self, select, parent=None):
+    def __init__(self, select, parent=None, *, injector=()):
         super().__init__(parent)
         self.select = select
         self.elements, self.spans = [], []
         self.selected = None
+        self.injector = injector
+        self.injector_selected = None
+        self.show_injector = False
+        self.saved_limits = {}
         self.dark = True
         self._press = None
         self._dragged = False
@@ -55,7 +61,20 @@ class BeamlineView(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(2)
         row = QHBoxLayout()
-        self.caption = QLabel('BEAMLINE  ·  Schematic · Not to scale · Long drifts compressed')
+        row.addWidget(QLabel('BEAMLINE'))
+        self.stage_tabs = None
+        if injector:
+            self.stage_tabs = QTabBar()
+            self.stage_tabs.setAccessibleName('Beamline stage')
+            self.stage_tabs.setDrawBase(False)
+            self.stage_tabs.addTab('IMPACT-T')
+            self.stage_tabs.addTab('ELEGANT')
+            self.stage_tabs.setCurrentIndex(1)
+            self.stage_tabs.setTabToolTip(0, 'View the HALF P0 injector model')
+            self.stage_tabs.setTabToolTip(1, 'View the current downstream lattice')
+            self.stage_tabs.currentChanged.connect(self._stage_changed)
+            row.addWidget(self.stage_tabs)
+        self.caption = QLabel('Schematic · Not to scale · Long drifts compressed')
         self.caption.setStyleSheet('font-size: 11px; border: none; background: transparent;')
         row.addWidget(self.caption)
         row.addStretch()
@@ -93,18 +112,52 @@ class BeamlineView(QWidget):
         self.elements = elements
         self.spans = schematic_spans(elements)
         self.selected, self.dark = selected, dark
+        if self.show_injector:
+            if reset:
+                self.saved_limits.pop(False, None)
+            self.draw()
+            return
         self.zoom_button.setEnabled(selected is not None)
         if reset:
             self.fit_line()
         else:
             self.draw()
 
+    def _stage_changed(self, index):
+        self.saved_limits[self.show_injector] = self.ax.get_xlim()
+        self.show_injector = index == 0
+        self._press = None
+        QToolTip.hideText()
+        self.caption.setText('P0 model · z from cathode (m)' if self.show_injector else
+                             'Schematic · Not to scale · Long drifts compressed')
+        selection = self.injector_selected if self.show_injector else self.selected
+        self.zoom_button.setEnabled(selection is not None)
+        if self.show_injector in self.saved_limits:
+            self.ax.set_xlim(self.saved_limits[self.show_injector])
+            self.draw()
+        else:
+            self.fit_line()
+
+    def _line_end(self):
+        if self.show_injector:
+            return self.injector[-1].end
+        return self.spans[-1][1] if self.spans else 1
+
     def fit_line(self):
-        total = self.spans[-1][1] if self.spans else 1
-        self.ax.set_xlim(-total*.015, total*1.015)
+        total = self._line_end()
+        padding = total * (.045 if self.show_injector else .015)
+        self.ax.set_xlim(-padding, total + padding)
         self.draw()
 
     def zoom_selection(self):
+        if self.show_injector:
+            if self.injector_selected is None:
+                return
+            element = self.injector[self.injector_selected]
+            radius = max(.26, (element.end - element.start) * .70)
+            self.ax.set_xlim(element.center - radius, element.center + radius)
+            self.draw()
+            return
         if self.selected is None or self.selected >= len(self.spans):
             return
         a, b, _ = self.spans[self.selected]
@@ -113,9 +166,13 @@ class BeamlineView(QWidget):
         self.draw()
 
     def _hit(self, event):
-        if event.inaxes is not self.ax or event.xdata is None or abs(event.ydata) > .52:
+        if event.inaxes is not self.ax or event.xdata is None or event.ydata is None:
             return None
         scale = abs(self.ax.get_xlim()[1]-self.ax.get_xlim()[0])/max(self.ax.bbox.width, 1)
+        if self.show_injector:
+            return hit_region(self.injector, event.xdata, event.ydata, 6 * scale)
+        if abs(event.ydata) > .52:
+            return None
         hits = [(abs((a+b)/2-event.xdata), i) for i, (a,b,_) in enumerate(self.spans)
                 if a-4*scale <= event.xdata <= b+4*scale]
         return min(hits)[1] if hits else None
@@ -129,7 +186,12 @@ class BeamlineView(QWidget):
         if self._press is not None and not self._dragged:
             index = self._hit(event)
             if index is not None:
-                self.select(index)
+                if self.show_injector:
+                    self.injector_selected = index
+                    self.zoom_button.setEnabled(True)
+                    self.draw()
+                else:
+                    self.select(index)
         self._press = None
 
     def _move(self, event):
@@ -147,8 +209,11 @@ class BeamlineView(QWidget):
         if index is None:
             QToolTip.hideText()
             return
-        e = self.elements[index]
-        text = f"{self._name(index)} · {e['kind']}\ns = {e['s']:.4f} m · L = {e['length']:.4f} m"
+        if self.show_injector:
+            text = self.injector[index].description()
+        else:
+            e = self.elements[index]
+            text = f"{self._name(index)} · {e['kind']}\ns = {e['s']:.4f} m · L = {e['length']:.4f} m"
         QToolTip.showText(self.canvas.mapToGlobal(self.canvas.rect().topLeft()) +
                          QPoint(int(event.x), self.canvas.height()-int(event.y)), text, self.canvas)
 
@@ -157,7 +222,7 @@ class BeamlineView(QWidget):
             return
         lo, hi = self.ax.get_xlim()
         factor = .8 if event.button == 'up' else 1.25
-        total = self.spans[-1][1] if self.spans else 1
+        total = self._line_end()
         if .5 <= (hi-lo)*factor <= max(total*2, 10):
             self.ax.set_xlim(event.xdata+(lo-event.xdata)*factor, event.xdata+(hi-event.xdata)*factor)
             self.draw()
@@ -177,8 +242,16 @@ class BeamlineView(QWidget):
         self.ax.set_axis_off()
         bg, fg = ('#10171c', '#d7e2ea') if self.dark else ('#fffdf9', '#314049')
         self.figure.set_facecolor(bg)
+        if self.show_injector:
+            draw_layout(self.ax, self.injector, self.injector_selected, fg, bg)
+            detail = (self.injector[self.injector_selected].description() if self.injector_selected is not None
+                      else '○ Solenoid center    ·    ' + self.injector[-1].description())
+            self.hint.setText(detail)
+            self.canvas.draw_idle()
+            return
         self.counts = Counter(e['name'] for e in self.elements)
         if not self.elements:
+            self.hint.setText('Scroll to zoom · Drag to pan · Hover for position · Click to select')
             self.ax.text(.5, .5, 'No beamline loaded', transform=self.ax.transAxes, ha='center', color=fg)
             self.canvas.draw_idle()
             return

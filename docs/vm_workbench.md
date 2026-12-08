@@ -19,6 +19,14 @@ room. Compacting it restores the previous split. Model parameters are
 read-only. Select a writable magnet to open its VM editor. Beam source,
 usedline, segment and error controls are in separate tabs.
 
+On HALF, choose **BEAMLINE → IMPACT-T** to inspect the nominal P0 injector
+before starting either engine. Distances are measured from the cathode. The
+upper row shows the DC gun and RF field regions. The lower row marks the five
+solenoid centers, including overlaps with the RF structures. Hover or click
+for coordinates. Plane 264 at 9.2994809 m is the handoff to the ELEGANT
+`ALL_MAIN / C#1` entrance at s = 0 m. Use the **ELEGANT** tab to return to
+the downstream layout. Each view remembers its zoom and selection.
+
 The screen selector also offers X/Y phase space and time–energy projections for
 new runs. **Export run…** saves the displayed calculation, raw outputs, logs,
 inputs and upstream dependencies to a checksummed ZIP in the background. Runs
