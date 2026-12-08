@@ -12,6 +12,7 @@ from uuid import uuid4
 import epics
 from epics import PV, caget, caput
 
+from half_linac.src.apps.energy_spectrum.spectrum_profile import SpectrumProfileError
 from half_linac.src.shared.energy_tuning import normalize_pipeline
 from half_linac.src.shared.energy_tuning.screen import (
     ScreenEnergyMatcher,
@@ -33,12 +34,35 @@ from .model import DEVICES
 from .profile_runtime import TimingGroup
 from .scan import (
     TimingEnergyMatchResult,
+    TimingEnergyScanCancelled,
     TimingEnergyScanResult,
     TimingEnergyScanner,
     TimingEnergyScanSettings,
     delay_targets,
 )
 from .scan_log import TimingEnergyScanLog
+
+
+class DistinctFrameReader:
+    """Read each timestamped ENY image at most once across a stability scan."""
+
+    def __init__(self, pv):
+        self.pv = pv
+        self.seen_timestamps = set()
+
+    def get(self):
+        sample = self.pv.get_with_metadata(form="time", use_monitor=False)
+        if not sample or sample.get("value") is None:
+            raise SpectrumProfileError("No timestamped ENY image available.")
+        stamp = sample.get("timestamp")
+        if stamp is None or not math.isfinite(stamp):
+            raise SpectrumProfileError("ENY image has no source timestamp.")
+        if sample.get("posixseconds") is not None and sample.get("nanoseconds") is not None:
+            stamp = (sample["posixseconds"], sample["nanoseconds"])
+        if stamp in self.seen_timestamps:
+            raise SpectrumProfileError("Repeated ENY image timestamp.")
+        self.seen_timestamps.add(stamp)
+        return sample["value"]
 
 
 @dataclass(frozen=True)
@@ -120,8 +144,10 @@ class TimingEnergyScanExecutor:
         self.image_pv = request.image_pv
         if not hasattr(self.image_pv, "get"):
             self.image_pv = PV(str(self.image_pv))
+        frame_reader = (DistinctFrameReader(self.image_pv)
+                        if request.settings.max_energy_drop_mev is not None else self.image_pv)
         self.acquisition = ScreenImageAcquisition(
-            self.image_pv,
+            frame_reader,
             request.image_shape,
             request.pixel_width_mm,
             background=request.bg_image if request.remove_bg else None,
@@ -174,6 +200,8 @@ class TimingEnergyScanExecutor:
                 )["runs_dir"]
             metadata = {
                 **self._log_metadata,
+                "max_energy_drop_mev": self.request.settings.max_energy_drop_mev,
+                "retest_frames": self.request.settings.retest_frames,
                 "energy_pv": self.request.energy_pv,
                 "image_shape": list(self.request.image_shape),
                 "pixel_width_mm": self.request.pixel_width_mm,
@@ -199,6 +227,7 @@ class TimingEnergyScanExecutor:
                 set_energy=self.set_energy,
                 write_center_energy=self.write_energy,
                 match_energy=self._match,
+                measure_retest=self._measure_retest,
                 cancel_requested=self.cancel_requested,
                 progress_callback=lambda payload: self._progress(payload, log),
             )
@@ -217,6 +246,8 @@ class TimingEnergyScanExecutor:
                 initial_energy_mev=None,
                 points=(),
                 best_point=None,
+                max_energy_drop_mev=self.request.settings.max_energy_drop_mev,
+                retest_frames=self.request.settings.retest_frames,
                 timing_restored=False,
                 energy_restored=False,
                 restore_errors={},
@@ -426,7 +457,7 @@ class TimingEnergyScanExecutor:
         self._match_count += 1
 
         tuner = self.matcher_factory(
-            flag_pv_obj=self.image_pv,
+            flag_pv_obj=self.acquisition.image_pv,
             flag_pixel=self.request.image_shape,
             bend_pv=self.request.energy_pv,
             design_eta_m=float(scan["design_eta_m"]),
@@ -479,78 +510,10 @@ class TimingEnergyScanExecutor:
         info = dict(tuner.center_lock_result or {})
         measurement = tuner.result_measurement
         if best is not None and measurement is not None:
-            energy_setpoint = float(measurement["energy"])
-            frame_energy = frame_energies_mev(
-                energy_setpoint,
-                measurement.get("frame_centers_mm"),
-                scan.get("x_reference_mm", 0.0),
-                scan["design_eta_m"],
-            )
-            statistics = aggregate_frame_energies(
-                frame_energy,
+            return self._measured_result(
+                measurement, {**info, **dict(tuner.acquisition.last_diagnostic or {})},
+                str(tuner.get_last_status()), tuner.get_last_message(),
                 min_frames=int(self.point_measurement["min_valid_samples"]),
-            )
-            if statistics is None:
-                return TimingEnergyMatchResult(
-                    False,
-                    "MEASUREMENT_FAILED",
-                    message="No finite per-frame energy remained after measurement.",
-                )
-            beam_energy = float(statistics["mean_mev"])
-            diagnostics = {
-                key: value
-                for key, value in {
-                    **info,
-                    **dict(tuner.acquisition.last_diagnostic or {}),
-                    "center_offset_mm": (
-                        float(measurement["center_mm"])
-                        - float(scan.get("x_reference_mm", 0.0))
-                    ),
-                    "fit_method": measurement.get("fit_method"),
-                    "fit_r_squared": measurement.get("fit_r_squared"),
-                    "frame_centers_mm": measurement.get("frame_centers_mm"),
-                    "frame_energies_mev": frame_energy,
-                    "frame_rejection_reasons": measurement.get(
-                        "frame_rejection_reasons"
-                    ),
-                    "frame_fit_methods": measurement.get("frame_fit_methods"),
-                    "frame_fit_r_squared": measurement.get(
-                        "frame_fit_r_squared"
-                    ),
-                    "frame_brightness": measurement.get("frame_brightness"),
-                }.items()
-                if key != "raw_image"
-            }
-            self.callbacks.diagnostic(
-                measurement["raw_image"],
-                energy_setpoint,
-                {
-                    "valid_frames": int(measurement["valid_frames"]),
-                    "total_frames": int(measurement["total_frames"]),
-                    "fit_r_squared": measurement.get("fit_r_squared"),
-                    "center_mm": measurement.get("center_mm"),
-                    "beam_energy_mev": beam_energy,
-                    "energy_standard_deviation_mev": statistics[
-                        "standard_deviation_mev"
-                    ],
-                },
-            )
-            return TimingEnergyMatchResult(
-                True,
-                str(tuner.get_last_status()),
-                energy_mev=beam_energy,
-                energy_setpoint_mev=energy_setpoint,
-                energy_standard_deviation_mev=float(
-                    statistics["standard_deviation_mev"]
-                ),
-                energy_standard_error_mev=float(
-                    statistics["standard_error_mev"]
-                ),
-                brightness=float(measurement["brightness"]),
-                valid_frames=int(measurement["valid_frames"]),
-                total_frames=int(measurement["total_frames"]),
-                message=tuner.get_last_message(),
-                diagnostics=diagnostics,
             )
 
         diagnostic = dict(tuner.acquisition.last_diagnostic or {})
@@ -565,6 +528,103 @@ class TimingEnergyScanExecutor:
             total_frames=diagnostic.get("total_frames"),
             message=tuner.get_last_message(),
             diagnostics={**info, **diagnostic},
+        )
+
+    def _measure_retest(self, setpoint: float) -> TimingEnergyMatchResult:
+        frames = self.request.settings.retest_frames
+        try:
+            measurement = self.acquisition.sample_profile(
+                samples=frames, min_valid=2,
+                interval_s=self.point_measurement["interval_s"],
+                fit_method=self.scan.get("profile_fit_method", "Gauss fit"),
+                cancel_requested=self.cancel_requested, allow_direct_fallback=True,
+                min_fit_r_squared=self.scan.get("min_fit_r_squared", 0.3),
+            )
+        except InterruptedError as exc:
+            raise TimingEnergyScanCancelled(str(exc)) from exc
+        diagnostic = dict(self.acquisition.last_diagnostic or {})
+        if measurement is None:
+            return TimingEnergyMatchResult(
+                False, "MEASUREMENT_FAILED", energy_setpoint_mev=setpoint,
+                valid_frames=diagnostic.get("valid_frames", 0), total_frames=frames,
+                message=diagnostic.get("message"), diagnostics=diagnostic,
+            )
+        return self._measured_result(
+            {**measurement, "energy": setpoint}, diagnostic, "DONE", None, min_frames=2,
+        )
+
+    def _measured_result(self, measurement, diagnostic, status, message, *, min_frames):
+        energy_setpoint = float(measurement["energy"])
+        frame_energy = frame_energies_mev(
+            energy_setpoint,
+            measurement.get("frame_centers_mm"),
+            self.scan.get("x_reference_mm", 0.0),
+            self.scan["design_eta_m"],
+        )
+        statistics = aggregate_frame_energies(
+            frame_energy,
+            min_frames=min_frames,
+        )
+        if statistics is None:
+            return TimingEnergyMatchResult(
+                False,
+                "MEASUREMENT_FAILED",
+                message="No finite per-frame energy remained after measurement.",
+            )
+        beam_energy = float(statistics["mean_mev"])
+        diagnostics = {
+            key: value
+            for key, value in {
+                **diagnostic,
+                "center_offset_mm": (
+                    float(measurement["center_mm"])
+                    - float(self.scan.get("x_reference_mm", 0.0))
+                ),
+                "fit_method": measurement.get("fit_method"),
+                "fit_r_squared": measurement.get("fit_r_squared"),
+                "frame_centers_mm": measurement.get("frame_centers_mm"),
+                "frame_energies_mev": frame_energy,
+                "frame_rejection_reasons": measurement.get(
+                    "frame_rejection_reasons"
+                ),
+                "frame_fit_methods": measurement.get("frame_fit_methods"),
+                "frame_fit_r_squared": measurement.get(
+                    "frame_fit_r_squared"
+                ),
+                "frame_brightness": measurement.get("frame_brightness"),
+            }.items()
+            if key != "raw_image"
+        }
+        self.callbacks.diagnostic(
+            measurement["raw_image"],
+            energy_setpoint,
+            {
+                "valid_frames": int(measurement["valid_frames"]),
+                "total_frames": int(measurement["total_frames"]),
+                "fit_r_squared": measurement.get("fit_r_squared"),
+                "center_mm": measurement.get("center_mm"),
+                "beam_energy_mev": beam_energy,
+                "energy_standard_deviation_mev": statistics[
+                    "standard_deviation_mev"
+                ],
+            },
+        )
+        return TimingEnergyMatchResult(
+            True,
+            status,
+            energy_mev=beam_energy,
+            energy_setpoint_mev=energy_setpoint,
+            energy_standard_deviation_mev=float(
+                statistics["standard_deviation_mev"]
+            ),
+            energy_standard_error_mev=float(
+                statistics["standard_error_mev"]
+            ),
+            brightness=float(measurement["brightness"]),
+            valid_frames=int(statistics["frames_used"]),
+            total_frames=int(measurement["total_frames"]),
+            message=message,
+            diagnostics=diagnostics,
         )
 
     def _match_progress(self, payload: Mapping[str, Any]) -> None:
@@ -592,6 +652,9 @@ class TimingEnergyScanExecutor:
         event = str(payload.get("event", ""))
         if event in {"timing_set", "match_start"}:
             self.callbacks.state("Running")
+        elif event == "retest_start":
+            self.callbacks.state(f"Retesting candidate {payload['offset_us']:+g} μs")
+            self.callbacks.progress(int(payload["completed"]), int(payload["total"]))
         elif event == "center_return":
             self.callbacks.state(
                 "Returning to center "
@@ -620,7 +683,7 @@ class TimingEnergyScanExecutor:
             self.callbacks.point(point)
             self.callbacks.progress(
                 int(point.get("acquisition_index", 0)) + 1,
-                len(self.request.settings.offsets()),
+                int(payload["total"]),
             )
 
     def _write_locks(self, stack: ExitStack, operation: str) -> None:
@@ -671,7 +734,7 @@ class TimingEnergyScanExecutor:
         if automatic and self.cancel_requested():
             payload = {"status": "CANCELLED", "message": "Stopped before writing best"}
         elif automatic and not result.can_write_best:
-            payload = {"status": "SKIPPED", "message": "No valid best with an energy setpoint"}
+            payload = {"status": "SKIPPED", "message": result.message or "No valid best with an energy setpoint"}
         else:
             try:
                 payload = self._write_best_values(result)

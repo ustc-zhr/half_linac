@@ -64,6 +64,8 @@ from .scan_review import (
     create_points_table,
     draw_energy_curve,
     format_number,
+    show_stability_columns,
+    stability_summary,
     set_plot_theme,
 )
 
@@ -374,6 +376,9 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self.scan_title.setToolTip("Linked timing channels: HV, LLRF, SSA, and KLY")
         self.scan_title.setStyleSheet("font-size: 18px; font-weight: 700;")
         heading.addWidget(self.scan_title)
+        self.recommendation = QLabel(self)
+        self.recommendation.setWordWrap(True)
+        heading.addWidget(self.recommendation)
         heading.addStretch(1)
         self.machine_state = QLabel(self)
         heading.addWidget(self.machine_state)
@@ -438,6 +443,23 @@ class LinkedTimingEnergyScanDialog(QDialog):
         scan_form.addWidget(self.energy_summary, 2, 1, 1, 3)
         limit = QLabel(f"Limit ±{cfg.hard_limit_us:g} μs · zero measured first", parameters)
         scan_form.addWidget(limit, 2, 4, 1, 2, Qt.AlignRight)
+        self.stability = QPushButton("Consider stability", parameters)
+        self.stability.setCheckable(True)
+        self.stability.setToolTip("Minimize frame-to-frame energy jitter near the energy peak")
+        self.drop_label = QLabel("Allowed energy drop", parameters)
+        self.energy_drop = self._double(0.5, 0, cfg.energy_high_mev - cfg.energy_low_mev, suffix=" MeV")
+        self.drop_label.setBuddy(self.energy_drop)
+        self.retest = QCheckBox("Retest candidates", parameters)
+        self.retest_label = QLabel("Retest frames / point", parameters)
+        self.retest_frames = QSpinBox(parameters)
+        self.retest_frames.setRange(2, 100)
+        self.retest_frames.setValue(20)
+        self.retest_label.setBuddy(self.retest_frames)
+        for column, widget in enumerate((self.stability, self.drop_label, self.energy_drop,
+                                         self.retest, self.retest_label, self.retest_frames)):
+            scan_form.addWidget(widget, 3, column)
+        self.stability.toggled.connect(self._update_stability_controls)
+        self.retest.toggled.connect(self._update_stability_controls)
         root.addWidget(parameters)
 
         workspace = QSplitter(Qt.Horizontal, self)
@@ -550,7 +572,18 @@ class LinkedTimingEnergyScanDialog(QDialog):
         )
         self.preview.clicked.connect(lambda: self._read_image("preview"))
         self.use_background.toggled.connect(self._redraw_latest_image)
+        self._update_stability_controls()
         self._show_batch_result()
+
+    def _update_stability_controls(self) -> None:
+        enabled = self.stability.isChecked()
+        for widget in (self.drop_label, self.energy_drop, self.retest):
+            widget.setVisible(enabled)
+        for widget in (self.retest_label, self.retest_frames):
+            widget.setVisible(enabled and self.retest.isChecked())
+        _, result = self._selected_result()
+        if result is None and self.worker is None:
+            self._reset_scan_points(0)
 
     def _show_roi_dialog(self) -> None:
         self.roi_dialog.show()
@@ -690,6 +723,9 @@ class LinkedTimingEnergyScanDialog(QDialog):
             energy_high_mev=self.config.energy_high_mev,
             minimum_delay_us=self.runtime.minimum_us,
             min_relative_brightness=self.config.min_relative_brightness,
+            max_energy_drop_mev=self.energy_drop.value() if self.stability.isChecked() else None,
+            retest_frames=(self.retest_frames.value()
+                           if self.stability.isChecked() and self.retest.isChecked() else None),
         )
         metadata = dict(self.background_metadata)
         metadata["path"] = (
@@ -753,6 +789,10 @@ class LinkedTimingEnergyScanDialog(QDialog):
                 "Valid boundary points are included. Groups without a valid best are skipped. "
                 "Stopping keeps completed writes."
             )
+        if request.settings.max_energy_drop_mev is not None:
+            sequence += f"\nSelect minimum jitter within {request.settings.max_energy_drop_mev:g} MeV of peak."
+            if request.settings.retest_frames is not None:
+                sequence += f" Retest each candidate with {request.settings.retest_frames} frames."
         answer = QMessageBox.question(
             self,
             "Scan + Write Best" if write_best else "Start Linked Timing Energy Scan",
@@ -803,7 +843,8 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self.table.setRowCount(0)
         self.progress.setRange(0, total)
         self.progress.setValue(0)
-        self._redraw_energy_plot()
+        self.recommendation.clear()
+        self._draw_scan_progress()
 
     def _set_batch_row(
         self,
@@ -822,7 +863,7 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self.scan_title.setText(f"Timing Group · {group_id}")
         total_groups = len(self.worker.batch_groups)
         self.progress.setFormat(f"Group {index + 1}/{total_groups} · %v/%m points")
-        self._reset_scan_points(self.progress.maximum())
+        self._reset_scan_points(len(self.worker.request.settings.offsets()))
         self._latest_image = None
         self._image_group_id = group_id
         self._draw_image(None)
@@ -837,11 +878,10 @@ class LinkedTimingEnergyScanDialog(QDialog):
         status = result.status.replace("_", " ").capitalize()
         if result.status == "DONE":
             if best is None:
-                status = "No valid point"
+                status = "No stable point" if result.max_energy_drop_mev is not None else "No valid point"
             elif result.best_at_boundary:
                 status = "Done · best at boundary"
-        if best is not None:
-            self._redraw_energy_plot(best.to_mapping())
+        self._show_result(result)
         tooltip = "\n".join(
             detail for detail in (result.message, result.csv_path, result.json_path)
             if detail
@@ -889,6 +929,8 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self._show_batch_result()
         if status == "DONE" and len(groups) == 1:
             result = self.batch_results[groups[0].element_id]
+            if result.message:
+                message += f" · {result.message}"
             if result.best_point is not None:
                 best = result.best_point
                 message += f" · best {best.offset_us:+g} μs / {best.matched_energy_mev:.3f} MeV"
@@ -916,9 +958,10 @@ class LinkedTimingEnergyScanDialog(QDialog):
             f"Timing Group · {group.element_id}" if group else "Linked Energy Scan"
         )
         if result is None:
+            self.recommendation.clear()
             self.points_data.clear()
             self.table.setRowCount(0)
-            self._redraw_energy_plot()
+            self._draw_scan_progress()
         else:
             self._show_result(result)
         self._redraw_latest_image()
@@ -1026,7 +1069,7 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self.points_data.append(dict(point))
         append_point_row(self.table, point)
         self.table.scrollToBottom()
-        self._redraw_energy_plot()
+        self._draw_scan_progress()
 
     def _show_result(self, result: TimingEnergyScanResult) -> None:
         self.points_data = [point.to_mapping() for point in result.points]
@@ -1034,7 +1077,14 @@ class LinkedTimingEnergyScanDialog(QDialog):
         for point in self.points_data:
             append_point_row(self.table, point)
         best = result.best_point.to_mapping() if result.best_point else None
-        draw_energy_curve(self.energy_plot, self.points_data, best, live=False)
+        self.recommendation.setText(
+            (stability_summary(result.peak_point, result.best_point) or result.message or "")
+            if result.max_energy_drop_mev is not None else ""
+        )
+        self._configure_energy_plot(result.max_energy_drop_mev)
+        draw_energy_curve(self.energy_plot, self.points_data, best, live=False,
+                          max_energy_drop_mev=result.max_energy_drop_mev,
+                          peak=result.peak_point.to_mapping() if result.peak_point else None)
 
     def _diagnostic_received(
         self,
@@ -1080,8 +1130,17 @@ class LinkedTimingEnergyScanDialog(QDialog):
         self.progress.setRange(0, total)
         self.progress.setValue(complete)
 
-    def _redraw_energy_plot(self, best: dict[str, Any] | None = None) -> None:
-        draw_energy_curve(self.energy_plot, self.points_data, best)
+    def _configure_energy_plot(self, drop: float | None) -> None:
+        show_stability_columns(self.table, drop is not None)
+        self.energy_plot.setMinimumHeight(255 if drop is not None else 145)
+
+    def _draw_scan_progress(self) -> None:
+        drop = self.energy_drop.value() if self.stability.isChecked() else None
+        self._configure_energy_plot(drop)
+        self._redraw_energy_plot(max_drop=drop)
+
+    def _redraw_energy_plot(self, best: dict[str, Any] | None = None, *, max_drop=None) -> None:
+        draw_energy_curve(self.energy_plot, self.points_data, best, max_energy_drop_mev=max_drop)
 
     def _draw_image(self, image: np.ndarray | None) -> None:
         axes = self.image_plot.axes
@@ -1266,6 +1325,10 @@ class LinkedTimingEnergyScanDialog(QDialog):
             self.step,
             self.timing_settle,
             self.write_best,
+            self.stability,
+            self.energy_drop,
+            self.retest,
+            self.retest_frames,
             self.samples,
             self.sample_interval,
             self.use_background,

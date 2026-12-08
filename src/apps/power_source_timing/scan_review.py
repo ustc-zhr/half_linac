@@ -22,6 +22,7 @@ from PyQt5.QtWidgets import (
 )
 
 from .mplwidget import MplWidget
+from .scan import has_valid_jitter
 from .scan_log import TimingEnergyScanHistory, load_scan_history, saved_scan_files
 
 
@@ -31,6 +32,13 @@ def format_number(value: Any, decimals: int) -> str:
     except (TypeError, ValueError):
         return "—"
     return f"{number:.{decimals}f}" if math.isfinite(number) else "—"
+
+
+def _jitter(point: dict[str, Any]) -> float:
+    sigma = point.get("energy_standard_deviation_mev")
+    if point.get("status") == "ok" and has_valid_jitter(sigma, point.get("valid_frames"), point.get("total_frames")):
+        return sigma
+    return math.nan
 
 
 def append_point_row(table: QTableWidget, point: dict[str, Any]) -> None:
@@ -50,6 +58,9 @@ def append_point_row(table: QTableWidget, point: dict[str, Any]) -> None:
         format_number(point.get("brightness"), 1),
         str(point.get("status", "")),
         str(point.get("message") or ""),
+        str(point.get("stage") or "scan").capitalize(),
+        format_number(_jitter(point), 4),
+        f"{point.get('valid_frames') or 0}/{point.get('total_frames') or '—'}",
     ]
     for column, value in enumerate(values):
         item = QTableWidgetItem(value)
@@ -58,7 +69,7 @@ def append_point_row(table: QTableWidget, point: dict[str, Any]) -> None:
 
 
 def create_points_table(parent: QWidget) -> QTableWidget:
-    table = QTableWidget(0, 12, parent)
+    table = QTableWidget(0, 15, parent)
     table.setHorizontalHeaderLabels(
         [
             "#",
@@ -72,7 +83,7 @@ def create_points_table(parent: QWidget) -> QTableWidget:
             "Energy Set",
             "Brightness",
             "Status",
-            "Error",
+            "Error", "Stage", "σE (MeV)", "Valid frames",
         ]
     )
     table.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -80,7 +91,28 @@ def create_points_table(parent: QWidget) -> QTableWidget:
     table.verticalHeader().hide()
     table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
     table.horizontalHeader().setStretchLastSection(True)
+    show_stability_columns(table, False)
     return table
+
+
+def show_stability_columns(table, enabled):
+    if table.property("showsStability") == enabled:
+        return
+    table.setProperty("showsStability", enabled)
+    for column in range(12, 15):
+        table.setColumnHidden(column, not enabled)
+    header = table.horizontalHeader()
+    order = [1, 6, 13, 14, 12, 7, 0, 2, 3, 4, 5, 8, 9, 10, 11] if enabled else range(15)
+    for position, column in enumerate(order):
+        header.moveSection(header.visualIndex(column), position)
+
+
+def stability_summary(peak, best):
+    if peak is None or best is None:
+        return ""
+    loss = peak.matched_energy_mev - best.matched_energy_mev
+    return (f"Recommended {best.offset_us:+.3f} μs · {loss:.3f} MeV below peak · "
+            f"σE {best.energy_standard_deviation_mev:.4f} MeV")
 
 
 def draw_energy_curve(
@@ -89,36 +121,37 @@ def draw_energy_curve(
     best: dict[str, Any] | None = None,
     *,
     live: bool = True,
+    max_energy_drop_mev: float | None = None,
+    peak: dict[str, Any] | None = None,
 ) -> None:
+    figure = plot.axes.figure
+    stability = max_energy_drop_mev is not None
+    if len(figure.axes) != (2 if stability else 1):
+        figure.clear()
+        plot.axes = figure.add_subplot(211 if stability else 111)
+        if stability:
+            figure.add_subplot(212, sharex=plot.axes)
     axes = plot.axes
     axes.clear()
-    points_by_offset = sorted(
-        points, key=lambda point: float(point["offset_us"])
-    )
-    offsets = []
-    energies = []
-    errors = []
-    for point in points_by_offset:
-        offsets.append(float(point["offset_us"]))
-        energy = point.get("matched_energy_mev")
-        if point.get("status") == "ok" and energy is not None:
-            energies.append(float(energy))
-            errors.append(float(point.get("energy_standard_error_mev") or 0.0))
-        else:
-            energies.append(math.nan)
-            errors.append(math.nan)
-    has_valid_points = any(math.isfinite(energy) for energy in energies)
-    if has_valid_points:
-        axes.errorbar(
-            offsets,
-            energies,
-            yerr=errors,
-            marker="o",
-            color="#45d0bc",
-            ecolor="#90a1ad",
-            capsize=3,
-            label="Valid points",
-        )
+    jitter = figure.axes[1] if stability else None
+    if stability:
+        jitter.clear()
+        axes.tick_params(labelbottom=False)
+    for stage, marker, color in (("scan", "o", "#45bca8"), ("retest", "D", "#c880d2")):
+        series = sorted((p for p in points if p.get("stage", "scan") == stage),
+                        key=lambda p: p["offset_us"])
+        if not series:
+            continue
+        offsets = [p["offset_us"] for p in series]
+        energies = [p["matched_energy_mev"] if p.get("status") == "ok"
+                    and p.get("matched_energy_mev") is not None else math.nan for p in series]
+        errors = [float(p.get("energy_standard_error_mev") or 0.0) for p in series]
+        label = ("Scan" if stability else "Valid points") if stage == "scan" else "Retest"
+        if any(math.isfinite(e) for e in energies):
+            axes.errorbar(offsets, energies, yerr=errors, marker=marker, color=color,
+                          ecolor="#90a1ad", capsize=3, label=label)
+        if stability:
+            jitter.plot(offsets, [_jitter(p) for p in series], marker=marker, color=color)
     excluded = [
         point
         for point in points
@@ -149,36 +182,58 @@ def draw_energy_curve(
             label="Current",
             zorder=4,
         )
-    if best is not None and best.get("matched_energy_mev") is not None:
-        axes.scatter(
-            [float(best["offset_us"])],
-            [float(best["matched_energy_mev"])],
-            marker="*",
-            s=180,
-            color="#ff5f6d",
-            label="Best",
-            zorder=5,
-        )
-    axes.set_xlabel("Linked timing offset (μs)")
-    axes.set_ylabel("Measured beam energy (MeV)")
+    if stability:
+        if peak is None and live:
+            valid = [p for p in points if p.get("stage", "scan") == "scan"
+                     and p.get("status") == "ok" and p.get("matched_energy_mev") is not None]
+            peak = max(valid, key=lambda p: p["matched_energy_mev"], default=None)
+        if peak is not None:
+            axes.axhline(peak["matched_energy_mev"] - max_energy_drop_mev, ls="--",
+                         color="#b08949", label="Allowed minimum")
+        marks = [(peak, "Peak", "^", "#ce9540"), (best, "Recommended", "*", "#ef6070")]
+        if peak is not None and best is not None and peak["offset_us"] == best["offset_us"]:
+            marks = [(best, "Peak / recommended", "*", "#ef6070")]
+        for point, label, marker, color in marks:
+            if point is None:
+                continue
+            offset = point["offset_us"]
+            axes.scatter(offset, point["matched_energy_mev"], marker=marker, color=color,
+                         s=90, zorder=5, label=label)
+            jitter.axvline(offset, color=color, ls=":", alpha=0.7)
+            sigma = _jitter(point)
+            if math.isfinite(sigma):
+                jitter.scatter(offset, sigma, marker=marker,
+                               color=color, s=90, zorder=5)
+        jitter.set_ylabel("Jitter σE (MeV)")
+        jitter.grid(True, alpha=0.25)
+    elif best is not None and best.get("matched_energy_mev") is not None:
+        axes.scatter(best["offset_us"], best["matched_energy_mev"], marker="*",
+                     s=180, color="#ff5f6d", label="Best", zorder=5)
+    (jitter if stability else axes).set_xlabel("Linked timing offset (μs)")
+    axes.set_ylabel("Mean energy (MeV)" if stability else "Measured beam energy (MeV)")
     axes.ticklabel_format(axis="y", style="plain", useOffset=False)
     axes.grid(True, alpha=0.25)
-    if has_valid_points or excluded or current or best:
-        axes.legend(loc="best")
-    plot.canvas.draw_idle()
+    if axes.get_legend_handles_labels()[1]:
+        axes.legend(loc="best", fontsize="small", ncol=2 if stability else 1)
+    if hasattr(plot, "plot_theme"):
+        set_plot_theme(plot, plot.plot_theme)
+    else:
+        plot.canvas.draw_idle()
 
 
 def set_plot_theme(widget: MplWidget, theme: str) -> None:
+    widget.plot_theme = theme
     dark = theme != "light"
     background = "#11181e" if dark else "#fffdf8"
     text = "#90a1ad" if dark else "#746c62"
     widget.fig.patch.set_facecolor(background)
-    widget.axes.set_facecolor(background)
-    widget.axes.tick_params(colors=text)
-    for spine in widget.axes.spines.values():
-        spine.set_color(text)
-    widget.axes.xaxis.label.set_color(text)
-    widget.axes.yaxis.label.set_color(text)
+    for axes in widget.fig.axes:
+        axes.set_facecolor(background)
+        axes.tick_params(colors=text)
+        for spine in axes.spines.values():
+            spine.set_color(text)
+        axes.xaxis.label.set_color(text)
+        axes.yaxis.label.set_color(text)
     widget.canvas.draw_idle()
 
 
@@ -288,23 +343,29 @@ class ScanHistoryDialog(QDialog):
         self.table.setRowCount(0)
         index = self.groups.currentIndex()
         if index < 0:
+            show_stability_columns(self.table, False)
             draw_energy_curve(self.plot, [])
             set_plot_theme(self.plot, self.theme)
             self.summary.setToolTip("")
             self.summary.setText(self.load_errors or "Use Browse to open a saved timing scan.")
             return
         record = self.records[index]
+        show_stability_columns(self.table, record.max_energy_drop_mev is not None)
         points = [point.to_mapping() for point in record.points]
         for point in points:
             append_point_row(self.table, point)
         best = record.best_point
-        draw_energy_curve(self.plot, points, best.to_mapping() if best else None, live=False)
+        draw_energy_curve(self.plot, points, best.to_mapping() if best else None, live=False,
+                          max_energy_drop_mev=record.max_energy_drop_mev,
+                          peak=record.peak_point.to_mapping() if record.peak_point else None)
         set_plot_theme(self.plot, self.theme)
         best_label = "Best" if record.status == "DONE" else "Best recorded"
         result = (
             f"{best_label} {best.offset_us:+.3f} μs · {format_number(best.matched_energy_mev, 3)} MeV"
             if best else "No valid point"
         )
+        if record.max_energy_drop_mev is not None:
+            result = stability_summary(record.peak_point, best) or "No stable point recommended"
         if record.status == "DONE" and best and points:
             offsets = [point.offset_us for point in record.points]
             if best.offset_us in (min(offsets), max(offsets)):

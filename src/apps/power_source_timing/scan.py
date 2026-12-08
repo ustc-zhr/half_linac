@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 from .model import DEVICES
 
@@ -25,6 +25,8 @@ class TimingEnergyScanSettings:
     energy_high_mev: float = 2450.0
     minimum_delay_us: float = 0.0
     min_relative_brightness: float = 0.05
+    max_energy_drop_mev: float | None = None
+    retest_frames: int | None = None
 
     def __post_init__(self) -> None:
         numeric = {
@@ -71,6 +73,15 @@ class TimingEnergyScanSettings:
             raise ValueError("Minimum delay must not be negative.")
         if not 0 <= self.min_relative_brightness <= 1:
             raise ValueError("Minimum relative brightness must be in [0, 1].")
+        if self.max_energy_drop_mev is not None and not (
+            math.isfinite(self.max_energy_drop_mev) and self.max_energy_drop_mev >= 0
+        ):
+            raise ValueError("Allowed energy drop must be finite and nonnegative.")
+        if self.retest_frames is not None and (
+            self.max_energy_drop_mev is None or not isinstance(self.retest_frames, int)
+            or self.retest_frames < 2
+        ):
+            raise ValueError("Candidate retest requires stability selection and at least two frames.")
 
     def offsets(self) -> tuple[float, ...]:
         positive_count = int(round(self.high_offset_us / self.step_us))
@@ -120,6 +131,7 @@ class TimingEnergyScanPoint:
     total_frames: int | None = None
     message: str | None = None
     diagnostics: Mapping[str, Any] = field(default_factory=dict)
+    stage: str = "scan"
 
     def to_mapping(self) -> dict[str, Any]:
         return asdict(self)
@@ -139,6 +151,9 @@ class TimingEnergyScanResult:
     message: str | None = None
     csv_path: str | None = None
     json_path: str | None = None
+    max_energy_drop_mev: float | None = None
+    retest_frames: int | None = None
+    peak_point: TimingEnergyScanPoint | None = None
 
     @property
     def can_write_best(self) -> bool:
@@ -170,6 +185,9 @@ class TimingEnergyScanResult:
                 self.best_point.to_mapping() if self.best_point is not None else None
             ),
             "best_at_boundary": self.best_at_boundary,
+            "max_energy_drop_mev": self.max_energy_drop_mev,
+            "retest_frames": self.retest_frames,
+            "peak_point": self.peak_point.to_mapping() if self.peak_point else None,
             "timing_restored": self.timing_restored,
             "energy_restored": self.energy_restored,
             "restore_errors": dict(self.restore_errors),
@@ -230,6 +248,53 @@ def select_best_point(
     )
 
 
+def near_peak(
+    points: Sequence[TimingEnergyScanPoint], peak: TimingEnergyScanPoint | None, max_drop: float,
+) -> list[TimingEnergyScanPoint]:
+    if peak is None:
+        return []
+    floor = peak.matched_energy_mev - max_drop
+    return [
+        p for p in points if p.status == "ok" and p.matched_energy_mev is not None
+        and math.isfinite(p.matched_energy_mev) and p.matched_energy_mev >= floor
+    ]
+
+
+def has_valid_jitter(sigma: float | None, valid: int | None, total: int | None) -> bool:
+    return (
+        sigma is not None and math.isfinite(sigma) and sigma >= 0
+        and valid is not None and total is not None and 2 <= valid <= total
+        and valid * 5 >= total * 4
+    )
+
+
+def select_stable_point(
+    points: Sequence[TimingEnergyScanPoint], first_peak: TimingEnergyScanPoint | None,
+    settings: TimingEnergyScanSettings,
+) -> tuple[TimingEnergyScanPoint | None, TimingEnergyScanPoint | None, str | None]:
+    """Return the energy reference, recommended measurement and any selection failure."""
+    if first_peak is None:
+        return None, None, "No valid peak energy."
+    stage = "retest" if settings.retest_frames is not None else "scan"
+    eligible = [
+        p for p in points if p.status == "ok"
+        and p.stage == stage
+        and has_valid_jitter(p.energy_standard_deviation_mev, p.valid_frames, p.total_frames)
+    ]
+    peak = first_peak
+    if settings.retest_frames is not None:
+        if not any(p.offset_us == first_peak.offset_us for p in eligible):
+            return first_peak, None, "Peak retest failed. No stable point recommended."
+        peak = select_best_point(eligible)
+    candidates = near_peak(eligible, peak, settings.max_energy_drop_mev)
+    if not candidates:
+        return peak, None, "Insufficient valid frames for stability within the allowed energy drop."
+    best = min(candidates, key=lambda p: (
+        p.energy_standard_deviation_mev, -p.matched_energy_mev, abs(p.offset_us), p.acquisition_index,
+    ))
+    return peak, best, None
+
+
 class TimingEnergyScanner:
     """UI-independent four-channel linked timing scan."""
 
@@ -245,6 +310,7 @@ class TimingEnergyScanner:
         match_energy: Callable[
             [float, float, float, float, int], TimingEnergyMatchResult
         ],
+        measure_retest: Callable[[float], TimingEnergyMatchResult] | None = None,
         cancel_requested: Callable[[], bool] | None = None,
         progress_callback: Callable[[Mapping[str, Any]], None] | None = None,
         wait_callback: Callable[[float, bool], None] | None = None,
@@ -256,6 +322,9 @@ class TimingEnergyScanner:
         self.set_energy = set_energy
         self.write_center_energy = write_center_energy
         self.match_energy = match_energy
+        if settings.retest_frames is not None and measure_retest is None:
+            raise ValueError("A candidate retest measurement is required.")
+        self.measure_retest = measure_retest
         self.cancel_requested = cancel_requested or (lambda: False)
         self.progress_callback = progress_callback or (lambda _payload: None)
         self.wait_callback = wait_callback
@@ -300,6 +369,34 @@ class TimingEnergyScanner:
             return self.settings.energy_low_mev, self.settings.energy_high_mev
         return low, high
 
+    def _measurement_point(
+        self, match: TimingEnergyMatchResult, index: int, offset: float,
+        targets: Mapping[str, float], readbacks: Mapping[str, float], search_low: float,
+        search_high: float, reference_brightness: float | None, stage: str,
+    ) -> TimingEnergyScanPoint:
+        if match.status.upper() == "CANCELLED":
+            raise TimingEnergyScanCancelled(match.message or "Energy Match stopped by operator.")
+        status = "failed"
+        message = match.message
+        energy = match.energy_mev if match.ok else None
+        if energy is not None and math.isfinite(energy):
+            status = "ok"
+            if (reference_brightness is not None and match.brightness is not None
+                    and 0 < match.brightness < reference_brightness * self.settings.min_relative_brightness):
+                status = "low_signal"
+                warning = "Signal brightness is below the configured fraction of the reference point."
+                message = f"{message} {warning}" if message else warning
+        return TimingEnergyScanPoint(
+            index=index, acquisition_index=index, offset_us=offset, status=status,
+            targets_us=dict(targets), readbacks_us=dict(readbacks),
+            search_low_mev=search_low, search_high_mev=search_high,
+            matched_energy_mev=energy, energy_setpoint_mev=match.energy_setpoint_mev,
+            energy_standard_deviation_mev=match.energy_standard_deviation_mev,
+            energy_standard_error_mev=match.energy_standard_error_mev,
+            brightness=match.brightness, valid_frames=match.valid_frames, total_frames=match.total_frames,
+            message=message, diagnostics=dict(match.diagnostics), stage=stage,
+        )
+
     def run(self) -> TimingEnergyScanResult:
         initial_delays: dict[str, float] = {}
         initial_energy: float | None = None
@@ -339,7 +436,8 @@ class TimingEnergyScanner:
             positive_started = False
             center_returned = False
 
-            for acquisition_index, offset in enumerate(self.settings.offsets()):
+            offsets = self.settings.offsets()
+            for acquisition_index, offset in enumerate(offsets):
                 self._raise_if_cancelled()
                 scan_started = True
                 if offset > 0:
@@ -404,76 +502,46 @@ class TimingEnergyScanner:
                     search_high,
                     1,
                 )
-                if str(match.status).upper() == "CANCELLED":
-                    raise TimingEnergyScanCancelled(
-                        match.message or "Energy Match stopped by operator."
-                    )
-
-                point_status = "failed"
-                point_message = match.message
-                if match.ok and match.energy_mev is not None:
-                    brightness = match.brightness
-                    finite_brightness = (
-                        brightness is not None
-                        and math.isfinite(float(brightness))
-                        and float(brightness) > 0
-                    )
-                    if reference_brightness is None and finite_brightness:
-                        reference_brightness = float(brightness)
-                    low_signal = bool(
-                        finite_brightness
-                        and reference_brightness is not None
-                        and float(brightness)
-                        < reference_brightness
-                        * self.settings.min_relative_brightness
-                    )
-                    if low_signal:
-                        point_status = "low_signal"
-                        warning = (
-                            "Signal brightness is below the configured fraction "
-                            "of the reference point."
-                        )
-                        point_message = (
-                            f"{point_message} {warning}" if point_message else warning
-                        )
-                    else:
-                        point_status = "ok"
-                        search_energy = (
-                            match.energy_setpoint_mev
-                            if match.energy_setpoint_mev is not None
-                            else match.energy_mev
-                        )
-                        if not math.isfinite(float(search_energy)):
-                            search_energy = match.energy_mev
-                        valid_matches.append((offset, float(search_energy)))
-                        if abs(offset) <= 1e-12:
-                            center_energy = float(search_energy)
-
-                point = TimingEnergyScanPoint(
-                    index=acquisition_index,
-                    acquisition_index=acquisition_index,
-                    offset_us=float(offset),
-                    status=point_status,
-                    targets_us=dict(targets),
-                    readbacks_us=dict(readbacks),
-                    search_low_mev=search_low,
-                    search_high_mev=search_high,
-                    matched_energy_mev=(
-                        float(match.energy_mev)
-                        if match.ok and match.energy_mev is not None
-                        else None
-                    ),
-                    energy_setpoint_mev=match.energy_setpoint_mev,
-                    energy_standard_deviation_mev=match.energy_standard_deviation_mev,
-                    energy_standard_error_mev=match.energy_standard_error_mev,
-                    brightness=match.brightness,
-                    valid_frames=match.valid_frames,
-                    total_frames=match.total_frames,
-                    message=point_message,
-                    diagnostics=dict(match.diagnostics),
+                if reference_brightness is None and match.ok and match.brightness is not None:
+                    if math.isfinite(match.brightness) and match.brightness > 0:
+                        reference_brightness = match.brightness
+                point = self._measurement_point(
+                    match, acquisition_index, offset, targets, readbacks, search_low,
+                    search_high, reference_brightness, "scan",
                 )
+                if point.status == "ok":
+                    search_energy = point.energy_setpoint_mev
+                    if search_energy is None or not math.isfinite(search_energy):
+                        search_energy = point.matched_energy_mev
+                    valid_matches.append((offset, search_energy))
+                    if offset == 0:
+                        center_energy = search_energy
                 points.append(point)
-                self._emit("point", point=point.to_mapping())
+                self._emit("point", point=point.to_mapping(), total=len(offsets))
+
+            if self.settings.retest_frames is not None:
+                candidates = near_peak(points, select_best_point(points), self.settings.max_energy_drop_mev)
+                total = len(points) + len(candidates)
+                for original in candidates:
+                    self._raise_if_cancelled()
+                    self._emit("retest_start", offset_us=original.offset_us,
+                               completed=len(points), total=total)
+                    readbacks = dict(self.set_delays(original.targets_us))
+                    self._wait(self.settings.timing_settle_time_s)
+                    setpoint = original.energy_setpoint_mev
+                    if setpoint is None or not math.isfinite(setpoint):
+                        match = TimingEnergyMatchResult(False, "failed", message="Missing energy setpoint.")
+                    else:
+                        self.write_center_energy(setpoint)
+                        self._wait(self.settings.energy_settle_time_s)
+                        match = self.measure_retest(setpoint)
+                    point = self._measurement_point(
+                        match, len(points), original.offset_us, original.targets_us, readbacks,
+                        original.search_low_mev, original.search_high_mev, reference_brightness, "retest",
+                    )
+                    points.append(point)
+                    self._emit("point", point=point.to_mapping(), total=total)
+            self._raise_if_cancelled()
             status = "DONE"
         except TimingEnergyScanCancelled as exc:
             status = "CANCELLED"
@@ -516,13 +584,21 @@ class TimingEnergyScanner:
             message = f"{message}; restore failed: {details}" if message else (
                 f"Restore failed: {details}"
             )
-        best = select_best_point(points)
+        peak = select_best_point([p for p in points if p.stage == "scan"])
+        best = peak
+        if self.settings.max_energy_drop_mev is not None:
+            best = None
+            if status == "DONE":
+                peak, best, message = select_stable_point(points, peak, self.settings)
         result = TimingEnergyScanResult(
             status=status,
             initial_delays_us=dict(initial_delays),
             initial_energy_mev=initial_energy,
             points=tuple(points),
             best_point=best,
+            peak_point=peak,
+            max_energy_drop_mev=self.settings.max_energy_drop_mev,
+            retest_frames=self.settings.retest_frames,
             timing_restored=timing_restored,
             energy_restored=energy_restored,
             restore_errors=restore_errors,

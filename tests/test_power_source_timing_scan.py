@@ -42,6 +42,7 @@ from half_linac.src.apps.power_source_timing.scan import (
     TimingEnergyScanSettings,
     delay_targets,
     select_best_point,
+    select_stable_point,
 )
 from half_linac.src.apps.power_source_timing.scan_dialog import (
     LinkedTimingEnergyScanDialog,
@@ -50,7 +51,7 @@ from half_linac.src.apps.power_source_timing.scan_executor import (
     TimingEnergyScanExecutor,
     TimingEnergyScanRequest,
 )
-from half_linac.src.apps.power_source_timing.scan_log import TimingEnergyScanLog
+from half_linac.src.apps.power_source_timing.scan_log import TimingEnergyScanLog, load_scan_history
 from half_linac.src.apps.power_source_timing.scan_review import ScanHistoryDialog
 
 
@@ -223,6 +224,44 @@ def test_best_point_uses_maximum_and_exact_tie_prefers_center():
     assert select_best_point(points).offset_us == pytest.approx(0.1)
 
 
+@pytest.mark.parametrize(("drop", "valid", "sigma", "winner"), [
+    (0.5, 4, 0.1, 1), (0.0, 5, 0.1, 0), (0.5, 3, 0.1, 0),
+    (0.5, 5, 0.8, 0), (0.5, 5, float("nan"), 0),
+])
+def test_stable_selection(drop, valid, sigma, winner):
+    peak = TimingEnergyScanPoint(
+        0, 0, 0.0, "ok", {}, {}, 0, 2450, matched_energy_mev=2200,
+        energy_standard_deviation_mev=0.8, valid_frames=5, total_frames=5,
+    )
+    candidate = replace(peak, acquisition_index=1, offset_us=0.1, matched_energy_mev=2199.5,
+                        energy_standard_deviation_mev=sigma, valid_frames=valid)
+    outside = replace(candidate, acquisition_index=2, matched_energy_mev=2199.499,
+                      energy_standard_deviation_mev=0)
+    settings = _settings(max_energy_drop_mev=drop)
+    _, best, reason = select_stable_point([peak, candidate, outside], peak, settings)
+    assert best.acquisition_index == winner and reason is None
+    one_frame = replace(peak, valid_frames=1, total_frames=1, energy_standard_deviation_mev=0)
+    assert select_stable_point([one_frame], one_frame, settings)[1] is None
+
+
+def test_retest_rechecks_energy_floor_and_uses_only_qualified_retests():
+    peak = TimingEnergyScanPoint(
+        0, 0, 0.0, "ok", {}, {}, 0, 2450, matched_energy_mev=2200.0,
+        energy_standard_deviation_mev=0.0, valid_frames=5, total_frames=5,
+    )
+    old_peak = replace(peak, stage="retest", matched_energy_mev=2199.4, valid_frames=16,
+                       total_frames=20)
+    new_peak = replace(old_peak, offset_us=0.1, matched_energy_mev=2200.0,
+                       energy_standard_deviation_mev=0.8)
+    excluded = replace(new_peak, offset_us=0.2, matched_energy_mev=2201.0, valid_frames=15)
+    settings = _settings(max_energy_drop_mev=0.5, retest_frames=20)
+    assert select_stable_point([peak, old_peak, new_peak, excluded], peak, settings) == (
+        new_peak, new_peak, None,
+    )
+    _, best, reason = select_stable_point([peak, new_peak], peak, settings)
+    assert best is None and "Peak retest failed" in reason
+
+
 def _fake_request(write_many, read_pv, *, readback_tolerance_us=0.001):
     context = SimpleNamespace(
         machine=SimpleNamespace(id="test-machine"),
@@ -261,6 +300,124 @@ def _fake_request(write_many, read_pv, *, readback_tolerance_us=0.001):
         write_many=write_many,
         read_pv=read_pv,
     )
+
+
+@pytest.mark.parametrize("mode", ["single", "retest", "peak_failed", "cancel", "restore_failed"])
+def test_stability_scan_with_timestamped_images(mode, tmp_path, monkeypatch):
+    from half_linac.src.apps.rf_phase_scan import energy_match_tuner
+
+    values = {"energy:set": 2200.0, **{f"{d}:enable": 1 for d in DEVICES},
+              **{f"{d}:set": 10.0 for d in DEVICES}}
+    energy_writes = []
+
+    def write_many(names, delays, **kwargs):
+        for name, value in zip(names, delays):
+            values[name] = values[name.replace(":set", ":rb")] = value
+        return [1] * len(names)
+
+    def write_energy(name, value, **kwargs):
+        energy_writes.append(value)
+        if mode == "restore_failed" and len(images_read) == 55:
+            return False
+        values[name] = value
+        return True
+
+    executor = _fake_request(write_many, values.get)
+    y, x = np.indices((40, 40))
+    images_read = []
+    retesting = False
+
+    def get_frame(*, form, use_monitor):
+        assert form == "time" and not use_monitor
+        offset = round(values["hv:set"] - 10.0, 1)
+        index = len(images_read)
+        images_read.append(offset)
+        mean = {0.0: 19.5, 0.1: 20.5, 0.2: 23.5}[offset]
+        jitter = 1.0 if offset == 0 else 0.05
+        center = mean + jitter * (-1, 0, 0, 0, 1)[index % 5]
+        frame = 100 * np.exp(-((x-center)**2 + (y-20)**2) / 8)
+        stamp = 1 if retesting and offset == 0 and mode == "peak_failed" else index + 1
+        return {"value": frame, "timestamp": stamp}
+
+    def on_state(text):
+        nonlocal retesting
+        if text.startswith("Retesting"):
+            retesting = True
+
+    request = replace(
+        executor.request,
+        settings=replace(executor.request.settings, low_offset_us=0.0, max_energy_drop_mev=0.5,
+                         retest_frames=None if mode == "single" else 20),
+        scan={"design_eta_m": -0.7, "center_lock_trigger_mm": 10.0,
+              "settle_time_s": 0, "profile_fit_method": "Projection RMS", "beam_presence_min_area_px": 5},
+        image_shape=(40, 40), image_pv=SimpleNamespace(get=None, get_with_metadata=get_frame),
+        point_measurement={"samples": 5, "min_valid_samples": 2, "interval_s": 0},
+    )
+    monkeypatch.setattr(scan_executor, "require_workflow_write_allowed", lambda *_: None)
+    monkeypatch.setattr(scan_executor.epics.ca, "use_initial_context", lambda: None)
+    monkeypatch.setattr(energy_match_tuner, "caget", values.get)
+    monkeypatch.setattr(energy_match_tuner, "caput", write_energy)
+    executor = TimingEnergyScanExecutor(
+        request, runs_dir=tmp_path, read_pv=values.get, write_pv=write_energy, write_many=write_many,
+        manage_locks=False, callbacks=scan_executor.TimingEnergyScanCallbacks(state=on_state),
+        cancel_requested=lambda: mode == "cancel" and retesting and len(images_read) > 15,
+    )
+    result = executor.run()
+    assert result.timing_restored and result.energy_restored == (mode != "restore_failed")
+    assert values["hv:set"] == 10.0 and values["energy:set"] == 2200.0
+    expected = {"cancel": "CANCELLED", "restore_failed": "RESTORE_FAILED"}.get(mode, "DONE")
+    assert result.status == expected, result.message
+    assert result.peak_point.offset_us == 0
+    if mode in {"single", "retest"}:
+        assert result.best_point.offset_us == 0.1
+        assert result.best_point.stage == ("scan" if mode == "single" else "retest")
+        assert result.best_point.total_frames == (5 if mode == "single" else 20)
+        assert len(images_read) == (15 if mode == "single" else 55)
+        for automatic in (False, True):
+            applied = executor.apply_best(result, automatic=automatic)
+            assert applied["status"] == "APPLIED"
+            assert applied["offset_us"] == result.best_point.offset_us
+            assert values["hv:set"] == pytest.approx(10.1)
+            assert values["energy:set"] == result.best_point.energy_setpoint_mev
+    else:
+        assert result.best_point is None and not result.can_write_best
+        if mode == "peak_failed":
+            assert "Peak retest failed" in result.message
+            failed, good = result.points[-2:]
+            assert failed.valid_frames == 0 and good.valid_frames == 20
+            assert failed.diagnostics["frame_rejection_reasons"]["Repeated ENY image timestamp."] == 20
+            writes_before = len(energy_writes)
+            assert executor.apply_best(result, automatic=True)["status"] == "SKIPPED"
+            assert len(energy_writes) == writes_before
+    for path in (result.json_path, result.csv_path):
+        record = load_scan_history(Path(path))
+        assert record.max_energy_drop_mev == 0.5 and record.retest_frames == request.settings.retest_frames
+        assert record.peak_point.offset_us == result.peak_point.offset_us
+        assert [p.stage for p in record.points] == [p.stage for p in result.points]
+        assert [p.valid_frames for p in record.points] == [p.valid_frames for p in result.points]
+        if result.best_point:
+            assert record.best_point.acquisition_index == result.best_point.acquisition_index
+            assert record.best_point.energy_standard_deviation_mev == result.best_point.energy_standard_deviation_mev
+        else:
+            assert record.best_point is None
+    if mode in {"retest", "peak_failed"}:
+        app = QApplication.instance() or QApplication([])
+        dialog = ScanHistoryDialog(tmp_path, "light", None)
+        try:
+            energy, jitter = dialog.plot.fig.axes
+            assert energy.get_shared_x_axes().joined(energy, jitter)
+            labels = energy.get_legend_handles_labels()[1]
+            assert {"Peak", "Allowed minimum", "Scan", "Retest"}.issubset(labels)
+            assert ("Recommended" in labels) == (mode == "retest")
+            np.testing.assert_allclose(jitter.lines[1].get_xdata(), [0, 0.1])
+            if mode == "peak_failed":
+                assert np.isnan(jitter.lines[1].get_ydata()[0])
+                assert "Peak retest failed" in dialog.summary.text()
+            else:
+                assert "Recommended +0.100" in dialog.summary.text()
+            assert dialog.table.item(4, 14).text() == "20/20"
+        finally:
+            dialog.close()
 
 
 def test_executor_rejects_partial_timing_write():
@@ -583,6 +740,20 @@ def test_unified_scan_entry_and_default_group(
             assert f"{roi.width} × {roi.height}" in dialog.roi_button.text()
             dialog.roi_dialog.close()
             assert dialog._build_request(runtime.scan_groups[0]).roi == roi
+            assert not dialog.stability.isChecked() and dialog.energy_drop.isHidden()
+            assert len(dialog.energy_plot.fig.axes) == 1
+            dialog.stability.click()
+            assert not dialog.energy_drop.isHidden() and dialog.retest_frames.isHidden()
+            assert not dialog.retest.isChecked() and dialog.energy_drop.value() == 0.5
+            assert len(dialog.energy_plot.fig.axes) == 2
+            assert "σE" in dialog.energy_plot.fig.axes[1].get_ylabel()
+            dialog.retest.click()
+            assert dialog.retest_frames.isVisible()
+            assert dialog._build_request(runtime.scan_groups[0]).settings.retest_frames == 20
+            dialog.stability.click()
+            settings = dialog._build_request(runtime.scan_groups[0]).settings
+            assert settings.retest_frames is None and settings.max_energy_drop_mev is None
+            assert len(dialog.energy_plot.fig.axes) == 1
             assert not dialog._selected_batch_groups() and not dialog.start.isEnabled()
             assert not dialog.write_best.isChecked()
             dialog.batch_table.item(0, 0).setCheckState(Qt.Checked)

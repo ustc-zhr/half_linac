@@ -23,6 +23,9 @@ class TimingEnergyScanHistory:
     message: str
     points: tuple[TimingEnergyScanPoint, ...]
     best_point: TimingEnergyScanPoint | None
+    peak_point: TimingEnergyScanPoint | None
+    max_energy_drop_mev: float | None
+    retest_frames: int | None
 
 
 def saved_scan_files(directory: Path) -> list[Path]:
@@ -54,7 +57,7 @@ def _history_point(row: Mapping[str, Any], index: int) -> TimingEnergyScanPoint:
         raise ValueError("Scan point has a negative energy standard error.")
     return TimingEnergyScanPoint(
         index=index,
-        acquisition_index=index,
+        acquisition_index=int(row["acquisition_index"]) if row.get("acquisition_index") not in ("", None) else index,
         offset_us=offset,
         status=str(row.get("status") or ""),
         targets_us={},
@@ -67,6 +70,10 @@ def _history_point(row: Mapping[str, Any], index: int) -> TimingEnergyScanPoint:
         matched_energy_mev=_history_number(row.get("matched_energy_mev")),
         energy_setpoint_mev=_history_number(row.get("energy_setpoint_mev")),
         energy_standard_error_mev=error,
+        energy_standard_deviation_mev=_history_number(row.get("energy_standard_deviation_mev")),
+        valid_frames=int(row["valid_frames"]) if row.get("valid_frames") not in ("", None) else None,
+        total_frames=int(row["total_frames"]) if row.get("total_frames") not in ("", None) else None,
+        stage=str(row.get("stage") or "scan"),
         brightness=_history_number(row.get("brightness")),
         message=str(row.get("message") or ""),
     )
@@ -79,6 +86,7 @@ def load_scan_history(path: Path) -> TimingEnergyScanHistory:
             raise ValueError("This file is missing the linked timing scan schema.")
         rows = payload.get("points")
         recorded_best = payload.get("best_point")
+        recorded_peak = payload.get("peak_point")
     else:
         with path.open(encoding="utf-8-sig", newline="") as stream:
             reader = csv.DictReader(stream)
@@ -91,10 +99,23 @@ def load_scan_history(path: Path) -> TimingEnergyScanHistory:
                     payload = row
                 if row["event"] == "point":
                     rows.append(row)
-        recorded_best = None
+        def recorded_point(key):
+            index = payload.get(key)
+            if index in ("", None):
+                return None
+            if not 0 <= int(index) < len(rows):
+                raise ValueError("Recorded point index is outside the scan.")
+            return rows[int(index)]
+
+        recorded_best = recorded_point("best_index")
+        recorded_peak = recorded_point("peak_index")
     if not isinstance(rows, list) or not payload.get("group"):
         raise ValueError("This file is missing its scan group or points.")
     points = tuple(_history_point(row, index) for index, row in enumerate(rows))
+    drop = _history_number(payload.get("max_energy_drop_mev"))
+    best = _history_point(recorded_best, 0) if recorded_best else None
+    if best is None and drop is None:
+        best = select_best_point(points)
     return TimingEnergyScanHistory(
         path=path,
         group=str(payload["group"]),
@@ -104,7 +125,10 @@ def load_scan_history(path: Path) -> TimingEnergyScanHistory:
         status=str(payload.get("status") or "INCOMPLETE"),
         message=str(payload.get("message") or ""),
         points=points,
-        best_point=_history_point(recorded_best, 0) if recorded_best else select_best_point(points),
+        best_point=best,
+        peak_point=_history_point(recorded_peak, 0) if recorded_peak else None,
+        max_energy_drop_mev=drop,
+        retest_frames=int(payload["retest_frames"]) if payload.get("retest_frames") else None,
     )
 
 
@@ -138,6 +162,12 @@ class TimingEnergyScanLog:
         "timing_restored",
         "energy_restored",
         "message",
+        "max_energy_drop_mev",
+        "retest_frames",
+        "stage",
+        "acquisition_index",
+        "peak_index",
+        "best_index",
     )
 
     def __init__(self, csv_path: Path, metadata: Mapping[str, Any]) -> None:
@@ -220,6 +250,10 @@ class TimingEnergyScanLog:
             readbacks_us=result.get("restore_readbacks_us"),
             timing_restored=result.get("timing_restored"),
             energy_restored=result.get("energy_restored"),
+            max_energy_drop_mev=result.get("max_energy_drop_mev"),
+            retest_frames=result.get("retest_frames"),
+            peak_index=(result.get("peak_point") or {}).get("acquisition_index"),
+            best_index=(result.get("best_point") or {}).get("acquisition_index"),
             message=result.get("message"),
         )
         payload = {
