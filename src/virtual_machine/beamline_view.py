@@ -53,11 +53,16 @@ class BeamlineView(QWidget):
         self._dragged = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
         row = QHBoxLayout()
         self.caption = QLabel('BEAMLINE  ·  Schematic · Not to scale · Long drifts compressed')
         self.caption.setStyleSheet('font-size: 11px; border: none; background: transparent;')
         row.addWidget(self.caption)
         row.addStretch()
+        self.expand_button = QToolButton()
+        self.expand_button.setText('Expand beamline')
+        self.expand_button.setCheckable(True)
+        row.addWidget(self.expand_button)
         for text, slot in [('Fit Line', self.fit_line), ('Zoom to Selection', self.zoom_selection)]:
             button = QToolButton()
             button.setText(text)
@@ -75,7 +80,8 @@ class BeamlineView(QWidget):
         self.hint = QLabel('Scroll to zoom · Drag to pan · Hover for position · Click to select')
         self.hint.setStyleSheet('font-size: 11px; border: none; background: transparent;')
         layout.addWidget(self.hint)
-        self.setMinimumHeight(150)
+        self.canvas.setMinimumHeight(45)
+        self.setMinimumHeight(78)
         self.canvas.mpl_connect('button_press_event', self._down)
         self.canvas.mpl_connect('button_release_event', self._up)
         self.canvas.mpl_connect('motion_notify_event', self._move)
@@ -179,6 +185,8 @@ class BeamlineView(QWidget):
         self.ax.plot([0, self.spans[-1][1]], [0, 0], color='#71868f', lw=1, zorder=0)
         px = max(self.canvas.width()*.97, 1)/(hi-lo)
         labels = []
+        overview = hi - lo >= 0.5 * self.spans[-1][1]
+        labelled_rf = set()
         for i, (e, (a,b,compressed)) in enumerate(zip(self.elements, self.spans)):
             if b < lo or a > hi:
                 continue
@@ -216,8 +224,13 @@ class BeamlineView(QWidget):
             else:
                 self.ax.plot([x,x],[-.13,.13],color=color,lw=2)
             if kind != 'Drift' or selected:
-                priority = 0 if selected else 1 if kind == 'RF cavity' else 2 if kind in ('Screen','Bend') else 3
+                if overview and kind == 'RF cavity' and not selected:
+                    if e['name'] in labelled_rf:
+                        continue
+                    labelled_rf.add(e['name'])
+                priority = 0 if selected else 1 if kind == 'Screen' else 2 if kind in ('RF cavity', 'Bend') else 3
                 labels.append((priority, i, x))
+        compact = self.canvas.height() < 75
         occupied = []
         for priority, i, x in sorted(labels):
             text = self._name(i)
@@ -228,10 +241,11 @@ class BeamlineView(QWidget):
             if priority != 0 and any(abs(center-c) < (width+w)/2 for c,w in occupied):
                 continue
             occupied.append((center,width))
-            self.ax.text(x,.66,text,ha='center',va='bottom',fontsize=8,color=fg,
+            self.ax.text(x, 1.10 if compact else .66, text, ha='center', va='top' if compact else 'bottom',
+                         fontsize=7 if compact else 8, color=fg,
                          fontweight='bold' if priority == 0 else 'normal',clip_on=True)
         # Physical positions are attached to occurrences, never to schematic ticks.
-        for i in {0, len(self.elements)-1}:
+        for i in (() if compact else (0, len(self.elements)-1)):
             e = self.elements[i]
             x = self.spans[i][0]
             if lo <= x <= hi:

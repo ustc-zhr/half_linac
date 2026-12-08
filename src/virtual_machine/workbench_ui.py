@@ -20,7 +20,7 @@ from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QTabW
     QToolButton, QSizePolicy, QPushButton, QGroupBox, QBoxLayout, QFrame, QHeaderView, QAbstractItemView,
     QCheckBox)
 from half_linac.src.shared.tracking.view import (
-    Plot, PlotToolbar, PROJECTIONS, draw_curve, draw_screen, gaussian_width_summary, screen_summary,
+    Plot, PROFILE_AXES, PROJECTIONS, draw_curve, draw_screen, gaussian_width_summary, screen_summary,
 )
 from half_linac.src.shared.tracking.export_button import ExportRunButton
 
@@ -77,6 +77,21 @@ def frame_source(frame):
     if 'bunched_beam' in control:
         return 'Generated bunch → ELEGANT'
     return 'Source unknown'
+
+
+class WorkbenchPlot(Plot):
+    def __init__(self):
+        super().__init__()
+        self.placeholder = QLabel()
+        self.placeholder.setAlignment(Qt.AlignCenter)
+        self.placeholder.setWordWrap(True)
+        self.layout().addWidget(self.placeholder, 1)
+
+    def set_empty(self, message):
+        self.placeholder.setText(message)
+        self.placeholder.setVisible(bool(message))
+        self.toolbar.setVisible(not message)
+        self.canvas.setVisible(not message)
 
 
 class WorkbenchMixin:
@@ -147,6 +162,7 @@ class WorkbenchMixin:
         self.body_splitter.setChildrenCollapsible(False)
         self.beamline = BeamlineView(self._beamline_select)
         beamline_card, beamline_layout = self._workbench_card()
+        beamline_layout.setContentsMargins(8, 3, 8, 3)
         beamline_layout.addWidget(self.beamline)
         self.body_splitter.addWidget(beamline_card)
         self.main_splitter = QSplitter(Qt.Horizontal)
@@ -277,7 +293,7 @@ class WorkbenchMixin:
                                    'Emittance', 'Kinetic Energy', 'RMS Bunch Length',
                                    'Relative Momentum Spread', 'Transmission',
                                    'RMS Divergence', 'Orbit Angle'])
-        self.curve_plot = Plot()
+        self.curve_plot = WorkbenchPlot()
         curve_header = QHBoxLayout()
         curve_title = QLabel('Beam Parameters')
         curve_title.setProperty('role', 'cardTitle')
@@ -297,7 +313,7 @@ class WorkbenchMixin:
         self.main_splitter.addWidget(curve_page)
         screen_page, sl = self._workbench_card()
         self.screen_choice = QComboBox()
-        self.screen_plot = Plot()
+        self.screen_plot = WorkbenchPlot()
         self.screen_metrics = QLabel('Unavailable: no simulation result')
         self.screen_metrics.setWordWrap(True)
         screen_header = QHBoxLayout()
@@ -322,7 +338,11 @@ class WorkbenchMixin:
         results_layout.addWidget(self.result_status)
         results_layout.addWidget(self.main_splitter, 1)
         self.body_splitter.addWidget(results_area)
-        self.body_splitter.setSizes([145, 470])
+        self._compact_beamline_fraction = .20
+        self.body_splitter.setStretchFactor(0, 1)
+        self.body_splitter.setStretchFactor(1, 1)
+        self.body_splitter.setSizes([200, 800])
+        self.beamline.expand_button.toggled.connect(self._expand_beamline)
         outer.addWidget(self.magnet_panel.baseline_bar)
         outer.addWidget(self.body_splitter, 1)
         self.frame_error = QLabel()
@@ -364,6 +384,16 @@ class WorkbenchMixin:
         self._apply_theme()
         self._draw_curve()
         self._draw_screen()
+
+    def _expand_beamline(self, expanded):
+        upper, lower = self.body_splitter.sizes()
+        total = upper + lower
+        if expanded and total:
+            self._compact_beamline_fraction = upper / total
+        fraction = max(.44, self._compact_beamline_fraction) if expanded else self._compact_beamline_fraction
+        height = round(total * fraction)
+        self.body_splitter.setSizes([height, total - height])
+        self.beamline.expand_button.setText('Compact beamline' if expanded else 'Expand beamline')
 
     def _compact_configuration_pages(self):
         for page in (self.beam_source_group, self.groupBox_2, self.groupBox_3):
@@ -451,8 +481,8 @@ class WorkbenchMixin:
         ax.clear()
         name = self.curve_choice.currentText()
         emittance = name == 'Emittance'
-        self.emittance_type.setVisible(emittance)
-        self.emittance_corrected.setVisible(emittance)
+        self.emittance_type.setVisible(emittance and bool(self._result))
+        self.emittance_corrected.setVisible(emittance and bool(self._result))
         if emittance:
             name = self.emittance_type.currentText() + ' Emittance'
             if self.emittance_corrected.isChecked():
@@ -473,10 +503,12 @@ class WorkbenchMixin:
         self.curve_plot.setToolTip(tooltip)
 
         data = (self._result or {}).get('curves', {}).get(name, {'error': 'No simulation result'})
-        if 'error' in data:
-            ax.set_title('Unavailable: ' + data['error'], fontsize=9, wrap=True)
-        else:
-            draw_curve(ax, name, data)
+        empty = ('Waiting for first simulation' if not self._result else
+                 'Unavailable: ' + data['error'] if 'error' in data else '')
+        self.curve_plot.set_empty(empty)
+        if empty:
+            return
+        draw_curve(ax, name, data)
         if self._selected_index is not None and self._selected_index < len(self._elements):
             ax.axvline(self._elements[self._selected_index]['s'], color='#b79964', linestyle=':')
         if hasattr(self, 'magnet_panel'):
@@ -492,13 +524,27 @@ class WorkbenchMixin:
         ax = self.screen_plot.ax
         ax.clear()
         screen = (self._result or {}).get('screens', {}).get(self.screen_choice.currentData(), {})
-        draw_screen(ax, screen, self.screen_projection.currentText())
+        projection = self.screen_projection.currentText()
+        if projection in PROFILE_AXES:
+            available = PROFILE_AXES[projection] in screen.get('beam_profiles', {})
+            reason = screen.get('error', 'No saved profile for this run')
+        else:
+            data = screen if projection == 'Screen' else screen.get('projections', {}).get(projection, {})
+            available = 'image' in data
+            reason = data.get('error') or screen.get('error', 'No projection output')
+        empty = ('Waiting for first simulation' if not self._result else
+                 '' if available else reason if screen else 'No screen output for this run')
+        self.screen_plot.set_empty(empty)
+        if not empty:
+            draw_screen(ax, screen, projection)
         summary = screen_summary(screen)
-        if hasattr(self, 'magnet_panel'):
-            comparison = self.magnet_panel.screen_comparison(self.screen_choice.currentData(), screen)
-            if comparison:
-                summary = '\n'.join(filter(None, (comparison, gaussian_width_summary(screen))))
+        comparison = self.magnet_panel.screen_comparison(self.screen_choice.currentData(), screen)
+        if comparison:
+            summary = '\n'.join(filter(None, (comparison, gaussian_width_summary(screen))))
         self.screen_metrics.setText(summary)
+        self.screen_metrics.setVisible(bool(screen and ('image' in screen or comparison)))
+        if empty:
+            return
         self.screen_plot.toolbar.update()
         self.screen_plot.toolbar.push_current()
         self.screen_plot.theme(self.current_theme == 'dark')

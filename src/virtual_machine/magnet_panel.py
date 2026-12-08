@@ -218,7 +218,8 @@ class MagnetPanel(QWidget):
         except OSError:
             self.enabled_session = False
             self._profile_changed = True
-        self.compatible = bool(not getattr(self, '_profile_changed', False) and self.baseline and self.baseline.compatible(state, self.magnets, self.profile_key))
+        self.compatible = bool(not getattr(self, '_profile_changed', False) and self.baseline and self.baseline.result.get('session') == status.get('session')
+                               and self.baseline.compatible(state, self.magnets, self.profile_key))
         if not self.compatible:
             self.show_baseline.setChecked(False)
         if old != self.compatible:
@@ -350,6 +351,11 @@ class MagnetPanel(QWidget):
         self.restore_button.setEnabled(bool(self.enabled_session and self.compatible and not self.busy and not self.controller.pending))
         self.show_baseline.setEnabled(self.compatible)
         self.cancel_button.setEnabled(self.busy)
+        self.set_baseline_button.setVisible(self.set_baseline_button.isEnabled())
+        for widget in (self.show_baseline, self.restore_button, self.baseline_label):
+            widget.setVisible(self.baseline is not None)
+        self.cancel_button.setVisible(self.busy)
+        self.baseline_bar.setVisible(self.baseline is not None or self.set_baseline_button.isEnabled() or self.busy)
         self.baseline_label.setText('Baseline active' if self.compatible else 'Baseline incompatible' if self.baseline else 'No baseline')
 
     def _start(self, name, function):

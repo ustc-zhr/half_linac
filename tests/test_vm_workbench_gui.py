@@ -152,6 +152,27 @@ class WorkbenchGuiTests(unittest.TestCase):
         self.assertEqual(panel.active.text(), 'SDDS beam → ELEGANT')
         self.assertEqual(panel.active.toolTip(), '')
 
+    def test_compact_layout_and_waiting_plots(self):
+        for machine in ('half', 'irfel'):
+            w = self.make_window(machine)
+            for width, height in ((1366, 768), (1920, 1080)):
+                w.resize(width, height)
+                for theme in ('light', 'dark'):
+                    w.current_theme = theme
+                    w._apply_theme()
+                    self.app.processEvents()
+                    compact, lower = w.body_splitter.sizes()
+                    self.assertLess(compact / (compact + lower), .27)
+                    for plot in (w.curve_plot, w.screen_plot):
+                        self.assertTrue(plot.canvas.isHidden() and plot.toolbar.isHidden())
+                        self.assertEqual(plot.placeholder.text(), 'Waiting for first simulation')
+                    w.beamline.expand_button.click()
+                    self.assertGreater(w.body_splitter.sizes()[0], compact)
+                    w.beamline.expand_button.click()
+                    self.assertAlmostEqual(w.body_splitter.sizes()[0], compact, delta=2)
+                    self.assertTrue(w.magnet_panel.baseline_bar.isHidden())
+            w.close()
+
     def test_parameter_selection_scalar_baseline_and_emittance_modes(self):
         window = self.make_window()
         scalar = dict(s=[0, 1], x=[5, 10], unit='MeV', labels=['Kinetic Energy'])
@@ -170,7 +191,8 @@ class WorkbenchGuiTests(unittest.TestCase):
         self.assertEqual(len(window.curve_plot.ax.lines), 2)
         self.assertIn('Geometric Emittance (corrected)', window.curve_plot.ax.get_ylabel())
         window.curve_choice.setCurrentText('Transmission')
-        self.assertIn('Unavailable', window.curve_plot.ax.get_title())
+        self.assertIn('Unavailable', window.curve_plot.placeholder.text())
+        self.assertTrue(window.curve_plot.canvas.isHidden())
 
     def test_result_freshness_selection_and_publication_warning(self):
         window = self.make_window()
