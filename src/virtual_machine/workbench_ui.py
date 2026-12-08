@@ -28,7 +28,8 @@ from half_linac.src.shared.runtime_state import read_runtime_state
 from half_linac.src.virtual_machine.beam_source import bootstrap_runtime_state
 from half_linac.src.virtual_machine.magnet_panel import MagnetPanel
 from half_linac.src.virtual_machine.beamline_view import BeamlineView
-from half_linac.src.virtual_machine.workbench_data import input_version, observation_dir, occurrences
+from half_linac.src.virtual_machine.lattice_usedline import format_usedline_context, infer_usedline_context
+from half_linac.src.virtual_machine.workbench_data import display_result, input_version, observation_dir, occurrences
 
 
 _BEIJING_TZ = ZoneInfo('Asia/Shanghai')
@@ -42,7 +43,7 @@ def _format_completed_at(value):
         completed = datetime.fromisoformat(value.replace('Z', '+00:00'))
         if completed.tzinfo is None:
             completed = completed.replace(tzinfo=timezone.utc)
-        return completed.astimezone(_BEIJING_TZ).strftime('%H:%M:%S')
+        return completed.astimezone(_BEIJING_TZ).strftime('%Y-%m-%d %H:%M:%S BJT')
     except (TypeError, ValueError):
         return ''
 
@@ -60,17 +61,22 @@ def load_observation(runtime_json, initial_state=None):
         status = read_runtime_state(directory / 'status.json')
     except (OSError, ValueError):
         status = {}
-    result = None
-    if status.get('result'):
-        try:
-            candidate = read_runtime_state(directory / 'result.json')
-            if (candidate.get('session') == status.get('session') and
-                    candidate.get('input_version') == status.get('result_version') and
-                    candidate.get('calculation') <= status.get('calculation', 0)):
-                result = candidate
-        except (OSError, ValueError):
-            pass
-    return state, input_version(state), status, result
+    return state, input_version(state), status, display_result(directory, status)
+
+
+def frame_source(frame):
+    state = frame.get('input_state') or {}
+    active = state.get('tracking_beam')
+    if active:
+        names = {'impact_t': 'IMPACT-T', 'elegant': 'ELEGANT'}
+        engines = ' → '.join(names.get(stage['name'], stage['name']) for stage in frame.get('stages', []))
+        return f"{engines or 'Tracking beam'} · {active['id'][:8]}"
+    control = state.get('control', {})
+    if 'sdds_beam' in control:
+        return 'SDDS beam → ELEGANT'
+    if 'bunched_beam' in control:
+        return 'Generated bunch → ELEGANT'
+    return 'Source unknown'
 
 
 class WorkbenchMixin:
@@ -132,6 +138,9 @@ class WorkbenchMixin:
         if self.tracking_panel:
             self.tracking_panel.form.removeWidget(self.tracking_panel.status_widget)
             summary_layout.addWidget(self.tracking_panel.status_widget)
+        if not self.tracking_panel:
+            self.source_summary = QLabel('Configured source')
+            summary_layout.addWidget(self.source_summary)
         outer.addWidget(summary)
         self.body_splitter = QSplitter(Qt.Vertical)
         self.body_splitter.setHandleWidth(8)
@@ -305,14 +314,21 @@ class WorkbenchMixin:
         sl.addWidget(self.screen_metrics)
         self.main_splitter.addWidget(screen_page)
         self.main_splitter.setSizes([330, 660, 300])
-        self.body_splitter.addWidget(self.main_splitter)
+        results_area = QWidget()
+        results_layout = QVBoxLayout(results_area)
+        results_layout.setContentsMargins(0, 0, 0, 0)
+        self.result_status = QLabel()
+        self.result_status.setWordWrap(True)
+        results_layout.addWidget(self.result_status)
+        results_layout.addWidget(self.main_splitter, 1)
+        self.body_splitter.addWidget(results_area)
         self.body_splitter.setSizes([145, 470])
         outer.addWidget(self.magnet_panel.baseline_bar)
         outer.addWidget(self.body_splitter, 1)
-        self.result_status = QLabel('No simulation result')
-        self.result_status.setWordWrap(True)
+        self.frame_error = QLabel()
+        self.frame_error.setWordWrap(True)
         result_row = QHBoxLayout()
-        result_row.addWidget(self.result_status, 1)
+        result_row.addWidget(self.frame_error, 1)
         self.export_run_button = ExportRunButton(lambda: (self._result or {}).get('archive'))
         self.export_run_button.setStyleSheet('min-height: 24px; padding: 3px 10px;')
         result_row.addWidget(self.export_run_button)
@@ -554,7 +570,6 @@ class WorkbenchMixin:
             except Exception as exc:
                 self._read_error = str(exc)
                 self._version = None
-                self.result_status.setText(f'Unavailable: {exc}')
             self._read_future = None
         if self._read_future is None:
             self._read_future = self._executor.submit(load_observation, self.runtime.vm.runtime_json,
@@ -568,6 +583,11 @@ class WorkbenchMixin:
             phase = 'Pending'
         self.start_ioc.setEnabled(not ioc and not busy)
         self.start_vm.setEnabled(ioc and not vm and not busy)
+        for button in (self.start_ioc, self.start_vm):
+            preferred = button.isEnabled()
+            if button.property('nextAction') != preferred:
+                button.setProperty('nextAction', preferred)
+                self._refresh_widget_style(button)
         self.shutdown_VM.setEnabled(bool(self.processes) and not self._stopping)
         for button in (self.pushButton_ESAline, self.pushButton_simply_VM, self.pushButton_FULLline,
                        self.static_err, self.err_off):
@@ -577,38 +597,42 @@ class WorkbenchMixin:
         self.status_panel.set_item('connection', 'Process Running' if ioc else ('Failed' if 'softioc' in self._process_failures else 'Stopped'), 'info' if ioc else 'subtle')
         self.status_panel.set_item('mode', 'Stopping' if self._stopping else phase,
                                    'danger' if phase == 'Failed' else 'info')
-        self.status_panel.set_item('config', self._current_usedline_summary())
-        completed = status.get('completed_at', '')
-        completed_time = _format_completed_at(completed)
-        self.status_panel.set_item('current',
-                                   f"{completed_time} BJT / {status.get('elapsed', 0):.2f} s"
-                                   if completed_time else 'None')
-        if self._result:
-            fresh = (vm and phase == 'Ready' and self._result.get('input_version') == self._version
-                     and self._result.get('session') == self._session
-                     and self._result.get('calculation') == status.get('calculation'))
-            label = 'Latest Result' if fresh else ('Last Successful Result' if phase in ('Failed', 'Stopped') else 'Out of Date')
-            failed = [key for key, ok in status.get('publication', {}).items() if not ok]
+        line = (format_usedline_context(infer_usedline_context(self.runtime, self._model_state))
+                if self._model_state else 'Loading lattice')
+        self.status_panel.set_item('config', line if vm else f'Lattice preview · {line}')
+        if not self.tracking_panel:
+            source_state = self._model_state or {}
+            live_frame = self._result and vm and self._session and self._result.get('session') == self._session
+            source = frame_source(self._result if live_frame else {'input_state': source_state})
+            self.source_summary.setText(f"{'Active beam' if live_frame else 'Configured source'} · {source}")
+        result = self._result or {}
+        completed = _format_completed_at(result.get('completed_at'))
+        self.status_panel.set_item('current', completed or ('Time unknown' if result else '—'))
+        if result:
+            fresh = (vm and phase == 'Ready' and result.get('input_version') == self._version
+                     and result.get('session') == self._session and result.get('calculation') == status.get('calculation'))
+            label = 'Latest Result' if fresh else 'Last Successful Result'
+            if not fresh and vm and phase in ('Calculating', 'Pending'):
+                label += ' · Out of Date'
+            label += f" · {completed or 'Time unknown'} · {frame_source(result)}"
+            if result.get('calculation') is not None:
+                label += f" · Run {result['calculation']}"
+            failed = [key for key, ok in result.get('publication', status.get('publication', {}) if fresh else {}).items() if not ok]
             if failed:
                 label += ' · Publication incomplete: ' + ', '.join(failed)
             self.result_status.setText(label)
+        self.result_status.setVisible(bool(result))
+        self.export_run_button.setEnabled(bool(result.get('archive')))
         if self._model_state is not None:
             self.magnet_panel.refresh(self._model_state, status, self._result,
                 ioc and vm and bool(self._session) and status.get('session') == self._session
                 and not self._stopping and not self._is_running('vm_config') and not self._read_error)
-        if not self._result:
-            self.result_status.setText(f'{phase} · No successful simulation result')
-        if self._read_error:
-            self.result_status.setText('Unavailable: ' + self._read_error)
-        if not status.get('error'):
-            self._last_error = None
-        if status.get('error'):
-            self.result_status.setText(('Last Successful Result' if self._result else 'No Successful Result') + ' · ' + status['error'])
-        if status.get('error') and status['error'] != self._last_error:
-            self._last_error = status['error']
-            self._notify('Calculation failed: ' + status['error'])
-            self.result_status.setText(('Last Successful Result' if self._result else 'No Successful Result') + ' · ' + status['error'])
+        error = self._read_error or status.get('error') or self._process_failures.get('vm') or self._process_failures.get('softioc')
+        self.frame_error.setText(str(error or ''))
+        if error and error != self._last_error:
+            self._notify(str(error))
             self.log_toggle.setChecked(True)
+        self._last_error = error
 
     def _prune_finished_processes(self):
         for key, proc in list(self.processes.items()):

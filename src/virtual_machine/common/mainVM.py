@@ -909,7 +909,11 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
         can_apply = editable
         if self.tracking_panel:
             state = getattr(self, "_model_state", None) or {}
-            available = self.tracking_panel.refresh(state, self._observation.get("phase"))
+            frame = self._result or {}
+            current_session = self._session and self._observation.get("session") == self._session
+            frame_state = frame.get("input_state") if current_session and frame.get("session") == self._session else None
+            available = self.tracking_panel.refresh(state, self._observation.get("phase"),
+                                                    running=self._is_running("vm"), frame_state=frame_state)
             if self.beam_source_combo.currentData() == "tracking":
                 can_apply = editable and available and self._is_running("vm")
         self.apply_beam_source_button.setEnabled(can_apply)
@@ -1035,6 +1039,9 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
         self.setStyleSheet(build_mainvm_theme(palette) + """
 QLabel { border: none; background: transparent; font-size: 11px; }
 QWidget#trackingStatus { background: transparent; }
+QPushButton[nextAction="true"]:enabled {
+    background: %(button_running_bg)s; border: 2px solid %(button_running_border)s; color: %(button_running_fg)s;
+}
 QTreeWidget, QPlainTextEdit, QTabWidget::pane {
     background: %(input_bg)s; color: %(input_fg)s; border: 1px solid %(input_border)s;
     font-size: 11px;

@@ -119,6 +119,15 @@ class WorkbenchGuiTests(unittest.TestCase):
         self.assertIn('pending5', panel.pending.text())
         self.assertIn('Gun 80 kV', panel.pending.text())
         self.assertTrue(panel.active.isVisible())
+        self.assertEqual(panel.source_label.text(), 'Configured source')
+        self.assertTrue(panel.cancel.isHidden())
+        window.processes['vm'] = Mock(poll=Mock(return_value=None))
+        self.addCleanup(window.processes.clear)
+        window._session = 'live'
+        window._observation = {'session': 'live'}
+        window._result = {'session': 'live', 'input_state': window._model_state}
+        window._refresh_beam_source_availability()
+        self.assertEqual(panel.source_label.text(), 'Active beam')
         self.assertTrue(panel.cancel.isEnabled())
 
         window._model_state['tracking_beam']['stages'] = [{
@@ -222,6 +231,33 @@ class WorkbenchGuiTests(unittest.TestCase):
             window._refresh_process_state()
             self.assertEqual(send.call_count, 2)
         window.processes.clear()
+
+    def test_reopen_verified_history_and_recover_previous_complete_run(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as temp:
+            runtime = Path(temp) / 'runtime.json'
+            save_observation(runtime, dict(lattice={}, usedline=[]))
+            workbench = observation_dir(runtime)
+            save_observation(workbench / 'status.json', dict(session='new', phase='Starting'))
+            for index in (1, 2):
+                archive = workbench / 'runs' / str(index)
+                result = dict(archive=str(archive), session='previous', calculation=index, input_version=str(index),
+                              input_state={'control': {'sdds_beam': {}}}, curves={}, screens={})
+                save_observation(archive / 'result.json', result)
+                checksum = hashlib.sha256((archive / 'result.json').read_bytes()).hexdigest()
+                save_observation(archive / 'manifest.json', {
+                    'status': 'complete', 'input_version': str(index), 'finished_at': f'2026-12-0{index}T19:00:00Z',
+                    'publication': {'screens': index == 1}, 'artifacts': {'result.json': checksum},
+                })
+            save_observation(workbench / 'result.json', result)
+            history = load_observation(runtime)[3]
+            self.assertEqual(history['session'], 'previous')
+            self.assertEqual(history['completed_at'], '2026-12-02T19:00:00Z')
+            self.assertFalse(history['publication']['screens'])
+            (workbench / 'result.json').unlink()
+            self.assertEqual(load_observation(runtime)[3], history)
+            (archive / 'result.json').write_text('{}')
+            self.assertEqual(load_observation(runtime)[3]['calculation'], 1)
 
     def test_result_and_status_must_match(self):
         with tempfile.TemporaryDirectory() as temp:

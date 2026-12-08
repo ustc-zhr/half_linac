@@ -108,14 +108,18 @@ class TrackingPanel(QWidget):
         self.active.setWordWrap(True)
         self.pending = QLabel()
         self.pending.setWordWrap(True)
-        status.addRow("Active beam", self.active)
+        self.source_label = QLabel("Configured source")
+        status.addRow(self.source_label, self.active)
         pending_row = QHBoxLayout()
         pending_row.addWidget(self.pending, 1)
         self.cancel = QPushButton("Cancel pending job")
         self.cancel.setStyleSheet("min-height: 24px; padding: 3px 8px; font-size: 12px;")
         self.cancel.clicked.connect(self.cancel_job)
         pending_row.addWidget(self.cancel)
-        status.addRow("Upstream job", pending_row)
+        self.job_label = QLabel("Upstream job")
+        status.addRow(self.job_label, pending_row)
+        for widget in (self.job_label, self.pending, self.cancel):
+            widget.hide()
         self.form.addRow(self.status_widget)
         self.token = None
         self.setToolTip("\n".join(a.HANDOFF_NOTE for a in self.adapters.values() if hasattr(a, "HANDOFF_NOTE")))
@@ -161,10 +165,12 @@ class TrackingPanel(QWidget):
                 details.append(adapter.summary(record["settings"].get(index, {})))
         return " · ".join(filter(None, details))
 
-    def refresh(self, state, phase=None):
-        active, pending = state.get(ACTIVE), state.get(PENDING)
+    def refresh(self, state, phase=None, *, running=True, frame_state=None):
+        source = frame_state if running and frame_state is not None else state
+        self.source_label.setText("Active beam" if running and frame_state is not None else "Configured source")
+        active, pending = source.get(ACTIVE), state.get(PENDING)
         tooltip = ""
-        if not state:
+        if not source:
             label = "Waiting for VM state"
         elif active:
             label = self.summary(active)
@@ -178,16 +184,20 @@ class TrackingPanel(QWidget):
                 tooltip = "\n".join(f"{stage['kind']}: {stage['preparation']}" for stage in stages)
                 if "macroparticles" in handoff:
                     tooltip += f"\nMacroparticles at handoff: {handoff['macroparticles']:,}"
-        elif phase == "Waiting for entrance beam":
+        elif running and phase == "Waiting for entrance beam":
             label = phase
         else:
-            source = "SDDS beam" if "sdds_beam" in state.get("control", {}) else "Generated bunch"
-            label = f"{source} → ELEGANT"
+            control = source.get("control", {})
+            label = "SDDS beam → ELEGANT" if "sdds_beam" in control else "Generated bunch → ELEGANT"
         self.active.setText(label)
         self.active.setToolTip(tooltip)
         self.token = pending["id"] if pending else None
-        self.cancel.setEnabled(bool(pending))
-        status = _read(self.root / "status.json")
+        self.cancel.setVisible(bool(running and pending))
+        self.cancel.setEnabled(bool(running and pending))
+        status = _read(self.root / "status.json") if running else {}
+        show_job = bool(self.load_error or (running and pending) or status.get("phase") in ("Failed", "Cancelled"))
+        self.job_label.setVisible(show_job)
+        self.pending.setVisible(show_job)
         if self.load_error:
             self.pending.setText(self.load_error)
             return False
