@@ -105,7 +105,7 @@ class HvControlWindow(QMainWindow):
         self.select_all_box = QCheckBox("Select all", controls); self.select_all_box.setObjectName("selectionCheck"); self.select_all_box.setTristate(True); self.select_all_box.setChecked(True); self.select_all_box.clicked.connect(self._set_all_selection); row.addWidget(self.select_all_box)
         self.selection_count = QLabel("20 selected", controls); self.selection_count.setObjectName("sectionLabel"); row.addWidget(self.selection_count)
         self.global_spin = QDoubleSpinBox(controls); self.global_spin.setRange(self.runtime.low, self.runtime.high); self.global_spin.setDecimals(1); self.global_spin.setSuffix(f" {self.runtime.unit}"); self.global_spin.setKeyboardTracking(False); row.addWidget(self.global_spin)
-        self.global_spin.setToolTip("Edit the HV setpoint for the selected rows. Click Apply selected to write their values.")
+        self.global_spin.setToolTip("Click Apply selected to write this HV setpoint to every checked modulator.")
         self.global_spin.lineEdit().textEdited.connect(self._batch_text_changed)
         self.global_spin.valueChanged.connect(self._stage_selected_voltage)
         self.global_spin.editingFinished.connect(self._finish_batch_edit)
@@ -148,7 +148,7 @@ class HvControlWindow(QMainWindow):
             cell = QWidget(self.table); layout = QHBoxLayout(cell); layout.setContentsMargins(8,3,8,3); layout.setSpacing(6)
             label = QLabel("--", cell); label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter); button = QPushButton("ON", cell); button.setObjectName("enableToggleButton"); button.setFixedSize(82, 26); button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed); button.setEnabled(False); button.clicked.connect(lambda _=False, n=mod.name, f=field: self._toggle_enable(n, f))
             layout.addWidget(label, 1); layout.addWidget(button, 0); self.table.setCellWidget(row, col, cell); self.status_labels[(mod.name, field)] = label; self.enable_buttons[(mod.name, field)] = button
-        set_spin.valueChanged.connect(lambda value, n=mod.name: self._set_target(n, value))
+        set_spin.valueChanged.connect(lambda _value, n=mod.name: self._mark_target_pending(n))
         set_spin.lineEdit().returnPressed.connect(lambda n=mod.name: self._apply_one(n))
         self.values[(mod.name, "target_widget")] = set_spin
         self.operation_labels[mod.name] = self.table.item(row, 6)
@@ -175,8 +175,7 @@ class HvControlWindow(QMainWindow):
             box.blockSignals(False)
         self._selection_changed()
 
-    def _set_target(self, name, value):
-        self.values[(name, "target")] = float(value)
+    def _mark_target_pending(self, name):
         self.dirty_targets.add(name)
         self.operation_labels[name].setText("Pending")
 
@@ -190,7 +189,6 @@ class HvControlWindow(QMainWindow):
             if name not in self.dirty_targets:
                 widget = self.values[(name, "target_widget")]
                 with QSignalBlocker(widget): widget.setValue(value)
-                self.values[(name, "target")] = value
         elif field == "voltage_readback": self.table.item(row, 2).setText(f"{value:.1f} {self.runtime.unit}")
         elif field in ("enable_1_state", "enable_2_state"):
             command = field.removesuffix("_state")
@@ -284,21 +282,27 @@ class HvControlWindow(QMainWindow):
             widget = self.values[(name, "target_widget")]
             with QSignalBlocker(widget):
                 widget.setValue(value)
-            self._set_target(name, value)
+            self._mark_target_pending(name)
         self.statusBar().showMessage(f"Pending: {value:g} {self.runtime.unit} for {len(selected)} selected rows")
+        return selected
 
     def _apply_all(self):
-        selected = set(self._selected_names())
-        operations = [(m.name, "voltage_set", m.voltage_set, self.values.get((m.name,"target"), self.values.get((m.name,"voltage_set"), 0.0))) for m in self.runtime.modulators if m.name in selected]
-        self._start_worker(operations, "write")
+        with QSignalBlocker(self.global_spin):
+            self.global_spin.interpretText()
+        value = self.global_spin.value()
+        selected = self._stage_selected_voltage(value)
+        operations = [
+            (mod.name, "voltage_set", mod.voltage_set, value)
+            for mod in self.runtime.modulators if mod.name in selected
+        ]
+        if operations:
+            self._start_worker(operations, "write")
 
     def _apply_one(self, name):
         widget = self.values[(name, "target_widget")]
         widget.interpretText()
         value = widget.value()
-        self.values[(name, "target")] = value
-        self.dirty_targets.add(name)
-        self.operation_labels[name].setText("Pending")
+        self._mark_target_pending(name)
         if not self.connected.get((name, "voltage_set"), False):
             self.statusBar().showMessage(f"{name} HV setpoint PV is not connected")
             return
