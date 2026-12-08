@@ -21,10 +21,11 @@ usedline, segment and error controls are in separate tabs.
 
 On HALF, choose **BEAMLINE → IMPACT-T** to inspect the nominal P0 injector
 before starting either engine. Distances are measured from the cathode. The
-upper row shows the DC gun and RF field regions. The lower row marks the five
-solenoid centers, including overlaps with the RF structures. Hover or click
-for coordinates. Plane 264 at 9.2994809 m is the handoff to the ELEGANT
-`ALL_MAIN / C#1` entrance at s = 0 m. Use the **ELEGANT** tab to return to
+upper row shows the DC gun and RF field regions. The lower row shows approximate
+solenoid body lengths centered on the P0 coil positions. SS01 and SS02 are about
+4 cm long. SM01, SL01-1 and SL01-2 are about 40 cm long. Hover or click a body
+to see its center, length and longitudinal range. Plane 264 at 9.2994809 m is
+the handoff to the ELEGANT `ALL_MAIN / C#1` entrance at s = 0 m. Use the **ELEGANT** tab to return to
 the downstream layout. Each view remembers its zoom and selection.
 
 The screen selector also offers X/Y phase space and time–energy projections for

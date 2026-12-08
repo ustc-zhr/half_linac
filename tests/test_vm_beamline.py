@@ -49,6 +49,9 @@ class BeamlineTests(unittest.TestCase):
         injector = p0_layout()
         regions = {e.name: e for e in injector}
         self.assertEqual(regions['DC gun'].start, 0.)
+        for name, start, end in [('SS01', .38, .42), ('SS02', .90, .94), ('SM01', 1.11, 1.51),
+                                 ('SL01-1', 3.04, 3.44), ('SL01-2', 3.45, 3.85)]:
+            self.assertEqual((regions[name].start, regions[name].end), (start, end))
         self.assertLess(regions['L01A'].start, regions['SL01-1'].center)
         self.assertLess(regions['SL01-2'].center, regions['L01A'].end)
         self.assertAlmostEqual(regions['Plane 264'].start - regions['L01B'].end, .100)
@@ -64,6 +67,8 @@ class BeamlineTests(unittest.TestCase):
         view.zoom_selection()
         downstream_limits = view.ax.get_xlim()
         view.stage_tabs.setCurrentIndex(0)
+        bodies = [(p.get_x(), p.get_width()) for p in view.ax.patches if p.get_y() < 0]
+        self.assertCountEqual(bodies, [(e.start, e.end - e.start) for e in injector if e.kind == 'Solenoid'])
         self.assertIn('9.2994809 m', view.hint.text())
         self.assertIn('C#1 entrance', view.hint.text())
 
@@ -73,8 +78,13 @@ class BeamlineTests(unittest.TestCase):
             view._up(event)
         click(3.24, .22)
         self.assertIn('L01A', view.hint.text())
-        click(3.24, -.28)
-        self.assertIn('SL01-1 · Solenoid field center · z = 3.24 m', view.hint.text())
+        click(.39, -.28)
+        self.assertIn('SS01 · Solenoid center z = 0.4 m · Body length ≈ 4 cm', view.hint.text())
+        click(3.46, -.28)
+        self.assertIn('SL01-2', view.hint.text())
+        click(3.43, -.28)
+        self.assertIn('SL01-1 · Solenoid center z = 3.24 m · Body length ≈ 40 cm', view.hint.text())
+        self.assertIn('z ≈ 3.04–3.44 m', view.hint.text())
         view.zoom_selection()
         injector_limits = view.ax.get_xlim()
         view.update_line(downstream, 2, False)

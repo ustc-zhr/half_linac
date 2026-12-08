@@ -245,7 +245,7 @@ class BeamlineView(QWidget):
         if self.show_injector:
             draw_layout(self.ax, self.injector, self.injector_selected, fg, bg)
             detail = (self.injector[self.injector_selected].description() if self.injector_selected is not None
-                      else '○ Solenoid center    ·    ' + self.injector[-1].description())
+                      else 'Solenoid bodies · Approximate lengths    ·    ' + self.injector[-1].description())
             self.hint.setText(detail)
             self.canvas.draw_idle()
             return

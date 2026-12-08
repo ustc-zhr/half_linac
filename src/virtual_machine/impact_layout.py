@@ -18,7 +18,9 @@ class InjectorElement:
 
     def description(self):
         if self.kind == 'Solenoid':
-            return f'{self.name} · Solenoid field center · z = {self.start:g} m'
+            length_cm = (self.end - self.start) * 100
+            return (f'{self.name} · Solenoid center z = {self.center:g} m · Body length ≈ {length_cm:g} cm'
+                    f' · z ≈ {self.start:g}–{self.end:g} m')
         if self.kind == 'Handoff':
             return f'{self.name} · z = {self.start:.9g} m → ALL_MAIN / C#1 entrance · s = 0 m'
         return f'{self.name} · {self.kind} field · z = {self.start:.9g}–{self.end:.9g} m'
@@ -28,13 +30,21 @@ def p0_layout():
     """Type-112 field extents from P0 ImpactT.in (SHA-256 a13f4500…), and aperture plane 264."""
     from half_linac.src.shared.digital_shadow.solenoid_map import COILS
 
+    # Operator estimates of the physical bodies used on the drawing.
+    body_lengths_cm = {'SS01': 4, 'SS02': 4, 'SM01': 40, 'SL01-1': 40, 'SL01-2': 40}
+    solenoids = []
+    for name, length_cm in body_lengths_cm.items():
+        _, center_cm = COILS[name]
+        start = (center_cm - length_cm / 2) / 100
+        end = (center_cm + length_cm / 2) / 100
+        solenoids.append(InjectorElement(name, 'Solenoid', start, end))
     return (
         InjectorElement('DC gun', 'Gun', 0., .065),
         InjectorElement('Prebuncher', 'RF', .50, .70),
         InjectorElement('Buncher', 'RF', 1.01694, 2.3292399),
         InjectorElement('L01A', 'RF', 2.9025362, 5.9454308),
         InjectorElement('L01B', 'RF', 6.1565863, 9.1994809),
-        *(InjectorElement(name, 'Solenoid', cm / 100, cm / 100) for name, (_, cm) in COILS.items()),
+        *solenoids,
         InjectorElement('Plane 264', 'Handoff', 9.2994809, 9.2994809),
     )
 
@@ -66,8 +76,10 @@ def draw_layout(ax, elements, selected, foreground, background):
         edge = foreground if index == selected else color
         lw = 1.8 if index == selected else 1.
         if e.kind == 'Solenoid':
-            ax.plot([e.center, e.center], [.04, -.28], color=color, lw=lw)
-            ax.plot(e.center, -.28, 'o', ms=6, mfc=background, mec=edge, mew=lw)
+            ax.plot([e.center, e.center], [.04, -.10], color=color, lw=lw)
+            ax.add_patch(Rectangle((e.start, -.46), e.end - e.start, .36,
+                                   facecolor=color, edgecolor=edge, lw=lw))
+            ax.plot([e.start, e.end], [-.28, -.28], color=background, lw=.8, solid_capstyle='butt')
         elif e.kind == 'Handoff':
             ax.plot([e.start, e.start], [-.12, .58], color=edge, lw=lw, linestyle='--')
             ax.plot(e.start, .22, '>', color=color, ms=5)
