@@ -240,7 +240,7 @@ class BeamlineView(QWidget):
         self.ax.set_xlim(lo, hi)
         self.ax.set_ylim(-1, 1.15)
         self.ax.set_axis_off()
-        bg, fg = ('#10171c', '#d7e2ea') if self.dark else ('#fffdf9', '#314049')
+        bg, fg = ('#191f2e', '#edf0fa') if self.dark else ('#ffffff', '#20283b')
         self.figure.set_facecolor(bg)
         if self.show_injector:
             draw_layout(self.ax, self.injector, self.injector_selected, fg, bg)

@@ -10,6 +10,13 @@ the next run. If a previous result is available, both plots show that run with
 its own source, calculation number and completion time in Beijing time.
 An empty workbench shows **Waiting for first simulation**.
 
+Configuration stays in the left sidebar while the beamline and diagnostics
+occupy the right workspace. **Both plots**, **Beam parameters** and **Screen**
+choose the diagnostic layout. Returning to both plots restores their previous
+widths and selected screen. The screen readouts show finite population RMS X/Y
+in mm from the displayed result. Missing screen data clears these readouts.
+The result identity and export action sit above the plots.
+
 The device list opens on **Adjustable** magnets. Choose **Diagnostics** to find
 configured diagnostic devices, or **All elements** to inspect the whole line.
 Search applies within the chosen filter. Click a symbol on the beamline to
@@ -93,6 +100,22 @@ snapshot is missing or damaged. Older snapshots without a manifest require a
 matching worker status. Only a matching current-session result can appear as
 **Latest Result**.
 These runtime artifacts and generated `.sig` outputs are ignored by Git.
+
+## Interface references
+
+The workspace styling follows the Digital Shadow GUI reviewed in
+`feature/digital-shadow-poc`, including the light/dark colors, left configuration
+pane, compact readouts and expandable details. Two public implementations
+informed the layout and interaction review.
+
+- LUME Visualizations keeps screen selection, input controls and beam frames
+  together, and rejects superseded evaluation responses. The VM retains its
+  existing result-version checks and independent screen selection.
+  [InteractiveTab source](https://github.com/slaclab/lume-visualizations/blob/main/webapp/frontend/src/tabs/InteractiveTab.tsx)
+- Sirepo/elegant places simulation status and controls alongside result reports,
+  showing reports when frames are available. The VM provides a waiting state,
+  a visible result identity and selectable plot layouts.
+  [Visualization source](https://github.com/radiasoft/sirepo/blob/master/sirepo/package_data/static/html/elegant-visualization.html)
 
 ## Verification
 

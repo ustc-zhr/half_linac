@@ -215,6 +215,35 @@ class WorkbenchGuiTests(unittest.TestCase):
         self.assertIn('Unavailable', window.curve_plot.placeholder.text())
         self.assertTrue(window.curve_plot.canvas.isHidden())
 
+    def test_plot_focus_preserves_screen_and_handles_missing_widths(self):
+        w = self.make_window()
+        w.resize(1366, 768)
+        w._result = dict(curves={}, screens={
+            '3': dict(name='PRF08', s=2, image=[[0]], extent=[-1, 1, -1, 1],
+                      cx=0, cy=0, sx=0, sy=.25)})
+        w._set_result_screens(w._result)
+        w._draw_screen()
+        self.app.processEvents()
+        self.assertEqual(w.screen_widths['sx'].text(), '0')
+        self.assertEqual(w.screen_widths['sy'].text(), '0.25')
+        self.assertTrue(w.screen_readouts.isVisible())
+        widths = w.main_splitter.sizes()
+        for index in (1, 2, 0):
+            w.plot_layout.setCurrentIndex(index)
+            self.app.processEvents()
+            self.assertEqual(w.curve_page.isHidden(), index == 2)
+            self.assertEqual(w.screen_page.isHidden(), index == 1)
+            self.assertEqual(w.screen_choice.currentData(), '3')
+            self.assertEqual(w.screen_projection.currentData(), 'Screen')
+            self.assertTrue(w.tabs.isVisible())
+        for actual, previous in zip(w.main_splitter.sizes(), widths):
+            self.assertAlmostEqual(actual, previous, delta=2)
+        w._result['screens']['3'] = dict(name='PRF08', s=2, error='Disabled')
+        w._draw_screen()
+        self.assertTrue(w.screen_readouts.isHidden())
+        self.assertTrue(w.screen_plot.canvas.isHidden())
+        self.assertEqual(w.screen_widths['sx'].text(), '—')
+
     def test_result_freshness_selection_and_publication_warning(self):
         window = self.make_window()
         window._executor.shutdown(wait=True)

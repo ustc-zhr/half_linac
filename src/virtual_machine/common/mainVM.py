@@ -15,6 +15,7 @@ from repo_bootstrap import ensure_repo_import_path
 ensure_repo_import_path(__file__)
 
 from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtGui import QColor
 from PyQt5.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -319,17 +320,18 @@ QStatusBar {{
 
 
 def build_status_strip_theme(palette):
+    dark = QColor(palette["window_bg"]).lightness() < 128
     theme_values = dict(
         palette,
         status_tone_info_bar="#60a5fa",
         status_tone_success_bar=palette["metric_active_fg"],
         status_tone_warning_bar=palette["metric_warning_fg"],
-        status_tone_danger_bar="#f87171" if palette["window_bg"] != "#0f1519" else "#ef8a7e",
-        status_tone_info_fg="#1d4ed8" if palette["window_bg"] != "#0f1519" else "#8bc5ff",
-        status_tone_success_fg="#166534" if palette["window_bg"] != "#0f1519" else palette["metric_active_fg"],
-        status_tone_warning_fg="#b45309" if palette["window_bg"] != "#0f1519" else palette["metric_warning_fg"],
-        status_tone_danger_fg="#b91c1c" if palette["window_bg"] != "#0f1519" else "#ef8a7e",
-        status_tone_subtle_fg="#475569" if palette["window_bg"] != "#0f1519" else palette["metric_idle_fg"],
+        status_tone_danger_bar="#f87171" if not dark else "#ef8a7e",
+        status_tone_info_fg="#1d4ed8" if not dark else "#8bc5ff",
+        status_tone_success_fg="#166534" if not dark else palette["metric_active_fg"],
+        status_tone_warning_fg="#b45309" if not dark else palette["metric_warning_fg"],
+        status_tone_danger_fg="#b91c1c" if not dark else "#ef8a7e",
+        status_tone_subtle_fg="#475569" if not dark else palette["metric_idle_fg"],
     )
     return """
 QWidget#statusStrip {{
@@ -1035,76 +1037,17 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
             self._refresh_widget_style(button)
 
     def _apply_theme(self):
-        palette = DARK_THEME if self.current_theme == "dark" else LIGHT_THEME
-        self.setStyleSheet("")
-        self.setStyleSheet(build_mainvm_theme(palette) + """
-QLabel { border: none; background: transparent; font-size: 11px; }
-QWidget#trackingStatus { background: transparent; }
-QPushButton[nextAction="true"]:enabled {
-    background: %(button_running_bg)s; border: 2px solid %(button_running_border)s; color: %(button_running_fg)s;
-}
-QTreeWidget, QPlainTextEdit, QTabWidget::pane {
-    background: %(input_bg)s; color: %(input_fg)s; border: 1px solid %(input_border)s;
-    font-size: 11px;
-}
-QHeaderView::section, QTabBar::tab {
-    background: %(frame_bg)s; color: %(window_fg)s; padding: 5px; font-size: 11px;
-}
-QTabBar::tab:selected { background: %(input_selection_bg)s; }
-QTreeWidget::item:selected { background: %(input_selection_bg)s; }
-QFrame#workbenchCard, QTabWidget::pane {
-    background: %(frame_bg)s; border: 1px solid %(frame_border)s; border-radius: 6px;
-}
-QLabel[role="cardTitle"] { font-size: 12px; font-weight: 600; }
-QSplitter::handle { background: transparent; }
-QSplitter::handle:hover { background: %(frame_border)s; }
-QScrollArea { border: none; }
-QTabWidget#configurationTabs QWidget { font-size: 12px; }
-QTabWidget#configurationTabs QLabel { font-weight: normal; }
-QTabWidget#configurationTabs QLabel[role="cardTitle"] { font-weight: 600; }
-QTabWidget#configurationTabs QStackedWidget { border: none; border-radius: 0px; }
-QTabWidget#configurationTabs QToolButton:disabled { color: %(field_fg)s; }
-QTabWidget#configurationTabs QGroupBox#configurationPage {
-    border: none; background: transparent; padding: 0px; margin: 0px;
-}
-QTabWidget#configurationTabs QGroupBox {
-    border-radius: 6px; padding-top: 26px; font-size: 12px;
-}
-QTabWidget#configurationTabs QGroupBox::title { left: 10px; top: 5px; }
-QTabWidget#configurationTabs QLineEdit,
-QTabWidget#configurationTabs QComboBox {
-    min-height: 26px; padding: 3px 8px; border-radius: 5px; font-size: 12px;
-}
-QTabWidget#configurationTabs QPushButton {
-    min-height: 28px; padding: 3px 8px; border-radius: 5px; font-size: 12px;
-}
-QTabWidget#configurationTabs QToolButton {
-    background: transparent; color: %(window_fg)s; border: none;
-    padding: 5px 0px; font-size: 12px;
-}
-QTabWidget#configurationTabs QTreeWidget {
-    border-radius: 5px; alternate-background-color: %(frame_bg)s;
-}
-QTabWidget#configurationTabs QTreeWidget::item { min-height: 24px; padding: 1px 4px; }
-QTabWidget#configurationTabs QHeaderView::section { padding: 6px 4px; border: none; }
-QTabWidget#configurationTabs QTabBar::tab {
-    padding: 8px 9px; border-bottom: 2px solid transparent; font-size: 12px;
-}
-QTabWidget#configurationTabs QTabBar::tab:selected {
-    background: %(frame_bg)s; border-bottom-color: %(input_selection_bg)s;
-}
-QTabWidget#configurationTabs QScrollBar:vertical {
-    width: 10px; background: %(frame_bg)s; margin: 0px;
-}
-QTabWidget#configurationTabs QScrollBar::handle:vertical {
-    background: %(input_border)s; border-radius: 4px; min-height: 28px;
-}
-QTabWidget#configurationTabs QScrollBar::add-line:vertical,
-QTabWidget#configurationTabs QScrollBar::sub-line:vertical { height: 0px; }
+        from half_linac.src.virtual_machine.workbench_style import apply_palette, palette_for, stylesheet
 
-""" % palette)
+        dark = self.current_theme == "dark"
+        palette = palette_for(DARK_THEME if dark else LIGHT_THEME, dark)
+        apply_palette(self, palette)
+        self.setStyleSheet(build_mainvm_theme(palette) + stylesheet(palette))
         if hasattr(self, "status_panel"):
             self.status_panel.apply_theme(palette)
+        for name in ("curve_plot", "screen_plot"):
+            if hasattr(self, name):
+                getattr(self, name).theme(dark)
         self._update_theme_toggle_button()
 
     def _update_theme_toggle_button(self):
