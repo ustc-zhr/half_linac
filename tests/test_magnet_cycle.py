@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from itertools import count
 import threading
 import unittest
 from unittest.mock import patch
@@ -10,7 +11,7 @@ from repo_bootstrap import ensure_repo_import_path
 ensure_repo_import_path(__file__)
 from half_linac.src.apps.magnet_cycle.model import DIRECT_SETPOINT, STEP_RAMP, Cycle, Parameters
 from half_linac.src.apps.magnet_cycle.profile_runtime import Magnet, group_magnets, load_magnets
-from half_linac.src.apps.magnet_cycle.runner import Simulator, Stopped, run_cycles
+from half_linac.src.apps.magnet_cycle.runner import RestoreRequest, Simulator, Stopped, run_cycles
 from half_linac.src.shared.machine_profile import load_app_context
 
 
@@ -62,8 +63,24 @@ class CycleTests(unittest.TestCase):
         self.assertIsNone(cycle.tick(.75, -59, -59))
         self.assertEqual(cycle.index, 1)
         self.assertEqual(cycle.tick(.875, -59, -59), 59)
-        with self.assertRaises(TimeoutError):
+        with self.assertRaises(TimeoutError) as failure:
             cycle.tick(1.8751, 59, -59)
+        self.assertIn('Cycle 1/2 · Upper timed out', str(failure.exception))
+        self.assertIn('Readback tracking outside tolerance', str(failure.exception))
+        self.assertIn('setpoint 59 A, readback -59 A, deviation -118 A', str(failure.exception))
+
+    def test_timeout_with_readback_in_band_reports_continuous_duration(self):
+        cycle = Cycle(-1, 1, 0, 0, self.parameters(stable=.25, hold=.25), 0)
+        self.assertEqual(cycle.tick(0, 0, 0), -1)
+        cycle.tick(.5, -1, -1)
+        cycle.tick(.75, -1, -.9)
+        cycle.tick(.875, -1, -1)
+        with self.assertRaises(TimeoutError) as failure:
+            cycle.tick(1.125, -1, -1)
+        self.assertIn('Go to lower timed out', str(failure.exception))
+        self.assertIn('within tolerance for 0.25 s', str(failure.exception))
+        self.assertIn('0.25 s stable + 0.25 s hold', str(failure.exception))
+        self.assertEqual(cycle.index, 0)
 
     def test_stall_holds_and_times_out(self):
         cycle = Cycle(0, 2, 1, 1, self.parameters(), 0)
@@ -135,6 +152,82 @@ class CycleTests(unittest.TestCase):
                 run_cycles(magnets, self.parameters(), io, threading.Event(), lambda *args: None)
             self.assertEqual(write.call_count, 1)
 
+    def test_shared_supply_timeout_does_not_stop_healthy_supply(self):
+        a = Magnet('A', 'quad', -1, 1, 'a', 'a:rb')
+        b = Magnet('B', 'quad', -1, 1, 'b', 'b:rb')
+        alias = Magnet('A2', 'quad', -1, 1, 'a', 'a:rb')
+        io = Simulator([a, b])
+        events = []
+        p = self.parameters(cycles=1, period=.005, stable=.01, hold=.01, timeout=.08)
+        with patch.object(io, 'read', side_effect=lambda m: (
+            io.values[m.set_pv], 0 if m == a else io.values[m.set_pv]
+        )):
+            run_cycles([a, alias, b], p, io, threading.Event(), lambda *args: None,
+                       events.append, isolate_failures=True)
+        failures = [e for e in events if e['event'] == 'supply_failed']
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(failures[0]['magnets'], ['A', 'A2'])
+        self.assertEqual(failures[0]['status'], 'Cycle failed')
+        self.assertIn('timed out', failures[0]['reason'])
+        self.assertEqual([e['value'] for e in events if e.get('magnet') == 'A'], [-1])
+        self.assertEqual([e['value'] for e in events if e.get('magnet') == 'B'], [-1, 1, -1, 0])
+
+    def test_restore_rechecks_reviewed_value_and_verifies_each_supply(self):
+        magnets = [Magnet(n, 'quad', -1, 1, n, n + ':rb') for n in ('A', 'B', 'C')]
+        io = Simulator(magnets)
+        p = self.parameters(period=.005, stable=.01, hold=.01, timeout=.08)
+        req = {m.set_pv: RestoreRequest(.5, 0, p) for m in magnets}
+        io.values['A'] = .25  # Setpoint changed after preview.
+        events = []
+        with patch.object(io, 'read', side_effect=lambda m: (
+            io.values[m.set_pv], 0 if m.name == 'B' else io.values[m.set_pv]
+        )):
+            run_cycles(magnets, p, io, threading.Event(), lambda *args: None, events.append,
+                       isolate_failures=True, restore=req)
+        self.assertEqual([e['magnet'] for e in events if e['event'] == 'write'], ['B', 'C'])
+        failures = {e['set_pv']: e for e in events if e['event'] == 'supply_failed'}
+        self.assertIn('confirmation', failures['A']['reason'])
+        self.assertIn('timed out', failures['B']['reason'])
+        self.assertEqual({e['status'] for e in failures.values()}, {'Restore failed'})
+        self.assertEqual([e['set_pv'] for e in events if e['event'] == 'supply_complete'], ['C'])
+
+    def test_step_restore_waits_for_tracking_and_keeps_rate_limit(self):
+        m = Magnet('A', 'quad', -1, 1, 'a', 'rb')
+        p = self.parameters(mode=STEP_RAMP, period=.01, rate=5, stable=.01)
+        io = Simulator([m])
+        reads = []
+        events = []
+        def read(magnet):
+            reads.append(magnet)
+            return io.values['a'], .25 if len(reads) <= 3 else io.values['a']
+        def record(event):
+            if event['event'] == 'write':
+                self.assertGreater(len(reads), 3)
+                events.append(event['value'])
+        with patch.object(io, 'read', side_effect=read):
+            run_cycles([m], p, io, threading.Event(), lambda *args: None, record,
+                       isolate_failures=True, restore={'a': RestoreRequest(.2, 0, p)})
+        self.assertEqual(events[-1], .2)
+        for before, after in zip([0, *events], events):
+            self.assertGreater(after, before)
+            self.assertLessEqual(after - before, p.rate * p.period + 1e-9)
+
+    def test_global_stop_and_log_failure_halt_all_supplies_in_isolated_mode(self):
+        magnets = [Magnet(n, 'quad', -1, 1, n, n + ':rb') for n in ('A', 'B')]
+        for fault, expected in [('stop', Stopped), ('log', OSError)]:
+            with self.subTest(fault=fault):
+                io = Simulator(magnets)
+                stop = threading.Event()
+                def record(event):
+                    if event['event'] == 'write':
+                        if fault == 'log':
+                            raise OSError('log unavailable')
+                        stop.set()
+                with self.assertRaises(expected):
+                    run_cycles(magnets, self.parameters(), io, stop, lambda *args: None,
+                               record, isolate_failures=True)
+                self.assertEqual(io.values, {'A': -1, 'B': 0})
+
     def test_profile_simulation_and_missing_limits(self):
         context = load_app_context('magnet_cycle', machine_id='half', control_backend='vm')
         magnets = load_magnets(context, simulate=True)
@@ -193,6 +286,73 @@ class CyclePresetTests(unittest.TestCase):
         self.assertEqual(reopened.current_configuration(), expected)
         self.assertTrue(reopened.rate.isEnabled())
         self.assertIsNone(reopened.worker)
+
+    def test_partial_cycle_and_reviewed_restore_from_window(self):
+        from PyQt5.QtCore import Qt
+        from PyQt5.QtWidgets import QDialog, QTableWidget
+        from half_linac.src.apps.magnet_cycle.main import STATUS_COLUMN
+
+        w = self.window
+        names = ('QL17', 'QL18', 'QL19')
+        for name in names:
+            w.table.item(w.rows[name], 0).setCheckState(Qt.Checked)
+        selected, _ = w.current_configuration()
+        p = Parameters(cycles=1, period=.005, stable=.01, hold=.01, timeout=.1)
+        io = w.simulator
+        def read(m):
+            return io.values[m.set_pv], io.values[m.set_pv]
+        def write(m, value):
+            if m.name == 'QL17' and value == m.high:
+                raise RuntimeError('endpoint write failed')
+            if m.name == 'QL18' and value == 0:
+                raise RuntimeError('restore write failed')
+            io.values[m.set_pv] = value
+
+        def finish_worker():
+            self.assertTrue(w.worker.wait(5000))
+            self.app.processEvents()
+            self.assertIsNone(w.worker)
+
+        def status(name):
+            return w.table.item(w.rows[name], STATUS_COLUMN).text()
+
+        def review(dialog):
+            table = dialog.findChild(QTableWidget)
+            self.assertEqual(table.rowCount(), 2)
+            for row in range(2):
+                if table.item(row, 0).text() == 'QL18':
+                    self.assertEqual(float(table.item(row, 1).text()), 0)
+                    self.assertEqual(float(table.item(row, 2).text()), -14)
+                    table.item(row, 0).setCheckState(Qt.Checked)
+            return QDialog.Accepted
+
+        directory = self.path.parent
+        folders = count()
+        with patch('half_linac.src.apps.magnet_cycle.main.new_app_run_dir',
+                   side_effect=lambda *args, **kw: directory / str(next(folders))), \
+             patch.object(io, 'read', side_effect=read):
+            with patch.object(w, 'current_configuration', return_value=(selected, p)), \
+                 patch.object(io, 'write', side_effect=write):
+                w.start.click()
+                finish_worker()
+            self.assertIn('Partially complete', w.status.text())
+            self.assertIn('Cycle failed', status('QL17'))
+            self.assertIn('Restore failed', status('QL18'))
+            self.assertEqual(status('QL19'), 'Complete · restored')
+            self.assertTrue(w.restore_button.isEnabled())
+            with patch.object(QDialog, 'exec_', review):
+                w.restore_button.click()
+                self.assertTrue(w.preview_worker.wait(5000))
+                self.app.processEvents()
+                finish_worker()
+            self.assertEqual(set(w.pending), {selected[0].set_pv})
+            self.assertEqual(io.values[selected[0].set_pv], -14)
+            self.assertEqual(io.values[selected[1].set_pv], 0)
+            self.assertEqual(status('QL18'), 'Restored manually')
+            self.assertEqual(status('QL19'), 'Complete · restored')
+            self.assertIn('Cycle failed', status('QL17'))
+            log = (directory / '0' / 'events.jsonl').read_text().splitlines()
+            self.assertEqual(json.loads(log[-1])['event'], 'partial')
 
     def test_invalid_preset_does_not_partially_apply(self):
         from PyQt5.QtCore import Qt

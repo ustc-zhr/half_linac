@@ -63,7 +63,7 @@ def finite(value):
 
 
 class CurrentRamp:
-    def __init__(self, low, high, initial, readback, parameters, now, stages, *, direct=False):
+    def __init__(self, low, high, initial, readback, parameters, now, stages, *, direct=False, manual_restore=False):
         self.low, self.high, self.initial = map(finite, (low, high, initial))
         self.p = parameters
         self.direct = direct
@@ -71,7 +71,8 @@ class CurrentRamp:
             raise ValueError("The cycle upper endpoint must exceed the lower endpoint.")
         if not self.low <= self.initial <= self.high:
             raise ValueError(f"Initial setpoint {self.initial} A is outside the cycle range [{self.low}, {self.high}] A.")
-        if abs(finite(readback) - self.initial) > self.p.tolerance:
+        mismatch = abs(finite(readback) - self.initial) > self.p.tolerance
+        if mismatch and not manual_restore:
             raise ValueError("The initial setpoint and readback differ by more than the tolerance.")
         self.targets = [finite(target) for target, _, _ in stages]
         if any(not self.low <= target <= self.high for target in self.targets):
@@ -102,7 +103,7 @@ class CurrentRamp:
         if abs(readback - self.command) > self.p.tolerance:
             self.stable_since = None
             self.status = label + ' · Waiting for readback'
-            self._check_wait(now)
+            self._check_wait(now, readback)
             return None
         if self.command != target:
             self.stable_since = None
@@ -122,7 +123,7 @@ class CurrentRamp:
             self.command = min(self.high, max(self.low, self.command))
             self.status = label + ' · Ramping'
             return self.command
-        self._check_wait(now)
+        self._check_wait(now, readback)
         if self.stable_since is None:
             self.stable_since = now
         elapsed = now - self.stable_since
@@ -134,11 +135,25 @@ class CurrentRamp:
                 self.status = COMPLETE
         return None
 
-    def _check_wait(self, now):
+    def _check_wait(self, now, readback):
         if self.wait_since is None:
             self.wait_since = now
-        if now - self.wait_since > self.p.timeout:
-            raise TimeoutError("Readback tracking or settling timed out.")
+        elapsed = now - self.wait_since
+        if elapsed > self.p.timeout:
+            target, label, hold = self.stages[self.index]
+            error = readback - self.command
+            if abs(error) > self.p.tolerance:
+                detail = "Readback tracking outside tolerance"
+            else:
+                duration = 0 if self.stable_since is None else now - self.stable_since
+                detail = (f"Readback within tolerance for {duration:.2f} s at last check "
+                          f"(required {self.p.stable:g} s stable + {hold:g} s hold)")
+            raise TimeoutError(
+                f"{label} timed out after {elapsed:.2f} s (limit {self.p.timeout:g} s). "
+                f"{detail}. Target {target:g} A, setpoint {self.command:.9g} A, "
+                f"readback {readback:.9g} A, deviation {error:+.6g} A "
+                f"(tolerance ±{self.p.tolerance:g} A)."
+            )
 
 
 class Cycle(CurrentRamp):

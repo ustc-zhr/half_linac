@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 import json
 from pathlib import Path
 import sys
 import threading
 import time
+from uuid import uuid4
 
 ROOT = next(p for p in Path(__file__).resolve().parents if (p / 'repo_bootstrap.py').is_file())
 sys.path.insert(0, str(ROOT))
@@ -32,8 +33,8 @@ from half_linac.src.shared.window_activation import install_qt_window_raise_hand
 from half_linac.src.apps.magnet_cycle.model import (
     COMPLETE, DIRECT_SETPOINT, READY, STEP_RAMP, Parameters,
 )
-from half_linac.src.apps.magnet_cycle.profile_runtime import KINDS, group_magnets, load_magnets
-from half_linac.src.apps.magnet_cycle.runner import Simulator, EpicsIO, Stopped, run_cycles
+from half_linac.src.apps.magnet_cycle.profile_runtime import KINDS, Magnet, group_magnets, load_magnets
+from half_linac.src.apps.magnet_cycle.runner import Simulator, EpicsIO, RestoreRequest, Stopped, run_cycles
 
 
 LOWER_COLUMN = 2
@@ -68,46 +69,121 @@ THEMES = {
 }
 
 
+@dataclass(frozen=True)
+class PendingRestore:
+    magnets: tuple[Magnet, ...]
+    initial: float
+    parameters: Parameters
+
+
+class RestorePreview(QThread):
+    def __init__(self, pending, simulator):
+        super().__init__()
+        self.pending = pending
+        self.simulator = simulator
+        self.readings = {}
+        self.errors = {}
+
+    def run(self):
+        io = None
+        try:
+            io = self.simulator or EpicsIO()
+            for pv, supply in self.pending.items():
+                if self.isInterruptionRequested():
+                    break
+                try:
+                    self.readings[pv] = io.read(supply.magnets[0])
+                except Exception as exc:
+                    self.errors[pv] = str(exc)
+        except Exception as exc:
+            self.errors.update(dict.fromkeys(self.pending, str(exc)))
+        finally:
+            if io is not None:
+                try:
+                    io.close()
+                except Exception as exc:
+                    self.readings.clear()
+                    self.errors.update(dict.fromkeys(self.pending, f'Connection cleanup failed: {exc}'))
+
+
 class Worker(QThread):
     progress = pyqtSignal(str, float, float, float, str)
     outcome = pyqtSignal(str)
+    supply_failed = pyqtSignal(str, str)
 
-    def __init__(self, context, magnets, parameters, simulate):
+    def __init__(self, context, magnets, parameters, simulate, *, simulator=None, restore=None):
         super().__init__()
         self.context, self.magnets, self.parameters, self.simulate = context, magnets, parameters, simulate
+        self.simulator = simulator
+        self.restore = restore
+        self.initials = {}
+        self.attempted = set()
+        self.completed = set()
+        self.failures = {}
         self.stop = threading.Event()
 
     def run(self):
         io = None
         lock = None
-        message = 'Cycle complete. Initial setpoints restored.'
+        log_path = None
+        operation = 'Cycle' if self.restore is None else 'Restore'
         try:
             mode = self.context.control_backend.name
             if not self.simulate:
                 require_workflow_write_allowed(self.context, 'magnet_cycle', 'Magnet Cycle')
                 lock = EnergyControlLock(Path('/tmp') / f'half_linac_{self.context.machine.id}_{mode}_magnet_cycle.lock', {'app': 'magnet_cycle'})
                 lock.acquire()
-            folder = new_app_run_dir(Path(__file__).parent, self.context, kind='simulation' if self.simulate else 'cycle')
+            kind = 'simulation' if self.simulate else operation.lower()
+            folder = new_app_run_dir(Path(__file__).parent, self.context, kind=kind, suffix=uuid4().hex[:8])
             folder.mkdir(parents=True, exist_ok=False)
             with (folder / 'events.jsonl').open('w', encoding='utf-8') as stream:
+                log_path = stream.name
                 def record(event):
                     stream.write(json.dumps({'time': time.time(), **event}, ensure_ascii=False) + '\n')
                     stream.flush()
+                    pv = event.get('set_pv')
+                    if event['event'] == 'initial':
+                        self.initials[pv] = event['initial']
+                    elif event['event'] == 'first_write_attempt':
+                        self.attempted.add(pv)
+                    elif event['event'] == 'supply_complete':
+                        self.completed.add(pv)
+                    elif event['event'] == 'supply_failed':
+                        self.failures[pv] = event['status']
+                        for name in event['magnets']:
+                            self.supply_failed.emit(name, f"{event['status']} · {event['reason']}")
+
                 record(dict(event='start', simulation=self.simulate, backend=mode,
-                            machine=self.context.machine.id, parameters=asdict(self.parameters)))
+                            machine=self.context.machine.id, operation=operation, parameters=asdict(self.parameters)))
+                if self.restore is not None:
+                    record(dict(event='restore_requested', supplies={pv: asdict(req) for pv, req in self.restore.items()}))
                 try:
-                    io = Simulator(self.magnets) if self.simulate else EpicsIO()
-                    run_cycles(self.magnets, self.parameters, io, self.stop, self.progress.emit, record)
+                    io = (self.simulator or Simulator(self.magnets)) if self.simulate else EpicsIO()
+                    run_cycles(self.magnets, self.parameters, io, self.stop, self.progress.emit, record,
+                               isolate_failures=True, restore=self.restore)
                 except Exception as exc:
                     record(dict(event='stopped' if isinstance(exc, Stopped) else 'error', reason=str(exc)))
                     raise
-                record(dict(event='complete'))
-            message += f'\nLog: {folder}'
+                if self.failures:
+                    result = 'partial' if self.completed else 'failed'
+                    summary = ['Partially complete' if self.completed else f'{operation} failed',
+                               f'{len(self.completed)} restored']
+                    for status in ('Cycle failed', 'Restore failed'):
+                        count = list(self.failures.values()).count(status)
+                        if count:
+                            summary.append(f'{count} {status.lower()}')
+                    message = ' · '.join(summary)
+                else:
+                    result = 'complete'
+                    message = f'{operation} complete. Initial setpoints restored.'
+                record(dict(event=result, completed=sorted(self.completed), failures=self.failures))
         except Stopped as exc:
             message = 'Simulation stopped.' if self.simulate else str(exc)
         except Exception as exc:
-            message = f'Cycle stopped. {exc}\nAutomatic restore was skipped.'
+            message = f'{operation} stopped. {exc}'
         finally:
+            if log_path is not None:
+                message += f'\nLog: {log_path}'
             try:
                 if io is not None:
                     io.close()
@@ -128,6 +204,9 @@ class CycleWindow(QMainWindow):
         self.context, self.simulate = context, simulate
         self.worker = None
         self.magnets = load_magnets(context, simulate=simulate)
+        self.simulator = Simulator([m for m in self.magnets if not m.error]) if simulate else None
+        self.pending = {}
+        self.preview_worker = None
         self.rows = {m.name: i for i, m in enumerate(self.magnets)}
         self.preset_dir = Path(__file__).parent / 'runtime' / context.machine.id / 'presets'
         live = context.control_backend.name == 'real'
@@ -356,6 +435,9 @@ class CycleWindow(QMainWindow):
         self.stop.clicked.connect(self.stop_cycle)
         actions.addWidget(self.start, 0, Qt.AlignBottom)
         actions.addWidget(self.stop, 0, Qt.AlignBottom)
+        self.restore_button = QPushButton('Restore Initial Setpoints…')
+        self.restore_button.clicked.connect(self.preview_restore)
+        actions.addWidget(self.restore_button, 0, Qt.AlignBottom)
         layout.addLayout(actions)
 
         self.advanced = QWidget()
@@ -547,7 +629,8 @@ class CycleWindow(QMainWindow):
             summary += ' · No matches'
         self.selection_label.setText(summary)
         self.selection_label.setToolTip('Every selected magnet is included, even when a filter hides it.')
-        idle = self.worker is None
+        idle = self.worker is None and self.preview_worker is None
+        self.restore_button.setEnabled(idle and bool(self.pending))
         self.start.setEnabled(idle and bool(selected))
         self.save_preset_button.setEnabled(idle and bool(selected))
         self.load_preset_button.setEnabled(idle)
@@ -711,22 +794,118 @@ class CycleWindow(QMainWindow):
                 require_workflow_write_allowed(self.context, 'magnet_cycle', 'Magnet Cycle')
                 if not self.confirm_cycle(selected, p):
                     return
-            self.selected = selected
+            replacing = [m.name for m in selected if m.set_pv in self.pending]
+            if replacing and QMessageBox.question(
+                self, 'New Cycle Initial Values',
+                'Use fresh initial values for a new cycle on ' + ', '.join(replacing) +
+                '? The new cycle will replace their previous restore targets when it writes.',
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            ) != QMessageBox.Yes:
+                return
             for m in selected:
                 row = self.rows[m.name]
                 for col in range(UPPER_COLUMN + 1, STATUS_COLUMN):
                     self.table.item(row, col).setText(EMPTY)
                 self.set_row_status(row, 'Checking initial setpoint')
-            self.worker = Worker(self.context, selected, p, self.simulate)
-            self.worker.progress.connect(self.update_row)
-            self.worker.outcome.connect(self.finished_message)
-            self.worker.finished.connect(self.worker_finished)
-            self.set_running(True)
-            count = len(selected)
-            self.status.setText(f'Running on {count} {"magnet" if count == 1 else "magnets"}…')
-            self.worker.start()
+            self.launch_worker(selected, p)
         except Exception as exc:
             QMessageBox.warning(self, 'Could Not Start', str(exc))
+
+    def launch_worker(self, magnets, parameters, restore=None):
+        self.worker = Worker(self.context, magnets, parameters, self.simulate,
+                             simulator=self.simulator, restore=restore)
+        self.worker.progress.connect(self.update_row)
+        self.worker.supply_failed.connect(self.show_supply_failure)
+        self.worker.outcome.connect(self.finished_message)
+        self.worker.finished.connect(self.worker_finished)
+        self.set_running(True)
+        self.status.setText('Restoring initial setpoints…' if restore else 'Cycling selected supplies…')
+        self.worker.start()
+
+    def show_supply_failure(self, name, message):
+        self.set_row_status(self.rows[name], message)
+
+    def preview_restore(self):
+        if self.worker or self.preview_worker or not self.pending:
+            return
+        self.preview_worker = RestorePreview(dict(self.pending), self.simulator)
+        self.preview_worker.finished.connect(self.review_restore)
+        self.refresh_selection()
+        self.status.setText('Reading current setpoints and readbacks…')
+        self.preview_worker.start()
+
+    def review_restore(self):
+        preview = self.preview_worker
+        try:
+            if preview.isInterruptionRequested():
+                return
+            selected = self.confirm_restore(preview)
+            if selected:
+                requests = {}
+                magnets = []
+                for pv in selected:
+                    supply = preview.pending[pv]
+                    magnets.extend(supply.magnets)
+                    requests[pv] = RestoreRequest(supply.initial, preview.readings[pv][0], supply.parameters)
+                parameters = min((r.parameters for r in requests.values()), key=lambda p: p.period)
+                self.launch_worker(magnets, parameters, requests)
+            else:
+                self.status.setText('Restore cancelled.')
+        finally:
+            self.preview_worker = None
+            preview.deleteLater()
+            self.refresh_selection()
+
+    def confirm_restore(self, preview):
+        dialog = QDialog(self)
+        dialog.setAttribute(Qt.WA_WindowPropagation)
+        dialog.setObjectName('cycleConfirmation')
+        dialog.setWindowTitle('Restore Initial Setpoints')
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(QLabel(f'{self.context.machine.display_name} · {self.mode}'))
+        table = QTableWidget(len(preview.pending), 5, dialog)
+        table.setHorizontalHeaderLabels(('Supply', 'Initial (A)', 'Setpoint (A)', 'Readback (A)', 'Status'))
+        table.setEditTriggers(QTableWidget.NoEditTriggers)
+        table.verticalHeader().hide()
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
+        layout.addWidget(table)
+        buttons = QDialogButtonBox(QDialogButtonBox.Cancel, parent=dialog)
+        apply = buttons.addButton('Restore Selected', QDialogButtonBox.AcceptRole)
+        apply.setEnabled(False)
+        apply.setAutoDefault(False)
+        buttons.button(QDialogButtonBox.Cancel).setDefault(True)
+        buttons.rejected.connect(dialog.reject)
+        buttons.accepted.connect(dialog.accept)
+        candidates = {}
+        for row, (pv, supply) in enumerate(preview.pending.items()):
+            names = [m.name for m in supply.magnets]
+            item = QTableWidgetItem(', '.join(names))
+            item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            reading = preview.readings.get(pv)
+            status = self.table.item(self.rows[names[0]], STATUS_COLUMN).toolTip()
+            if reading is not None:
+                item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+                item.setCheckState(Qt.Unchecked)
+                candidates[pv] = item
+            else:
+                status = preview.errors.get(pv, 'Readback unavailable')
+            table.setItem(row, 0, item)
+            values = [f'{supply.initial:.9g}', EMPTY, EMPTY]
+            if reading is not None:
+                values[1:] = [f'{v:.9g}' for v in reading]
+            for column, value in enumerate([*values, status], 1):
+                cell = QTableWidgetItem(value)
+                cell.setToolTip(value)
+                table.setItem(row, column, cell)
+        table.itemChanged.connect(lambda: apply.setEnabled(
+            any(item.checkState() == Qt.Checked for item in candidates.values())))
+        layout.addWidget(buttons)
+        dialog.resize(850, 340)
+        accepted = dialog.exec_() == QDialog.Accepted
+        selected = [pv for pv, item in candidates.items() if item.checkState() == Qt.Checked]
+        dialog.deleteLater()
+        return selected if accepted else []
 
     def set_running(self, running):
         self.parameters.setEnabled(not running)
@@ -751,6 +930,12 @@ class CycleWindow(QMainWindow):
 
     def update_row(self, name, initial, setpoint, readback, status):
         row = self.rows[name]
+        if self.worker is not None and self.worker.restore is not None:
+            initial = self.worker.restore[self.magnets[row].set_pv].initial
+            if status == COMPLETE:
+                status = 'Restored manually'
+        elif status == COMPLETE:
+            status = 'Complete · restored'
         for col, value in enumerate((initial, setpoint, readback), UPPER_COLUMN + 1):
             self.table.item(row, col).setText(f'{value:.6g}')
         self.set_row_status(row, status)
@@ -763,13 +948,20 @@ class CycleWindow(QMainWindow):
 
     def finished_message(self, message):
         self.status.setText(message)
-        for m in self.selected:
+        for m in self.worker.magnets:
             row = self.rows[m.name]
-            if self.table.item(row, STATUS_COLUMN).text() != COMPLETE:
+            if m.set_pv not in self.worker.completed and m.set_pv not in self.worker.failures:
                 self.set_row_status(row, 'Stopped')
 
     def worker_finished(self):
-        self.worker.deleteLater()
+        worker = self.worker
+        for group in group_magnets(worker.magnets):
+            pv = group[0].set_pv
+            if worker.restore is None and pv in worker.attempted:
+                self.pending[pv] = PendingRestore(tuple(group), worker.initials[pv], worker.parameters)
+            if pv in worker.completed and (worker.restore is not None or pv in worker.attempted):
+                self.pending.pop(pv, None)
+        worker.deleteLater()
         self.worker = None
         self.set_running(False)
 
@@ -778,6 +970,9 @@ class CycleWindow(QMainWindow):
             self.stop_cycle()
             event.ignore()
             self.status.setText('Stopping. Close the window once the run has stopped.')
+        elif self.preview_worker is not None:
+            self.preview_worker.requestInterruption()
+            event.ignore()
         else:
             event.accept()
 
