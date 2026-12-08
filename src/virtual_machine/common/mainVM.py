@@ -913,7 +913,8 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
             current_session = self._session and self._observation.get("session") == self._session
             frame_state = frame.get("input_state") if current_session and frame.get("session") == self._session else None
             available = self.tracking_panel.refresh(state, self._observation.get("phase"),
-                                                    running=self._is_running("vm"), frame_state=frame_state)
+                                                    running=self._is_running("vm"), frame_state=frame_state,
+                                                    tracking_selected=self.beam_source_combo.currentData() == "tracking")
             if self.beam_source_combo.currentData() == "tracking":
                 can_apply = editable and available and self._is_running("vm")
         self.apply_beam_source_button.setEnabled(can_apply)

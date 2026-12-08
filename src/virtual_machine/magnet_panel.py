@@ -235,7 +235,7 @@ class MagnetPanel(QWidget):
         self._render()
 
     def select(self, element):
-        magnet = next((m for m in self.magnets if m.element_id == element['name']), None)
+        magnet = next((m for m in self.magnets if m.element_id == element['name']), None) if element else None
         changed = magnet != self.selected
         self.selected = magnet
         if changed and magnet:
@@ -345,17 +345,22 @@ class MagnetPanel(QWidget):
             self.message.setText('PV disconnected · Start the VM IOC to edit.' if not connected
                                  else 'Start the VM simulation to edit this magnet.')
         self.apply_button.setEnabled(bool(editable and valid and not self.controller.pending))
-        self.set_baseline_button.setEnabled(bool(self.enabled_session and not self.busy and
-            not self.controller.pending and self.result and self.result.get('input_state') and
-            self.status.get('phase') == 'Ready' and self.status.get('result_version') == self._context_version))
+        can_capture = bool(
+            self.enabled_session and not self.busy and self.result and self.result.get('input_state')
+            and self.status.get('phase') == 'Ready'
+            and self.status.get('session') == self.result.get('session')
+            and self.status.get('calculation') == self.result.get('calculation')
+            and self.status.get('result_version') == self.result.get('input_version') == self._context_version
+        )
+        self.set_baseline_button.setEnabled(can_capture and not self.controller.pending)
         self.restore_button.setEnabled(bool(self.enabled_session and self.compatible and not self.busy and not self.controller.pending))
         self.show_baseline.setEnabled(self.compatible)
         self.cancel_button.setEnabled(self.busy)
-        self.set_baseline_button.setVisible(self.set_baseline_button.isEnabled())
+        self.set_baseline_button.setVisible(can_capture)
         for widget in (self.show_baseline, self.restore_button, self.baseline_label):
             widget.setVisible(self.baseline is not None)
         self.cancel_button.setVisible(self.busy)
-        self.baseline_bar.setVisible(self.baseline is not None or self.set_baseline_button.isEnabled() or self.busy)
+        self.baseline_bar.setVisible(self.baseline is not None or can_capture or self.busy)
         self.baseline_label.setText('Baseline active' if self.compatible else 'Baseline incompatible' if self.baseline else 'No baseline')
 
     def _start(self, name, function):

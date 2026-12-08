@@ -39,6 +39,19 @@ class WorkbenchGuiTests(unittest.TestCase):
         self.addCleanup(self.app.processEvents)
         return window
 
+    def offline_observations(self, window):
+        window._executor.shutdown(wait=True)
+        window._executor = Mock()
+        window._executor.submit.return_value = Future()
+        self.addCleanup(window.processes.clear)
+
+        def refresh(state, version, status, result):
+            window._read_future = Future()
+            window._read_future.set_result((state, version, status, result))
+            window._refresh_process_state()
+            self.assertIsNone(window._read_error)
+        return refresh
+
     def test_both_machines_layout_themes_and_handoff(self):
         for machine in ('half', 'irfel'):
             window = self.make_window(machine)
@@ -231,6 +244,112 @@ class WorkbenchGuiTests(unittest.TestCase):
         self.assertIn('Last Successful Result', window.result_status.text())
         self.assertTrue(window.log_toggle.isChecked())
         window.processes.clear()
+
+    def test_filter_adjust_qt02_and_keep_screen_across_lattice_changes(self):
+        from half_linac.src.virtual_machine.beam_source import bootstrap_runtime_state
+        from half_linac.src.virtual_machine.workbench_data import input_version, occurrences
+
+        window = self.make_window()
+        refresh = self.offline_observations(window)
+        state = bootstrap_runtime_state(window.runtime)
+        state['usedline'] = ['W00', 'QT02', 'L2', 'L2', 'PRF08', 'PRF08']
+        def frame(number):
+            elements = occurrences(state)
+            screens = {str(e['index']): dict(name=e['name'], s=e['s'], image=[[0]],
+                                               extent=[-1, 1, -1, 1], sx=0, sy=0, cx=0, cy=0)
+                       for e in elements if e['kind'] == 'WATCH'}
+            return dict(session='offline', calculation=number, input_version=input_version(state),
+                        elements=elements, curves={}, screens=screens)
+
+        refresh(state, input_version(state), {}, frame(1))
+        self.assertEqual(window.device_scope.currentText(), 'Adjustable')
+        self.assertFalse(window.devices.topLevelItem(1).isHidden())
+        self.assertTrue(window.devices.topLevelItem(4).isHidden())
+        window.device_scope.setCurrentText('Diagnostics')
+        window.device_search.setText('prf08')
+        self.assertTrue(window.devices.topLevelItem(1).isHidden())
+        self.assertFalse(window.devices.topLevelItem(4).isHidden())
+        self.assertEqual(window.device_count.text(), '2 shown / 6 lattice elements')
+        window.screen_choice.setCurrentIndex(window.screen_choice.findText('PRF08 #2'))
+        window._beamline_select(1)
+        self.assertEqual(window.magnet_panel.selected.element_id, 'QT02')
+        self.assertEqual(window.curve_choice.currentText(), 'Twiss')
+        self.assertEqual(window.screen_choice.currentText(), 'PRF08 #2')
+        self.assertEqual(window.screen_projection.currentText(), 'X–Y')
+        self.assertFalse(window.screen_plot.canvas.isHidden())
+        self.assertIn('X 0 · Y 0', window.screen_metrics.text())
+        window.beamline.zoom_selection()
+        limits = window.beamline.ax.get_xlim()
+        state['lattice']['QT02']['K1'] = '1.1'
+        refresh(state, input_version(state), {}, frame(2))
+        self.assertEqual(window._selected_index, 1)
+        self.assertEqual(window.beamline.ax.get_xlim(), limits)
+        self.assertEqual(window.screen_choice.currentData(), '5')
+        window.device_scope.setCurrentText('Diagnostics')
+        self.assertIsNone(window.magnet_panel.selected)
+        window._beamline_select(3)
+        self.assertEqual(window.device_scope.currentText(), 'All elements')
+        self.assertEqual(window._selected_index, 3)
+        self.assertEqual(window.devices.currentItem().text(0), 'L2')
+
+        window.screen_projection.setCurrentText('Time–energy')
+        state['usedline'].insert(0, 'QT02')
+        refresh(state, input_version(state), {}, frame(3))
+        self.assertEqual(window.screen_choice.currentText(), 'PRF08 #2')
+        self.assertEqual(window.screen_choice.currentData(), '6')
+        self.assertEqual(window.screen_projection.currentText(), 'Time–energy')
+        self.assertTrue(window.screen_plot.canvas.isHidden())
+        self.assertIn('No projection output', window.screen_plot.placeholder.text())
+        state['usedline'].pop()
+        replacement = frame(4)
+        replacement['screens']['1'] = dict(name='W00', s=0, error='Disabled')
+        refresh(state, input_version(state), {}, replacement)
+        self.assertEqual(window.screen_choice.currentText(), 'PRF08')
+        self.assertEqual(window.screen_projection.currentText(), 'Time–energy')
+
+    def test_staged_job_and_archived_frame_have_independent_identities(self):
+        window = self.make_window()
+        refresh = self.offline_observations(window)
+        state = dict(lattice={}, usedline=[], control={'bunched_beam': {}})
+        old = dict(session='previous', calculation=4, input_version='old', curves={}, screens={},
+                   completed_at='2026-12-01T19:00:00Z', input_state={'control': {'sdds_beam': {}}})
+        refresh(state, 'a', {}, old)
+        self.assertIn('Last Successful Result', window.result_status.text())
+        self.assertIn('2026-12-02 03:00:00 BJT', window.result_status.text())
+        self.assertIn('SDDS beam', window.result_status.text())
+        self.assertEqual(window.tracking_panel.source_label.text(), 'Configured source')
+        self.assertIn('Generated bunch', window.tracking_panel.active.text())
+        self.assertTrue(window.magnet_panel.baseline_bar.isHidden())
+
+        window._session = 'live'
+        window.processes['vm'] = Mock(poll=Mock(return_value=None))
+        status = dict(session='live', calculation=1, phase='Ready', result_version='a')
+        first = dict(old, session='live', calculation=1, input_version='a', input_state=state)
+        candidate = dict(id='candidate123', settings={})
+        refresh(dict(state, tracking_request=candidate), 'a', status, first)
+        panel = window.tracking_panel
+        self.assertIn('Generated bunch', panel.active.text())
+        self.assertIn('candidat', panel.pending.text())
+        for phase in ('Failed', 'Cancelled'):
+            with patch('half_linac.src.virtual_machine.tracking.panel._read',
+                       return_value=dict(id=candidate['id'], phase=phase, message='Upstream ended')):
+                refresh(state, 'a', status, first)
+                self.assertIn(phase, panel.pending.text())
+                self.assertIn('Generated bunch', panel.active.text())
+                self.assertIn('Run 1', window.result_status.text())
+                self.assertTrue(panel.cancel.isHidden())
+
+        active = dict(state, tracking_beam=candidate)
+        second = dict(first, calculation=2, input_version='b', input_state=active,
+                      stages=[{'name': 'impact_t'}, {'name': 'elegant'}], publication={'screens': True})
+        refresh(active, 'b', dict(status, phase='Calculating'), first)
+        self.assertIn('Generated bunch', panel.active.text())
+        refresh(active, 'b', dict(status, calculation=2, result_version='b'), second)
+        self.assertIn('candidat', panel.active.text())
+        self.assertTrue(panel.pending.isHidden())
+        self.assertIn('Latest Result', window.result_status.text())
+        self.assertIn('IMPACT-T → ELEGANT · candidat', window.result_status.text())
+        self.assertNotIn('Publication incomplete', window.result_status.text())
 
     def test_process_start_failure_exit_and_stop_timeout(self):
         window = self.make_window()

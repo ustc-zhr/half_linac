@@ -122,6 +122,7 @@ class TrackingPanel(QWidget):
             widget.hide()
         self.form.addRow(self.status_widget)
         self.token = None
+        self.last_submitted_id = None
         self.setToolTip("\n".join(a.HANDOFF_NOTE for a in self.adapters.values() if hasattr(a, "HANDOFF_NOTE")))
 
     def browse(self, edit):
@@ -150,7 +151,8 @@ class TrackingPanel(QWidget):
                 stage = self.config["stages"][int(index)]
                 adapter.validate(resolve_settings(stage, settings.get(index)))
         self.save_draft()
-        return submit(self.runtime, settings)
+        self.last_submitted_id = submit(self.runtime, settings)
+        return self.last_submitted_id
 
     def cancel_job(self):
         if self.token:
@@ -165,12 +167,14 @@ class TrackingPanel(QWidget):
                 details.append(adapter.summary(record["settings"].get(index, {})))
         return " · ".join(filter(None, details))
 
-    def refresh(self, state, phase=None, *, running=True, frame_state=None):
+    def refresh(self, state, phase=None, *, running=True, frame_state=None, tracking_selected=False):
         source = frame_state if running and frame_state is not None else state
         self.source_label.setText("Active beam" if running and frame_state is not None else "Configured source")
         active, pending = source.get(ACTIVE), state.get(PENDING)
         tooltip = ""
-        if not source:
+        if tracking_selected and frame_state is None and not active:
+            label = f"{self.config['label']} · {self.config['line']} (selected)"
+        elif not source:
             label = "Waiting for VM state"
         elif active:
             label = self.summary(active)
@@ -192,10 +196,16 @@ class TrackingPanel(QWidget):
         self.active.setText(label)
         self.active.setToolTip(tooltip)
         self.token = pending["id"] if pending else None
+        if not running:
+            self.last_submitted_id = None
+        elif self.token:
+            self.last_submitted_id = self.token
         self.cancel.setVisible(bool(running and pending))
         self.cancel.setEnabled(bool(running and pending))
         status = _read(self.root / "status.json") if running else {}
-        show_job = bool(self.load_error or (running and pending) or status.get("phase") in ("Failed", "Cancelled"))
+        ended = (status.get("phase") in ("Failed", "Cancelled")
+                 and self.last_submitted_id is not None and status.get("id") == self.last_submitted_id)
+        show_job = bool(self.load_error or (running and pending) or ended)
         self.job_label.setVisible(show_job)
         self.pending.setVisible(show_job)
         if self.load_error:
@@ -204,7 +214,7 @@ class TrackingPanel(QWidget):
         if pending:
             message = status.get("message", "") if status.get("id") == self.token else "Queued"
             self.pending.setText(f"{self.summary(pending)} · {message}")
-        elif status.get("phase") in ("Failed", "Cancelled"):
+        elif ended:
             self.pending.setText(f"{status['phase']} · {status['message']}")
         else:
             self.pending.setText("Idle")

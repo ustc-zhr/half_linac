@@ -5,11 +5,19 @@ Virtual Accelerator from Control Room as before. Start softIOC, then the VM.
 `Process Running` describes the IOC supervisor process; it is not a PV readiness
 claim. `Ready` identifies a completed calculation from this GUI session.
 
-Select devices in the searchable list or beamline. The beamline supports mouse
-wheel zoom and toolbar pan/home. Selection identifies a usedline occurrence,
-including repeated elements. Device parameters are read-only. Beam source,
-usedline, segment and error controls are in separate sidebar tabs. A segment
-handoff continues to lock beam-source editing.
+Before startup, **Configured source** and **Lattice preview** show the setup for
+the next run. If a previous result is available, both plots show that run with
+its own source, calculation number and completion time in Beijing time.
+An empty workbench shows **Waiting for first simulation**.
+
+The device list opens on **Adjustable** magnets. Choose **Diagnostics** to find
+configured diagnostic devices, or **All elements** to inspect the whole line.
+Search applies within the chosen filter. Click a symbol on the beamline to
+reveal that occurrence in the list. Scroll to zoom, drag to pan, or use **Fit
+Line** to see the full route. **Expand beamline** gives the schematic more
+room. Compacting it restores the previous split. Model parameters are
+read-only. Select a writable magnet to open its VM editor. Beam source,
+usedline, segment and error controls are in separate tabs.
 
 The screen selector also offers X/Y phase space and time–energy projections for
 new runs. **Export run…** saves the displayed calculation, raw outputs, logs,
@@ -39,8 +47,12 @@ are each loaded once per collection, with no extra tracking or particle analysis
 Changing the plot selection uses the stored snapshot. New parameters become
 available after restarting the updated VM runtime and completing a calculation.
 
-The independent WATCH selector shows coordinate histograms
-and population RMS/centroids in mm. Missing, disabled, ambiguous repeated WATCH,
+The independent WATCH selector keeps the chosen screen and projection across
+magnet adjustments. For example, selecting QT02 displays Twiss while PRF08
+continues to show its X–Y image. The screen follows its name and occurrence
+when lattice indices change. If it leaves the route, the selector prefers the
+first screen with an image. The image view shows population RMS and centroids
+in mm. Missing, disabled, ambiguous repeated WATCH,
 and stale output files have explicit unavailable messages. Twiss is never used
 as a substitute for tracked RMS size.
 
@@ -65,7 +77,11 @@ passes `HALF_VM_SESSION` to its child and never interprets another session as re
 `.vm-workbench/result.json` contains a complete bounded plotting snapshot:
 occurrence-indexed elements, named curves with units, and WATCH histograms and
 statistics. Each snapshot includes the session, calculation and input version.
-The GUI reads it on a worker thread and validates it against status before use.
+The GUI verifies the plotting snapshot against the completed run manifest in a
+worker thread. It can recover the last intact completed frame when the latest
+snapshot is missing or damaged. Older snapshots without a manifest require a
+matching worker status. Only a matching current-session result can appear as
+**Latest Result**.
 These runtime artifacts and generated `.sig` outputs are ignored by Git.
 
 ## Verification

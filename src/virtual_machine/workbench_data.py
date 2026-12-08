@@ -90,7 +90,7 @@ def display_result(directory, status):
                 return dict(frame, archive=str(archived), completed_at=manifest.get('finished_at'),
                             publication=manifest.get('publication', {}))
         elif (status.get('result') and frame.get('session') and frame['session'] == status.get('session')
-                and frame.get('input_version') == status.get('result_version')
+                and frame.get('input_version') and frame['input_version'] == status.get('result_version')
                 and frame['calculation'] <= status.get('calculation', 0)):
             # Legacy frames without a manifest can still be authenticated by their own worker status.
             return dict(frame, completed_at=status.get('completed_at'),

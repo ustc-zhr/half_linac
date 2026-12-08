@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 from datetime import datetime, timezone
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 
@@ -24,6 +25,7 @@ from half_linac.src.shared.tracking.view import (
 )
 from half_linac.src.shared.tracking.export_button import ExportRunButton
 
+from half_linac.src.shared.elegant_backend import build_vm_publish_plan
 from half_linac.src.shared.runtime_state import read_runtime_state
 from half_linac.src.virtual_machine.beam_source import bootstrap_runtime_state
 from half_linac.src.virtual_machine.magnet_panel import MagnetPanel
@@ -177,6 +179,16 @@ class WorkbenchMixin:
         dl = QVBoxLayout(device_page)
         dl.setContentsMargins(10, 10, 10, 10)
         dl.setSpacing(8)
+        self.device_scope = QComboBox()
+        self.device_scope.addItems(['Adjustable', 'Diagnostics', 'All elements'])
+        self.device_scope.setToolTip('Filter lattice elements by VM capability')
+        self._adjustable_names = set()
+        plan = build_vm_publish_plan(self.machine_profile)
+        self._diagnostic_names = {spec.element_id for spec in plan.bpm_specs}
+        for spec in (*plan.watch_image_specs, *plan.watch_rms_specs, *plan.watch_scalar_specs):
+            self._diagnostic_names.add(spec.source_watch_id)
+            if hasattr(spec, 'target_element_id'):
+                self._diagnostic_names.add(spec.target_element_id)
         self.device_search = QLineEdit()
         self.device_search.setPlaceholderText('Search name or type…')
         self.device_search.setClearButtonEnabled(True)
@@ -195,7 +207,10 @@ class WorkbenchMixin:
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
         self.details.setMaximumHeight(150)
-        dl.addWidget(self.device_search)
+        search_row = QHBoxLayout()
+        search_row.addWidget(self.device_scope)
+        search_row.addWidget(self.device_search, 1)
+        dl.addLayout(search_row)
         dl.addWidget(self.device_count)
         dl.addWidget(self.devices, 1)
         self.device_summary = QLabel('Select a device to view its parameters')
@@ -318,13 +333,20 @@ class WorkbenchMixin:
         self.screen_metrics.setWordWrap(True)
         screen_header = QHBoxLayout()
         self.screen_projection = QComboBox()
-        self.screen_projection.addItems(PROJECTIONS)
+        for projection in PROJECTIONS:
+            self.screen_projection.addItem('X–Y' if projection == 'Screen' else projection, projection)
+        self.screen_heading = QLabel('Screen diagnostics')
+        self.screen_heading.setProperty('role', 'cardTitle')
+        self.screen_separator = QLabel('·')
+        screen_header.addWidget(self.screen_heading)
+
         self.screen_choice.setToolTip('Screen / diagnostic location')
         for combo, length in ((self.screen_choice, 5), (self.screen_projection, 10)):
             combo.setMinimumContentsLength(length)
             combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         screen_header.addWidget(self.screen_choice, 1)
-        screen_header.addWidget(self.screen_projection, 2)
+        screen_header.addWidget(self.screen_separator)
+        screen_header.addWidget(self.screen_projection, 1)
         sl.addLayout(screen_header)
         sl.addWidget(self.screen_plot, 1)
         sl.addWidget(self.screen_metrics)
@@ -374,6 +396,7 @@ class WorkbenchMixin:
             height = min(height, int(available.height() * 0.90))
         self.resize(width, height)
         self.setWindowTitle(f'{self.machine_profile.machine.display_name} VM Workbench')
+        self.device_scope.currentTextChanged.connect(self._filter_devices)
         self.device_search.textChanged.connect(self._filter_devices)
         self.devices.currentItemChanged.connect(self._select_device)
         self.curve_choice.currentTextChanged.connect(self._draw_curve)
@@ -440,17 +463,26 @@ class WorkbenchMixin:
         self.log_toggle.setText('Hide Log' if checked else 'Show Log')
 
     def _filter_devices(self):
-        text = self.device_search.text().lower()
+        text = self.device_search.text().strip().casefold()
+        names = {'Adjustable': self._adjustable_names, 'Diagnostics': self._diagnostic_names}.get(self.device_scope.currentText())
         visible = 0
         for i in range(self.devices.topLevelItemCount()):
             item = self.devices.topLevelItem(i)
-            item.setHidden(text not in (item.text(0) + ' ' + item.text(1)).lower())
+            category_matches = names is None or item.text(0) in names
+            item.setHidden(not category_matches or text not in (item.text(0) + ' ' + item.text(1)).casefold())
             visible += not item.isHidden()
         total = self.devices.topLevelItemCount()
-        self.device_count.setText(f'{visible} / {total} devices' if text else f'{total} devices')
+        if self.devices.currentItem() and self.devices.currentItem().isHidden():
+            self.devices.setCurrentItem(None)
+        self.device_count.setText(f'{visible} shown / {total} lattice elements')
 
     def _select_device(self, current, previous=None):
         if current is None:
+            self._selected_index = None
+            self.device_summary.setText('Select a device to view its parameters')
+            self.magnet_panel.select(None)
+            self._draw_curve()
+            self._draw_beamline()
             self.details.clear()
             self.details_toggle.setChecked(False)
             self.details_toggle.setEnabled(False)
@@ -466,7 +498,10 @@ class WorkbenchMixin:
 
     def _beamline_select(self, index):
         item = self.devices.topLevelItem(index)
-        self.device_search.clear()
+        if item.isHidden():
+            self.device_scope.setCurrentText('All elements')
+            if item.isHidden():
+                self.device_search.clear()
         self.devices.setCurrentItem(item)
         self.devices.scrollToItem(item)
 
@@ -510,7 +545,12 @@ class WorkbenchMixin:
             return
         draw_curve(ax, name, data)
         if self._selected_index is not None and self._selected_index < len(self._elements):
-            ax.axvline(self._elements[self._selected_index]['s'], color='#b79964', linestyle=':')
+            name_at_selection = self._elements[self._selected_index]['name']
+            ordinal = sum(element['name'] == name_at_selection for element in self._elements[:self._selected_index])
+            positions = [element['s'] for element in self._result.get('elements', [])
+                         if element['name'] == name_at_selection]
+            if ordinal < len(positions):
+                ax.axvline(positions[ordinal], color='#b79964', linestyle=':')
         if hasattr(self, 'magnet_panel'):
             baseline = self.magnet_panel.baseline_curve(name)
             if baseline and 'error' not in baseline:
@@ -520,11 +560,45 @@ class WorkbenchMixin:
         self.curve_plot.toolbar.push_current()
         self.curve_plot.theme(self.current_theme == 'dark')
 
+    def _set_result_screens(self, result):
+        # Result keys are lattice indices. An inserted element can move a screen to another key.
+        previous = self.screen_choice.currentData(Qt.UserRole + 1)
+        screens = result['screens']
+        occurrences_by_key = {}
+        counts = Counter()
+        for element in result.get('elements', []):
+            name = element['name']
+            counts[name] += 1
+            occurrences_by_key[str(element['index'])] = counts[name]
+        fallback_counts = Counter()
+        self.screen_choice.blockSignals(True)
+        self.screen_choice.clear()
+        preferred = available = -1
+        for index, (key, screen) in enumerate(screens.items()):
+            name = screen['name']
+            fallback_counts[name] += 1
+            occurrence = occurrences_by_key.get(key, fallback_counts[name])
+            label = f'{name} #{occurrence}' if counts[name] > 1 or occurrence > 1 else name
+            self.screen_choice.addItem(label, key)
+            identity = (name, occurrence)
+            self.screen_choice.setItemData(index, identity, Qt.UserRole + 1)
+            self.screen_choice.setItemData(index, f"{label} · {screen['s']:.3f} m", Qt.ToolTipRole)
+            if identity == previous:
+                preferred = index
+            if available < 0 and 'image' in screen:
+                available = index
+        self.screen_choice.setCurrentIndex(preferred if preferred >= 0 else max(available, 0))
+        self.screen_choice.blockSignals(False)
+
     def _draw_screen(self, *args):
         ax = self.screen_plot.ax
         ax.clear()
         screen = (self._result or {}).get('screens', {}).get(self.screen_choice.currentData(), {})
-        projection = self.screen_projection.currentText()
+        has_screens = self.screen_choice.count() > 0
+        self.screen_heading.setVisible(not has_screens)
+        for widget in (self.screen_choice, self.screen_separator, self.screen_projection):
+            widget.setVisible(has_screens)
+        projection = self.screen_projection.currentData()
         if projection in PROFILE_AXES:
             available = PROFILE_AXES[projection] in screen.get('beam_profiles', {})
             reason = screen.get('error', 'No saved profile for this run')
@@ -599,18 +673,7 @@ class WorkbenchMixin:
                 self._observation = status if status.get('session') == self._session and self._session else {}
                 if result is not None and result != self._result:
                     self._result = result
-                    selected = self.screen_choice.currentData()
-                    self.screen_choice.blockSignals(True)
-                    self.screen_choice.clear()
-                    for key, screen in result['screens'].items():
-                        self.screen_choice.addItem(f"{screen['name']} · {screen['s']:.3f} m", key)
-                    index = self.screen_choice.findData(selected)
-                    if index < 0:
-                        available = next((key for key, screen in result['screens'].items()
-                                          if 'image' in screen), None)
-                        index = self.screen_choice.findData(available)
-                    self.screen_choice.setCurrentIndex(max(index, 0))
-                    self.screen_choice.blockSignals(False)
+                    self._set_result_screens(result)
                     self._draw_curve()
                     self._draw_screen()
             except Exception as exc:
@@ -673,6 +736,10 @@ class WorkbenchMixin:
             self.magnet_panel.refresh(self._model_state, status, self._result,
                 ioc and vm and bool(self._session) and status.get('session') == self._session
                 and not self._stopping and not self._is_running('vm_config') and not self._read_error)
+            adjustable = {magnet.element_id for magnet in self.magnet_panel.magnets}
+            if adjustable != self._adjustable_names:
+                self._adjustable_names = adjustable
+                self._filter_devices()
         error = self._read_error or status.get('error') or self._process_failures.get('vm') or self._process_failures.get('softioc')
         self.frame_error.setText(str(error or ''))
         if error and error != self._last_error:
