@@ -24,6 +24,7 @@ from .types import (
     FinitePoolSpec,
     InfoBAXConfig,
     InsufficientDataError,
+    NumericalFailure,
     PointObservation,
     PoolExhaustedError,
     QuerySuggestion,
@@ -34,6 +35,7 @@ from .types import (
 MODEL_IMPLEMENTATION_VERSION = "finite-pool-models-v2"
 ICT1_CHECKPOINT_SCHEMA = "half_infobax_checkpoint_v3"
 ICT1_IMPLEMENTATION_VERSION = "finite-pool-ict1-v1"
+EIG_ROUNDOFF_TOLERANCE_NATS = 1e-12
 
 
 def stable_seed(*values: object) -> int:
@@ -173,8 +175,8 @@ class InfoBAXCore:
             factory = TransportMomentGP
         return factory(self.pool, self.config).fit(self._observations)
 
-    def propose(self, *, check=None) -> QuerySuggestion:
-        """Return the next unique initial-design or InfoBAX query."""
+    def propose(self, *, check=None, seed=None) -> QuerySuggestion:
+        """Return a query; an explicit seed permits an independent offline review."""
 
         if not self.available_indices:
             raise PoolExhaustedError("finite query pool is exhausted")
@@ -185,9 +187,10 @@ class InfoBAXCore:
         posterior = self._posterior()
         algorithm = BeamEmittanceAlgorithm(self.pool, constrain_ict1=self.ict1 is not None)
         active_step = len(self._observations) - self.config.initial_actions + 1
-        seed = stable_seed(
-            "acquisition", self.config.seed, self.model, "infobax", active_step
-        )
+        if seed is None:
+            seed = stable_seed(
+                "acquisition", self.config.seed, self.model, "infobax", active_step
+            )
         estimator_options = {}
         if self.ict1 is not None:
             estimator_options = {
@@ -197,12 +200,16 @@ class InfoBAXCore:
         estimator = InfoBAXEstimator(posterior, algorithm, self.config, seed=seed, **estimator_options)
         selected, diagnostics = (estimator.select(self.available_indices) if check is None
                                  else estimator.select(self.available_indices, check=check))
+        if not np.isfinite(selected.raw_eig_nats) or any(
+            not np.isfinite(item.raw_eig_nats) for item in diagnostics
+        ):
+            raise NumericalFailure("non-finite EIG estimate")
         negative_fraction = float(
             np.mean([item.negative_estimate for item in diagnostics])
         )
         status = (
             "degraded_negative_eig"
-            if selected.raw_eig_nats < 0.0
+            if selected.raw_eig_nats < -EIG_ROUNDOFF_TOLERANCE_NATS
             else "ready"
         )
         return self._suggestion(
@@ -257,8 +264,8 @@ class InfoBAXCore:
                 f"missing queries {missing}"
             )
 
-    def recommend(self) -> RecommendationResult:
-        """Summarize posterior optimum probabilities without performing I/O."""
+    def recommend(self, *, seed=None) -> RecommendationResult:
+        """Summarize the optimum, optionally with an independent sampling seed."""
 
         self._require_initial_design()
         posterior = self._posterior()
@@ -266,13 +273,15 @@ class InfoBAXCore:
         active_step = len(self._observations) - self.config.initial_actions
         samples = posterior.sample(
             self.config.summary_samples,
-            stable_seed("summary", self.config.seed, self.model, active_step),
+            stable_seed("summary", self.config.seed, self.model, active_step) if seed is None else seed,
         )
         ict1_samples = None
         if self.ict1 is not None:
             ict1_posterior = fit_ict1_posterior(self.pool, self.ict1, self.ict1_observations)
             ict1_samples = ict1_posterior.sample(
-                self.config.summary_samples, stable_seed("ict1_summary", self.config.seed, self.model, active_step),
+                self.config.summary_samples,
+                (stable_seed("ict1_summary", self.config.seed, self.model, active_step)
+                 if seed is None else stable_seed("ict1_summary_review", seed)),
             )
         summary = algorithm.summarize(
             samples,

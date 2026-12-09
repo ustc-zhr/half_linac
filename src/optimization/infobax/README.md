@@ -26,14 +26,25 @@ beam-size variance in mm². Observations are single-point variances in mm².
 
 The first six default queries are a deterministic farthest-point design.
 Subsequent queries maximize raw InfoBAX EIG using 24 stratified-normal
-fantasies and 512 joint posterior samples. Negative EIG is preserved and
-reported as `degraded_negative_eig`. Recommendations use 1024 joint samples
+fantasies and 512 joint posterior samples. Raw negative EIG is preserved;
+only values below -1e-12 nats are reported as `degraded_negative_eig`.
+Non-finite EIG raises a numerical failure. Recommendations use 1024 joint samples
 and the frozen `best_valid` policy; if the explicit INVALID probability is at
 least 0.5, no candidate is recommended.
 
 Checkpoints contain only schema/version identifiers, the pool fingerprint,
 configuration, and ordered observations. Derived posterior matrices are
 recomputed after restore.
+
+The emittance workflow treats all remaining EIG values within ±1e-12 nats
+as zero. It enters the existing full verification scan early only if the
+recommended candidate has at least 99% best/physical/ICT1-feasible probability
+(when ICT1 is enabled), and an independent seeded review confirms both zero
+gain and the same qualified recommendation. Otherwise the existing query
+budget applies; a materially negative review still blocks execution. The
+workflow saves the original and review diagnostics in optional `last_decision`
+metadata (`zero_eig_v1`); older archives without it remain readable. This does
+not change the emittance improvement test or automatically apply a recommendation.
 
 ## Evidence and boundary
 

@@ -1,6 +1,7 @@
 """Offline tests for new camera statistics, approval boundaries and recovery."""
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -12,6 +13,8 @@ from repo_bootstrap import ensure_repo_import_path
 ensure_repo_import_path(__file__)
 import numpy as np
 from half_linac.src.optimization.infobax import InfoBAXCore, InfoBAXConfig, PointObservation, CheckpointError
+from half_linac.src.optimization.infobax.acquisition import InfoBAXEstimator
+from half_linac.src.optimization.infobax.types import EIGDiagnostic, ConstrainedRecommendation
 from half_linac.src.apps.emit_measure.infobax_camera import CameraSettings, CameraPointAcquirer
 from half_linac.src.apps.emit_measure.infobax_session import PointMeasurement
 from half_linac.src.apps.emit_measure.infobax_machine import FakeInfoBAXMachine, HalfRealInfoBAXMachine, camera_contract
@@ -148,6 +151,136 @@ class WorkflowTests(unittest.TestCase):
     def workflow(self, **kwargs):
         return InfoBAXWorkflow(self.cfg,self.machine,self.directory.name,
             approve=kwargs.pop("approve",lambda request,check:True),numerical_config=NUMERICAL,**kwargs)
+
+    @staticmethod
+    def zero_select(estimator, candidates, *, check=None):
+        if check is not None:
+            check()
+        rows = tuple(EIGDiagnostic(i, -1.18e-16, 0., 0., 0., 0., 0., True)
+                     for i in candidates)
+        return rows[0], rows
+
+    @staticmethod
+    def clear_summary(core, *, seed=None):
+        count = core.pool.candidate_count
+        return ConstrainedRecommendation(
+            recommended_candidate_index=0, recommended_candidate_id=core.pool.candidate_ids[0],
+            best_probabilities=(1.,) + (0.,)*(count-1), invalid_output_probability=0.,
+            all_candidates_physical_probability=1., candidate_physical_probabilities=(1.,)*count,
+            entropy_nats=0., sample_count=64, status="ready", no_feasible_probability=0.,
+            ict1_feasibility_probabilities=(1.,)*count)
+
+    def test_zero_gain_review_enters_verification_and_restores(self):
+        self.cfg=config(active_queries=5)
+        self.machine=FakeInfoBAXMachine(self.cfg)
+        seeds=[]
+        def select(estimator, candidates, **kwargs):
+            seeds.append(estimator.seed)
+            return self.zero_select(estimator, candidates, **kwargs)
+        with patch.object(InfoBAXEstimator, "select", select), \
+             patch.object(InfoBAXCore, "recommend", self.clear_summary):
+            w=self.workflow(); initial=self.machine.snapshot(); result=w.run()
+        self.assertEqual(result["status"], "completed", result["error"])
+        self.assertEqual(len(seeds), 2)
+        self.assertNotEqual(seeds[0], seeds[1])
+        self.assertEqual(len(w.verification), 5)
+        self.assertFalse(any(r["phase"] == "active" for r in w.records))
+        self.assertEqual(self.machine.snapshot(), initial)
+        self.assertEqual(result["restoration_status"], "succeeded")
+        decision=json.loads(w.path.read_text())["last_decision"]
+        self.assertEqual(decision["reason"], "zero_eig_converged")
+        self.assertEqual(decision["suggestion"]["raw_eig_nats"], -1.18e-16)
+        loaded=InfoBAXWorkflow.load(self.cfg,self.machine,self.directory.name)
+        self.assertEqual(loaded.last_decision, decision)
+        legacy=json.loads(w.path.read_text()); legacy.pop("last_decision")
+        w.path.write_text(json.dumps(legacy))
+        self.assertIsNone(InfoBAXWorkflow.load(self.cfg,self.machine,self.directory.name).last_decision)
+
+    def test_material_negative_eig_is_recorded_before_stopping(self):
+        self.cfg=config(active_queries=5); self.machine=FakeInfoBAXMachine(self.cfg)
+        def select(estimator, candidates, **kwargs):
+            _, rows=self.zero_select(estimator,candidates,**kwargs)
+            rows=tuple(replace(r,raw_eig_nats=-.01) for r in rows)
+            return rows[0], rows
+        with patch.object(InfoBAXEstimator, "select", select):
+            w=self.workflow(); result=w.run()
+        self.assertEqual(result["status"], "degraded_negative_eig")
+        self.assertEqual(result["restoration_status"], "succeeded")
+        self.assertFalse(any(r["phase"] == "active" for r in w.records))
+        self.assertEqual(w.verification, [])
+        decision=json.loads(w.path.read_text())["last_decision"]
+        self.assertEqual(decision["reason"], "degraded_negative_eig")
+        self.assertEqual(decision["suggestion"]["raw_eig_nats"], -.01)
+
+    def test_zero_gain_requires_clear_feasible_consistent_recommendations(self):
+        for mode in ("uncertain", "nonphysical", "low_charge", "different_review"):
+            with self.subTest(mode=mode), TemporaryDirectory() as directory:
+                cfg=config(active_queries=2); machine=FakeInfoBAXMachine(cfg)
+                def recommend(core, *, seed=None):
+                    result=self.clear_summary(core)
+                    if mode == "uncertain":
+                        return replace(result, best_probabilities=(.6,.4,0.,0.,0.))
+                    if mode == "nonphysical":
+                        return replace(result, candidate_physical_probabilities=(.8,1.,1.,1.,1.))
+                    if mode == "low_charge":
+                        return replace(result, ict1_feasibility_probabilities=(.8,1.,1.,1.,1.))
+                    if seed is not None:
+                        return replace(result, recommended_candidate_index=1,
+                                       recommended_candidate_id=core.pool.candidate_ids[1],
+                                       best_probabilities=(0.,1.,0.,0.,0.))
+                    return result
+                with patch.object(InfoBAXEstimator, "select", self.zero_select), \
+                     patch.object(InfoBAXCore, "recommend", recommend):
+                    w=InfoBAXWorkflow(cfg,machine,directory,automatic_measurements=True,
+                                      numerical_config=NUMERICAL)
+                    result=w.run()
+                self.assertEqual(result["status"], "completed", result["error"])
+                self.assertEqual(sum(r["phase"] == "active" for r in w.records), 2)
+                self.assertEqual(w.last_decision["reason"], "zero_eig_unconfirmed")
+
+    def test_positive_review_gain_continues_and_negative_review_blocks(self):
+        for review_gain in (.01, -.01):
+            with self.subTest(review_gain=review_gain), TemporaryDirectory() as directory:
+                cfg=config(active_queries=1); machine=FakeInfoBAXMachine(cfg); calls=[]
+                def select(estimator, candidates, **kwargs):
+                    calls.append(estimator.seed)
+                    selected, rows=self.zero_select(estimator,candidates,**kwargs)
+                    if len(calls) == 2:
+                        rows=tuple(replace(r,raw_eig_nats=review_gain) for r in rows)
+                    return rows[0], rows
+                with patch.object(InfoBAXEstimator, "select", select), \
+                     patch.object(InfoBAXCore, "recommend", self.clear_summary):
+                    w=InfoBAXWorkflow(cfg,machine,directory,automatic_measurements=True,
+                                      numerical_config=NUMERICAL)
+                    result=w.run()
+                self.assertEqual(result["restoration_status"], "succeeded")
+                if review_gain > 0:
+                    self.assertEqual(result["status"], "completed", result["error"])
+                    self.assertEqual(sum(r["phase"] == "active" for r in w.records), 1)
+                else:
+                    self.assertEqual(result["status"], "degraded_negative_eig")
+                    self.assertEqual(w.verification, [])
+                    self.assertEqual(w.last_decision["review_suggestion"]["raw_eig_nats"], -.01)
+
+    def test_pause_after_convergence_resumes_verification_without_more_queries(self):
+        self.cfg=config(active_queries=5); self.machine=FakeInfoBAXMachine(self.cfg)
+        w=None
+        def approve(request, check):
+            if request["phase"] == "verification":
+                w.request_pause(); check()
+            return True
+        with patch.object(InfoBAXEstimator, "select", self.zero_select), \
+             patch.object(InfoBAXCore, "recommend", self.clear_summary):
+            w=self.workflow(approve=approve); result=w.run()
+        self.assertEqual(result["status"], "paused")
+        self.assertEqual(w.verification, [])
+        loaded=InfoBAXWorkflow.load(self.cfg,self.machine,self.directory.name,
+                                   automatic_measurements=True)
+        with patch.object(InfoBAXCore, "propose", side_effect=AssertionError("extra query")):
+            result=loaded.run()
+        self.assertEqual(result["status"], "completed", result["error"])
+        self.assertEqual(len(loaded.verification), 5)
+        self.assertEqual(result["restoration_status"], "succeeded")
 
     def test_baseline_initialization_verification_restore_and_explicit_application(self):
         requests=[]

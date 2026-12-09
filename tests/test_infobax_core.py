@@ -23,6 +23,7 @@ from half_linac.src.optimization.infobax import (  # noqa: E402
     FinitePoolSpec,
     InfoBAXConfig,
     InfoBAXCore,
+    NumericalFailure,
     InsufficientDataError,
     PointObservation,
     PoolExhaustedError,
@@ -159,8 +160,44 @@ class GoldenBaselineTests(unittest.TestCase):
         self.assertEqual(first.recommend(), second.recommend())
         self.assertEqual(first.propose(), second.propose())
 
+    def test_independent_review_does_not_change_default_sampling_or_checkpoint(self):
+        core = self.populated_core()
+        checkpoint = core.to_checkpoint()
+        recommendation = core.recommend()
+        suggestion = core.propose()
+        self.assertEqual(core.recommend(seed=12345), core.recommend(seed=12345))
+        self.assertEqual(core.propose(seed=12345), core.propose(seed=12345))
+        self.assertEqual(core.to_checkpoint(), checkpoint)
+        self.assertEqual(core.recommend(), recommendation)
+        self.assertEqual(core.propose(), suggestion)
+
 
 class LifecycleTests(unittest.TestCase):
+    def test_eig_roundoff_is_preserved_without_degrading(self):
+        core = InfoBAXCore(small_pool(), InfoBAXConfig(initial_actions=1))
+        first = core.propose()
+        core.observe(PointObservation(first.query_index, 2.0, .1))
+        for value, status in ((-1.18e-16, "ready"), (-1e-12, "ready"),
+                              (0., "ready"), (1e-12, "ready"),
+                              (-1.01e-12, "degraded_negative_eig")):
+            with self.subTest(value=value):
+                rows = tuple(diagnostic(i, value) for i in core.available_indices)
+                with patch.object(InfoBAXEstimator, "select", return_value=(rows[0], rows)):
+                    suggestion = core.propose()
+                self.assertEqual(suggestion.status, status)
+                self.assertEqual(suggestion.raw_eig_nats, value)
+                self.assertEqual(suggestion.diagnostics, rows)
+
+    def test_nonfinite_eig_cannot_be_hidden_by_a_valid_selected_query(self):
+        core = InfoBAXCore(small_pool(), InfoBAXConfig(initial_actions=1))
+        core.observe(PointObservation(core.propose().query_index, 2.0, .1))
+        for value in (float("nan"), float("inf"), -float("inf")):
+            rows = (diagnostic(core.available_indices[0], .1),
+                    diagnostic(core.available_indices[1], value))
+            with patch.object(InfoBAXEstimator, "select", return_value=(rows[0], rows)):
+                with self.assertRaises(NumericalFailure):
+                    core.propose()
+
     def test_initial_design_is_unique_and_observed_queries_are_never_repeated(self):
         pool = small_pool(candidate_count=3)
         core = InfoBAXCore(pool, InfoBAXConfig(initial_actions=6))

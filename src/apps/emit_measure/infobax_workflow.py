@@ -20,6 +20,7 @@ from scipy.stats import qmc
 from half_linac.src.optimization.infobax import (
     FinitePoolSpec, ICT1Observation, InfoBAXCore, InfoBAXConfig, PointObservation,
 )
+from half_linac.src.optimization.infobax.core import EIG_ROUNDOFF_TOLERANCE_NATS, stable_seed
 from half_linac.src.shared.beam_matrix import (
     DEFAULT_MAX_CONDITION_NUMBER,
 )
@@ -206,6 +207,7 @@ class InfoBAXWorkflow:
         self.core, self.recommendation = None, None
         self.baseline_fit, self.verification_fit = None, None
         self.confirmed = False
+        self.last_decision = None
         self.elapsed_seconds = 0.0
         self._content = None
         self._started = None
@@ -247,6 +249,7 @@ class InfoBAXWorkflow:
                 "baseline_fit": self.baseline_fit, "verification_fit": self.verification_fit,
                 "scan_results": self.scan_results,
                 "confirmed": self.confirmed, "status": self.status, "error": self.error,
+                "last_decision": self.last_decision,
                 "restoration_status": self.restoration_status,
                 "elapsed_seconds": self.elapsed(),
                 "cost": {"attempted_points": len(self.records),
@@ -506,6 +509,73 @@ class InfoBAXWorkflow:
         return {"normalized_emittance_mm_mrad":value,"standard_error_mm_mrad":None,
                 "status":"valid","source":"existing_scan","archive":result.get("archive")}
 
+    def _all_eig_zero(self, suggestion):
+        return (suggestion.phase == "infobax" and suggestion.status == "ready"
+                and bool(suggestion.diagnostics)
+                and {row.query_index for row in suggestion.diagnostics} == set(self.core.available_indices)
+                and all(abs(row.raw_eig_nats) <= EIG_ROUNDOFF_TOLERANCE_NATS
+                        for row in suggestion.diagnostics))
+
+    @staticmethod
+    def _clear_recommendation(recommendation):
+        candidate = recommendation.recommended_candidate_index
+        return (recommendation.status == "ready" and candidate is not None
+                and recommendation.best_probabilities[candidate] >= .99
+                and recommendation.candidate_physical_probabilities[candidate] >= .99
+                and (not hasattr(recommendation, "ict1_feasibility_probabilities")
+                     or recommendation.ict1_feasibility_probabilities[candidate] >= .99))
+
+    def _record_selection_decision(self, suggestion, reason):
+        self.last_decision = {
+            "policy": "zero_eig_v1", "reason": reason,
+            "roundoff_tolerance_nats": EIG_ROUNDOFF_TOLERANCE_NATS,
+            "recommendation_probability_minimum": .99,
+            "observation_count": len(self.core.observations),
+            "suggestion": asdict(suggestion),
+        }
+        self.save()
+
+    def _zero_gain_recommendation(self, suggestion):
+        """Confirm exact numerical-zero gain without acquiring any new data."""
+        if not self._all_eig_zero(suggestion):
+            return None
+        self._record_selection_decision(suggestion, "zero_eig_unconfirmed")
+        recommendation = self.core.recommend()
+        self.last_decision["recommendation"] = asdict(recommendation)
+        self.save()
+        self.check()
+        if not self._clear_recommendation(recommendation):
+            return None
+        seed = stable_seed("zero_eig_review", self.core.config.seed, self.core.model,
+                           len(self.core.observations))
+        started = self.clock()
+        try:
+            review = self.core.propose(check=self.check, seed=seed)
+        finally:
+            if self.ict1_settings is not None:
+                self.eig_seconds += self.clock() - started
+        self.last_decision.update(review_seed=seed, review_suggestion=asdict(review))
+        if review.status != "ready":
+            self.last_decision["reason"] = review.status
+            self.save()
+            raise WorkflowInterrupted(review.status)
+        self.save()
+        self.check()
+        if not self._all_eig_zero(review):
+            return None
+        summary_seed = stable_seed("zero_eig_summary_review", seed)
+        reviewed = self.core.recommend(seed=summary_seed)
+        self.last_decision.update(review_summary_seed=summary_seed,
+                                  review_recommendation=asdict(reviewed))
+        converged = (self._clear_recommendation(reviewed)
+                     and reviewed.recommended_candidate_index == recommendation.recommended_candidate_index)
+        if converged:
+            self.last_decision["reason"] = "zero_eig_converged"
+        self.save()
+        self.check()
+        # Keep the normal summary as the recommendation so archive replay is unchanged.
+        return asdict(recommendation) if converged else None
+
     def run(self):
         if getattr(self.machine,"recovery_only",False):
             raise RuntimeError("Restore-only handle: prepare the shared measurement before resuming")
@@ -558,7 +628,8 @@ class InfoBAXWorkflow:
                     self.core = self._create_core()
                     self.save()
                 budget = len(self.core.initial_design) + self.config.active_queries
-                while len(self.core.observations) < min(budget, self.core.pool.query_count):
+                while (self.recommendation is None
+                       and len(self.core.observations) < min(budget, self.core.pool.query_count)):
                     self.check()
                     if (self.ict1_settings is not None
                             and len(self.core.observations) >= len(self.core.initial_design)
@@ -576,8 +647,13 @@ class InfoBAXWorkflow:
                             self.eig_seconds += self.clock() - started
                     self.check()
                     if suggestion.status != "ready":
+                        self._record_selection_decision(suggestion, suggestion.status)
                         self.status = suggestion.status
                         raise WorkflowInterrupted(self.status)
+                    self.recommendation = self._zero_gain_recommendation(suggestion)
+                    if self.recommendation is not None:
+                        self.save()
+                        break
                     phase = "initialization" if suggestion.phase == "initial" else "active"
                     record = self._point(suggestion.candidate_index, suggestion.scan_index, phase, suggestion=suggestion)
                     m = record["measurement"]
@@ -689,6 +765,7 @@ class InfoBAXWorkflow:
                     "restoration_status", "elapsed_seconds"):
             setattr(obj, key, data[key])
         obj.scan_results = data.get("scan_results", {})
+        obj.last_decision = data.get("last_decision")
         if expected_schema == ICT1_WORKFLOW_SCHEMA:
             obj.ict1_baseline = data["ict1"]["baseline"]
             obj.ict1_verification = data["ict1"]["verification"]
