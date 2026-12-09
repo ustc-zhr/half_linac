@@ -6,6 +6,7 @@ import numpy as np
 import os
 import math
 import json
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -109,6 +110,20 @@ from half_linac.src.shared.window_activation import install_qt_window_raise_hand
 HEADER_ACTION_HEIGHT = 32
 DEFAULT_DESIGN_MODEL_ETA_M = 0.7484210850804714
 IMAGE_PV_GET_TIMEOUT_S = 3.0
+
+
+@dataclass(frozen=True)
+class SpectrumEnergyScale:
+    reference_mev: float
+    reference_x_mm: float
+    image_eta_m: float
+
+    def to_energy(self, x_mm):
+        dx_m = (x_mm - self.reference_x_mm) * 1e-3
+        return self.reference_mev * dx_m / self.image_eta_m + self.reference_mev
+
+    def to_position(self, energy_mev):
+        return self.reference_x_mm + (energy_mev / self.reference_mev - 1) * self.image_eta_m * 1e3
 
 
 DARK_THEME = {
@@ -1185,7 +1200,9 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
         self._sync_exposure_control_state()
         self._apply_station_controls()
 
-        self.flag_plot_title.setText(f"{self.energy_config['flag_element']} Image")
+        self._set_spectrum_titles()
+        self.ESAflag_image.toolbar.update()
+        self.energy_plot.toolbar.update()
         self.bg_image = None
         self.bg_metadata = {}
         self.bg_image_path = None
@@ -1198,6 +1215,7 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
         self._update_background_status()
         self._load_latest_background(silent=True)
         self._clear_energy_stability_history()
+        self._draw_placeholder_views()
 
         self.latest_model_snapshot_metadata = None
         self.latest_model_snapshot_path = None
@@ -1828,13 +1846,22 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
         self.verticalLayout_5.setSpacing(10)
         self.ESAflag_image.layout().setSpacing(0)
 
-        self.flag_plot_title = QLabel(
-            f"{self.energy_config['flag_element']} Image",
-            self.frame_3,
-        )
+        self.flag_plot_title = QLabel(self.frame_3)
         self.flag_plot_title.setObjectName("panelTitle")
-        self.spectrum_plot_title = QLabel("Energy Spectrum", self.frame_3)
-        self.spectrum_plot_title.setObjectName("panelTitle")
+        plot_header = QHBoxLayout()
+        plot_header.addWidget(self.flag_plot_title)
+        plot_header.addStretch()
+        self.expand_spectrum_button = QPushButton("Expand Spectrum…", self.frame_3)
+        self.expand_spectrum_button.setProperty("tight", True)
+        self.expand_spectrum_button.clicked.connect(self._show_spectrum_dialog)
+        plot_header.addWidget(self.expand_spectrum_button)
+
+        self.spectrum_dialog = QDialog(self, Qt.Window)
+        self.spectrum_dialog.setObjectName("energySpectrumDialog")
+        self.spectrum_dialog.resize(720, 420)
+        self.verticalLayout_5.removeWidget(self.energy_plot)
+        QVBoxLayout(self.spectrum_dialog).addWidget(self.energy_plot)
+        self._set_spectrum_titles()
         self.stability_plot_title = QLabel("Energy Stability", self.frame_3)
         self.stability_plot_title.setObjectName("panelTitle")
         self.stability_header_layout = QHBoxLayout()
@@ -1853,13 +1880,11 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
         self.stability_plot.setMinimumHeight(86)
         self.stability_plot.setMaximumHeight(130)
 
-        self.verticalLayout_5.insertWidget(0, self.flag_plot_title)
-        self.verticalLayout_5.insertWidget(2, self.spectrum_plot_title)
+        self.verticalLayout_5.insertLayout(0, plot_header)
         self.verticalLayout_5.addLayout(self.stability_header_layout)
         self.verticalLayout_5.addWidget(self.stability_plot)
         self.verticalLayout_5.setStretch(1, 5)
-        self.verticalLayout_5.setStretch(3, 4)
-        self.verticalLayout_5.setStretch(5, 2)
+        self.verticalLayout_5.setStretch(3, 1)
 
         self.verticalLayout_3.removeWidget(self.groupBox_4)
         self.verticalLayout_3.removeWidget(self.groupBox_5)
@@ -1871,6 +1896,22 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
         self.left_detail_stack.setSpacing(10)
         self.left_detail_stack.addWidget(self.groupBox_5)
         self.verticalLayout_3.addLayout(self.left_detail_stack)
+
+    def _set_spectrum_titles(self):
+        flag = self.energy_config["flag_element"]
+        self.flag_plot_title.setText(f"{flag} Image / Energy Spectrum")
+        self.spectrum_dialog.setWindowTitle(f"{flag} Energy Spectrum")
+
+    def _show_spectrum_dialog(self):
+        self.spectrum_dialog.show()
+        self.spectrum_dialog.raise_()
+        self.spectrum_dialog.activateWindow()
+        self.energy_plot.canvas.draw_idle()
+
+    def closeEvent(self, event):
+        super().closeEvent(event)
+        if event.isAccepted():
+            self.spectrum_dialog.close()
 
     def _configure_workspace_cards(self):
         card_titles = (
@@ -3209,6 +3250,7 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
         for dialog_name in (
             "auto_tune_settings_dialog",
             "background_dialog",
+            "spectrum_dialog",
             "roi_dialog",
             "image_levels_dialog",
         ):
@@ -3256,19 +3298,12 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
     def _toggle_theme(self):
         self.current_theme = "light" if self.current_theme == "dark" else "dark"
         self._apply_theme()
-        if self._pv_available:
-            self.ESA_running(write_latest=False)
-        else:
-            self._draw_placeholder_views()
+        self._update_energy_stability_view()
         self._refresh_background_preview()
         self._refresh_status()
 
     def _handle_colormap_change(self):
-        if self._pv_available:
-            self.ESA_running(write_latest=False)
-        else:
-            self._draw_placeholder_views()
-        self._refresh_background_preview()
+        self._refresh_image_colors()
 
     def _handle_log_intensity_change(self, enabled):
         self.log_intensity_enabled = bool(enabled)
@@ -3334,6 +3369,7 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
             artist = self.ESAflag_image.axes.images[0]
             artist.set_data(image)
             artist.set_norm(norm)
+            artist.set_cmap(self.comboBox_colormap.currentText())
             self.image_scale_warning.setText(warning or "")
             self.image_scale_warning.setVisible(bool(warning))
             self.ESAflag_image.canvas.draw_idle()
@@ -3368,16 +3404,45 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
         widget.axes.set_xlabel(xlabel)
         widget.axes.set_ylabel(ylabel)
         widget.axes.grid(alpha=0.8, linestyle="--", color=palette["plot_grid"])
+        if widget is self.ESAflag_image:
+            widget.axes.xaxis.tick_top()
+            widget.axes.xaxis.set_label_position("top")
+            widget.axes.grid(False)
+
+    def _style_spectrum_lines(self, widget):
+        palette = self._palette()
+        lines = [line for line in widget.axes.lines if line.get_gid() in ("plot_trace", "plot_fit")]
+        for line in lines:
+            line.set_color(palette[line.get_gid()])
+        if lines:
+            legend = widget.axes.legend(
+                handles=lines, loc="upper right", fontsize=8,
+                facecolor=palette["plot_bg"], edgecolor="none", framealpha=0.85,
+            )
+            for label in legend.get_texts():
+                label.set_color(palette["plot_text"])
+        for note in widget.axes.texts:
+            note.set_color(palette["muted_fg"])
+
+    def _style_energy_axis(self, axis):
+        palette = self._palette()
+        axis.set_xlabel("Energy (MeV)", color=palette["plot_text"])
+        axis.tick_params(colors=palette["plot_text"], labelsize=9)
+        axis.spines["bottom"].set_color(palette["plot_spine"])
 
     def _style_all_plots(self):
         for widget, xlabel, ylabel in (
             (self.ESAflag_image, "x (mm)", "y (mm)"),
-            (self.energy_plot, "E (MeV)", "Normalized intensity"),
+            (self.energy_plot, self.energy_plot.axes.get_xlabel() or "Energy (MeV)", "Normalized intensity"),
             (self.stability_plot, "Frame", "ΔE (MeV)"),
             (self.background_plot, "x (mm)", "y (mm)"),
         ):
             self._style_axes(widget, xlabel, ylabel)
             widget.canvas.draw_idle()
+        for widget in (self.ESAflag_image, self.energy_plot):
+            self._style_spectrum_lines(widget)
+        for axis in self.ESAflag_image.axes.child_axes:
+            self._style_energy_axis(axis)
 
     def _draw_placeholder_plot(self, widget, title, xlabel, ylabel, note=None):
         palette = self._palette()
@@ -3394,15 +3459,17 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
                 color=palette["muted_fg"],
                 fontsize=10,
             )
-        widget.canvas.draw()
+        if widget is not self.energy_plot or self.spectrum_dialog.isVisible():
+            widget.canvas.draw()
 
     def _draw_placeholder_views(self):
         note = "Waiting for image PV" if not self._pv_available else None
+        self._display_image_data = None
         self._draw_placeholder_plot(self.ESAflag_image, None, "x (mm)", "y (mm)", note=note)
         self._draw_placeholder_plot(
             self.energy_plot,
             None,
-            "E (MeV)",
+            "x (mm)",
             "Normalized intensity",
             note=note,
         )
@@ -4338,8 +4405,60 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
             self.lineEdit_expotime.setText("Simulated")
 
 
+    def _draw_spectrum_projection(self, x_mm, density, fit, scale):
+        image = self.ESAflag_image
+        detail = self.energy_plot
+        xlabel = "Energy (MeV)" if scale else "x (mm)"
+        # Keep a manual zoom across live frames only while the units still match.
+        xlim = ylim = None
+        if detail.axes.get_xlabel() != xlabel:
+            detail.toolbar.update()
+        elif detail.axes.lines:
+            if not detail.axes.get_autoscalex_on():
+                xlim = detail.axes.get_xlim()
+            if not detail.axes.get_autoscaley_on():
+                ylim = detail.axes.get_ylim()
+        detail.axes.clear()
+        self._style_axes(detail, xlabel, "Normalized intensity")
+        if scale:
+            axis = image.axes.secondary_xaxis("bottom", functions=(scale.to_energy, scale.to_position))
+            self._style_energy_axis(axis)
+
+        for widget in (image, detail):
+            overlay = widget is image
+            x = scale.to_energy(x_mm) if scale and not overlay else x_mm
+            axes = widget.axes
+            # Anchor the overlay to the bottom quarter during image zoom and pan.
+            transform = axes.get_xaxis_transform() if overlay else axes.transData
+            base, height = (0.03, 0.25) if overlay else (0.0, 1.0)
+            axes.plot(
+                x, base + height * density, transform=transform,
+                linewidth=1.4, gid="plot_trace", label="Projection",
+            )
+            if fit is not None:
+                if fit.method == "Gauss fit":
+                    axes.plot(
+                        x, base + height * fit.fitted_density, "--", transform=transform,
+                        linewidth=1.4, gid="plot_fit", label="Gaussian fit",
+                    )
+                else:
+                    center = scale.to_energy(fit.center_mm) if scale and not overlay else fit.center_mm
+                    label = "Peak" if fit.method == "Peak" else "Weighted mean"
+                    axes.axvline(
+                        center, ymin=base, ymax=base + height, linestyle="--",
+                        linewidth=1.4, gid="plot_fit", label=label,
+                    )
+            self._style_spectrum_lines(widget)
+
+        if xlim is not None:
+            detail.axes.set_xlim(xlim)
+        if ylim is not None:
+            detail.axes.set_ylim(ylim)
+        image.canvas.draw_idle()
+        if self.spectrum_dialog.isVisible():
+            detail.canvas.draw_idle()
+
     def ESA_running(self, write_latest=True, archive_result=False):
-        palette = self._palette()
         auto_tune = resolve_energy_spectrum_auto_tune(self.energy_config)
         measurement_config = dict(auto_tune.get("measurement", {}))
         self.fit_method = self._selected_fit_method()
@@ -4380,7 +4499,9 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
             data[data<0] = 0  # 防止负值出现
 
         # plot the image
-        self.ESAflag_image.axes.clear()
+        axes = self.ESAflag_image.axes
+        xlim, ylim = (axes.get_xlim(), axes.get_ylim()) if axes.images else (self.xlim, self.ylim)
+        axes.clear()
         self._style_axes(self.ESAflag_image, "x (mm)", "y (mm)")
         self._display_image_data = data
         display_image, norm, display_warning = resolve_image_display_scale(
@@ -4404,14 +4525,10 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
             extent=self.extent,
             aspect="auto",
         )
-        self.ESAflag_image.axes.set_xlim(self.xlim)
-        self.ESAflag_image.axes.set_ylim(self.ylim)
+        axes.set_xlim(xlim)
+        axes.set_ylim(ylim)
         self.roi_control.attach_axes(self.ESAflag_image.axes, extent=self.extent)
 
-        #  density stat 
-        #------------------------
-
-        # sample out only the selected region data
         try:
             fit_data = apply_fit_threshold(data, self._fit_vmin())
             projection = project_image_profiles(
@@ -4423,38 +4540,32 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
             self.sigx = None
             self.sigy = None
             print(f"Warning: ESA projection failed: {exc}")
+            self.ESAflag_image.canvas.draw_idle()
+            self._draw_placeholder_plot(self.energy_plot, None, "x (mm)", "Normalized intensity", note="Bad projection")
             self._set_energy_unavailable("Bad projection", str(exc))
             self._refresh_status()
             return
         x = projection.x_mm
-        y = projection.y_mm
-        data = projection.image
 
-        # projection density
         denx0 = projection.density_x
         deny0 = projection.density_y
         if np.max(denx0) == 0 or np.max(deny0) == 0:
             self.sigx = None
             self.sigy = None
             print("Warning: ESA projection is empty; skipping spectrum update.")
-            self.ESAflag_image.canvas.draw()
-            self._draw_placeholder_plot(self.energy_plot, "Energy Spectrum", "E (MeV)", "Normalized intensity")
+            self.ESAflag_image.canvas.draw_idle()
+            self._draw_placeholder_plot(self.energy_plot, None, "x (mm)", "Normalized intensity", note="No beam")
             self._update_fit_status("No beam", "warning", "Projection inside the selected image region is empty.")
             self._set_energy_unavailable("No beam", "Projection inside the selected image region is empty.")
             self._refresh_status()
             return
 
-        # add density profile line
-        #-------------------------
-        norm_denx = denx0/np.max(denx0)
-        norm_deny = deny0/np.max(deny0)
-        denx = norm_denx *self.height *0.3  +self.ylim[0]*0.98
-        deny = norm_deny *self.width  *0.3  +self.xlim[0]*0.98
-        self.ESAflag_image.axes.plot(x, denx, "--", color=palette["plot_trace"], linewidth=1.4, label="Projection")
-        # self.ESAflag_image.axes.plot(deny,y,'--c')
+        energy0, energy0_source, energy0_source_pv = self._read_reference_energy_mev()
+        eta = self.image_eta_m
+        scale = None
+        if np.isfinite(eta) and not np.isclose(eta, 0) and np.isfinite(energy0) and energy0 > 0:
+            scale = SpectrumEnergyScale(energy0, self.x_reference_mm, eta)
 
-        
-        
         # Use one shared center definition for the GUI and Auto Find center lock.
         try:
             profile_fit = fit_projection_profile(
@@ -4467,17 +4578,13 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
             self.sigx = None
             self.sigy = None
             print(f"Spectrum profile fit failed: {exc}")
-            self.ESAflag_image.canvas.draw()
-            self.energy_plot.axes.clear()
-            self._style_axes(self.energy_plot, "x (mm)", "Projection (arb. units)")
-            self.energy_plot.axes.plot(x, norm_denx, "--", color=palette["plot_energy"])
-            self.energy_plot.canvas.draw()
+            self._draw_spectrum_projection(x, denx0 / np.max(denx0), None, scale)
             self._update_fit_status("Fit failed", "warning", str(exc))
             self._set_energy_unavailable("Fit failed", str(exc))
             self._refresh_status()
             return
         fit_method = profile_fit.method
-        fit_norm_denx = profile_fit.fitted_density
+        self._draw_spectrum_projection(x, profile_fit.normalized_density, profile_fit, scale)
         self.meanx = profile_fit.center_mm
         self.sigx = profile_fit.sigma_mm
         self.sigy = None
@@ -4493,14 +4600,6 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
                 f"Gaussian fit failed: {profile_fit.fallback_error}",
             )
         if fit_method == "Gauss fit":
-            fit_denx = fit_norm_denx * self.height * 0.3 + self.ylim[0] * 0.98
-            self.ESAflag_image.axes.plot(
-                x,
-                fit_denx,
-                "--",
-                color=palette["plot_fit"],
-                linewidth=1.4,
-            )
             if profile_fit.quality_warning:
                 self._update_fit_status(
                     "Poor fit", "warning",
@@ -4513,38 +4612,20 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
                 "Peak", "success",
                 "Energy: raw projection maximum. Spread: whole-projection RMS about its mean.",
             )
-            self.ESAflag_image.axes.axvline(
-                self.meanx, color=palette["plot_fit"], linestyle="--", linewidth=1.4,
-            )
         else:
             if self._fit_text == self.comboBox_fitmethod.currentText():
                 self._update_fit_status("RMS moments", "success")
-        self.ESAflag_image.canvas.draw()
-
-
-        # -----------------
-        # Reference energy corresponding to x_reference_mm.
-        energy0, energy0_source, energy0_source_pv = self._read_reference_energy_mev()
-
-        # dispersion calculation and display 
-        # self.cal_disp()
-        if np.isclose(self.image_eta_m, 0.0):
-            print("Warning: image eta is zero; skipping energy calculation.")
-            self._draw_placeholder_plot(self.energy_plot, "Energy Spectrum", "E (MeV)", "Normalized intensity")
-            self._set_energy_unavailable(
-                "No dispersion",
-                "ESA dispersion is zero. Run Update dispersion or Update optics.",
-            )
+        if scale is None:
+            if np.isclose(eta, 0):
+                self._set_energy_unavailable(
+                    "No dispersion", "ESA dispersion is zero. Run Update dispersion or Update optics.",
+                )
+            else:
+                self._set_energy_unavailable("No energy scale", "Check the reference energy and ESA dispersion.")
             self._refresh_status()
             return
 
-        # energy_center and energy_spread calculation and display
-        dx_center_m = (self.meanx - self.x_reference_mm) * 1e-3
-        energy_center = energy0 * dx_center_m / self.image_eta_m + energy0  # MeV
-        energy_all = [
-            energy0 * (xi - self.x_reference_mm) * 1e-3 / self.image_eta_m + energy0
-            for xi in x
-        ]
+        energy_center = scale.to_energy(self.meanx)
 
         if self.with_emit and (self.beta_flag <= 0 or self.emi_flag <= 0):
             message = "Include emit is enabled, but optics/emittance at the ESA flag are not available."
@@ -4554,10 +4635,6 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
                 message,
                 energy_center=energy_center,
             )
-            self.energy_plot.axes.clear()
-            self._style_axes(self.energy_plot, "E (MeV)", "Normalized intensity")
-            self.energy_plot.axes.plot(energy_all, norm_denx, "--", color=palette["plot_energy"], linewidth=1.4, label="Projection")
-            self.energy_plot.canvas.draw()
             self._refresh_status()
             return
 
@@ -4574,10 +4651,6 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
                 "Projected beam size is smaller than the emittance term; check optics, eta, and image calibration.",
                 energy_center=energy_center,
             )
-            self.energy_plot.axes.clear()
-            self._style_axes(self.energy_plot, "E (MeV)", "Normalized intensity")
-            self.energy_plot.axes.plot(energy_all, norm_denx, "--", color=palette["plot_energy"], linewidth=1.4, label="Projection")
-            self.energy_plot.canvas.draw()
             self._refresh_status()
             return
         energy_spread = math.sqrt(spread_term) * energy0 / energy_center
@@ -4596,22 +4669,6 @@ class EnergySpectrumApp(QMainWindow,Ui_MainWindow):
             )
         self._archive_next_energy_result = False
 
-        # plot energy profile in another figure
-        self.energy_plot.axes.clear()
-        self._style_axes(self.energy_plot, "E (MeV)", "Normalized intensity")
-        self.energy_plot.axes.plot(energy_all, norm_denx, "--", color=palette["plot_energy"], linewidth=1.4, label="Projection")
-        if fit_method.lower() in ("gauss", "gauss fit"):
-            self.energy_plot.axes.plot(energy_all, fit_norm_denx, "--", color=palette["plot_fit"], linewidth=1.4, label="Gaussian fit")
-        elif fit_method == "Peak":
-            self.energy_plot.axes.axvline(
-                energy_center, color=palette["plot_fit"], linestyle="--",
-                linewidth=1.4, label="Peak energy (RMS spread)",
-            )
-        legend = self.energy_plot.axes.legend(frameon=False)
-        if legend is not None:
-            for text in legend.get_texts():
-                text.set_color(palette["plot_text"])
-        self.energy_plot.canvas.draw()  # 强制刷新
         self._refresh_status()
 
     def cal_disp(self, archive_result=False):
