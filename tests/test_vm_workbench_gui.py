@@ -15,7 +15,8 @@ os.environ.setdefault('MPLCONFIGDIR', '/tmp/vm-workbench-test-mpl')
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from PyQt5.QtCore import QLibraryInfo
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtGui import QPalette
+from PyQt5.QtWidgets import QApplication, QTreeWidgetItem
 from half_linac.src.virtual_machine.common.mainVM import myWindow
 from half_linac.src.virtual_machine.workbench_ui import load_observation
 from half_linac.src.virtual_machine.workbench_data import observation_dir, save_observation
@@ -82,6 +83,32 @@ class WorkbenchGuiTests(unittest.TestCase):
             window.log_toggle.setChecked(True)
             self.assertFalse(window.textEdit.isHidden())
             window.close()
+
+    def test_device_sidebar_uses_theme_on_first_show(self):
+        from half_linac.src.virtual_machine.workbench_style import palette_for
+
+        for theme in ('dark', 'light'):
+            with self.subTest(theme=theme), patch(
+                    'half_linac.src.virtual_machine.common.mainVM.resolve_initial_theme',
+                    return_value=theme):
+                window = self.make_window()
+                self.offline_observations(window)
+                window.devices.clear()
+                for name in ('XC03', 'YC03'):
+                    window.devices.addTopLevelItem(QTreeWidgetItem([name, 'KICK', '0.250']))
+                self.app.processEvents()
+
+                # Inspect the first paint, without reapplying the theme: widgets
+                # reparented from the generated UI can retain its legacy style.
+                colors = palette_for({}, theme == 'dark')
+                image = window.devices.viewport().grab().toImage()
+                for row, key in enumerate(('input_bg', 'frame_bg')):
+                    rect = window.devices.visualItemRect(window.devices.topLevelItem(row))
+                    self.assertGreaterEqual(rect.height(), 27)
+                    self.assertEqual(image.pixelColor(10, rect.bottom() - 2).name(), colors[key])
+                self.assertEqual(window.devices.palette().color(QPalette.Text).name(), colors['window_fg'])
+                self.assertGreaterEqual(window.device_search.height(), 30)
+                window.close()
 
     def test_tracking_controls_draft_manual_submit_and_cancel(self):
         from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state

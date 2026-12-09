@@ -1041,6 +1041,10 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
 
         dark = self.current_theme == "dark"
         palette = palette_for(DARK_THEME if dark else LIGHT_THEME, dark)
+        # Polish newly reparented controls before clearing the old stylesheet;
+        # otherwise Qt can retain the generated UI's style on their first show.
+        self.ensurePolished()
+        self.setStyleSheet("")
         apply_palette(self, palette)
         self.setStyleSheet(build_mainvm_theme(palette) + stylesheet(palette))
         if hasattr(self, "status_panel"):
