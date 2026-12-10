@@ -29,6 +29,8 @@ class OutputSummary:
     entropy_nats: float
     no_feasible_probability: float = 0.0
     ict1_feasibility_probabilities: np.ndarray | None = None
+    ict2_feasibility_probabilities: np.ndarray | None = None
+    joint_charge_feasibility_probabilities: np.ndarray | None = None
 
 
 def categorical_entropy(categories: np.ndarray, category_count: int) -> float:
@@ -61,7 +63,10 @@ class BeamEmittanceAlgorithm:
         self.category_count = self.candidate_count + (2 if constrain_ict1 else 1)
         self._design_pseudoinverse = np.linalg.pinv(pool.design_matrix)
 
-    def evaluate(self, state_samples: np.ndarray, ict1_samples: np.ndarray | None = None) -> AlgorithmSamples:
+    def evaluate(self, state_samples: np.ndarray, ict1_samples: np.ndarray | None = None,
+                 ict2_samples: np.ndarray | None = None) -> AlgorithmSamples:
+        if ict2_samples is not None and (ict1_samples is None or self.no_feasible_category is None):
+            raise ValueError("ICT2 samples require the primary ICT1 constraint")
         samples = np.asarray(state_samples, dtype=float)
         if samples.ndim != 2 or samples.shape[1] != self.pool.query_count:
             raise ValueError(
@@ -97,6 +102,11 @@ class BeamEmittanceAlgorithm:
             if margins.shape != candidate_physical.shape or not np.all(np.isfinite(margins)):
                 raise ValueError("ICT1 samples must provide a finite margin for every workpoint and draw")
             eligible = candidate_physical & (margins >= 0.0)
+            if ict2_samples is not None:
+                second = np.asarray(ict2_samples, dtype=float)
+                if second.shape != candidate_physical.shape or not np.all(np.isfinite(second)):
+                    raise ValueError("ICT2 samples must provide a finite margin for every workpoint and draw")
+                eligible &= second >= 0.0
             any_eligible = np.any(eligible, axis=1)
             categories[any_physical & ~any_eligible] = self.no_feasible_category
         masked = np.where(eligible, emittances, np.inf)
@@ -112,10 +122,11 @@ class BeamEmittanceAlgorithm:
         self,
         state_samples: np.ndarray,
         ict1_samples: np.ndarray | None = None,
+        ict2_samples: np.ndarray | None = None,
         *,
         recommendation_invalid_threshold: float,
     ) -> OutputSummary:
-        evaluated = self.evaluate(state_samples, ict1_samples)
+        evaluated = self.evaluate(state_samples, ict1_samples, ict2_samples)
         counts = np.bincount(
             evaluated.categories, minlength=self.category_count
         ).astype(float)
@@ -142,5 +153,9 @@ class BeamEmittanceAlgorithm:
             no_feasible_probability=no_feasible_probability,
             ict1_feasibility_probabilities=(None if ict1_samples is None else
                                             np.mean(np.asarray(ict1_samples) >= 0.0, axis=0)),
+            ict2_feasibility_probabilities=(None if ict2_samples is None else
+                                            np.mean(np.asarray(ict2_samples) >= 0.0, axis=0)),
+            joint_charge_feasibility_probabilities=(None if ict2_samples is None else
+                np.mean((np.asarray(ict1_samples) >= 0.0) & (np.asarray(ict2_samples) >= 0.0), axis=0)),
         )
 

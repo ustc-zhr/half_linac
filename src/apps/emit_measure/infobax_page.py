@@ -36,13 +36,14 @@ class IntegratedInfoBAXWorker(WorkflowWorker):
                  max_minutes, solenoid_settle, current_candidate_count=DEFAULT_CURRENT_CANDIDATES,
                  initial_points_per_end=DEFAULT_INITIAL_POINTS_PER_END,
                  resume=False, workflow=None, action="run", parent=None,recovery_context=None,
-                 ict1_constraint=None):
+                 ict1_constraint=None, ict2_constraint=None):
         super().__init__(run_dir=run_dir,workflow=workflow,resume=resume,action=action,parent=parent)
         self.paras,self.variables=paras,variables
         self.recovery_context=recovery_context
         self.arguments=dict(plane=plane,model=model,active_queries=active_queries,
                             current_candidate_count=current_candidate_count,initial_points_per_end=initial_points_per_end,
-                            max_minutes=max_minutes,solenoid_settle=solenoid_settle,ict1_constraint=ict1_constraint)
+                            max_minutes=max_minutes,solenoid_settle=solenoid_settle,
+                            ict1_constraint=ict1_constraint,ict2_constraint=ict2_constraint)
 
     def full_scan(self,phase,completed,on_point,*,before_images=None):
         points=Queue()
@@ -155,6 +156,16 @@ class InfoBAXPage(QWidget):
         charge_row.addWidget(self.ict1_limit)
         charge_row.addStretch()
         box.addLayout(charge_row)
+        ict2_row = QHBoxLayout()
+        self.ict2_enabled = QCheckBox("ICT2 constraint")
+        self.ict2_enabled.setToolTip("Also require ICT2 to meet its charge limit, as in Constrained BO.")
+        self.ict2_enabled.setEnabled(False)
+        self.ict2_limit = ChargeLimitControl("ICT02", self)
+        self.ict2_limit.setEnabled(False)
+        ict2_row.addWidget(self.ict2_enabled)
+        ict2_row.addWidget(self.ict2_limit)
+        ict2_row.addStretch()
+        box.addLayout(ict2_row)
         self.note=QLabel();self.note.setWordWrap(True);box.addWidget(self.note)
         self.proposal=QLabel("Baseline: full scan → endpoint initialization → model-selected queries → full verification")
         self.proposal.setWordWrap(True);box.addWidget(self.proposal)
@@ -171,7 +182,8 @@ class InfoBAXPage(QWidget):
         self.model.currentIndexChanged.connect(self.update_initial_points_minimum)
         for signal in (self.model.currentIndexChanged,self.active.valueChanged,
                        self.current_candidate_count.valueChanged,self.initial_points_per_end.valueChanged,
-                       self.ict1_enabled.toggled,self.ict1_limit.changed):
+                       self.ict1_enabled.toggled,self.ict1_limit.changed,
+                       self.ict2_enabled.toggled,self.ict2_limit.changed):
             signal.connect(self.settings_changed)
         self.style_plot()
         self.refresh_note()
@@ -207,6 +219,8 @@ class InfoBAXPage(QWidget):
                 "Baseline and verification run as full scans.")
 
     def settings_changed(self,*args):
+        if not self.ict1_enabled.isChecked():
+            self.ict2_enabled.setChecked(False)
         if self.workflow is not None and not self.busy(): self.workflow.confirmed=False
         self.dialog.update_buttons()
 
@@ -218,6 +232,7 @@ class InfoBAXPage(QWidget):
             if not d.selected_names():
                 raise ValueError("Select at least one solenoid for InfoBAX")
             ict1_constraint = self.ict1_limit.constraint() if self.ict1_enabled.isChecked() else None
+            ict2_constraint = self.ict2_limit.constraint() if self.ict2_enabled.isChecked() else None
             variables=d.selected_variables()
             paras=d.host.optimization_parameters(variables,defer_io=True)
             if paras.samples<3: raise ValueError("Set main-window Samples per point to at least 3 for InfoBAX")
@@ -236,7 +251,7 @@ class InfoBAXPage(QWidget):
                 model=self.model.currentData(),active_queries=self.active.value(),max_minutes=d.minutes.value(),
                 current_candidate_count=self.current_candidate_count.value(),initial_points_per_end=self.initial_points_per_end.value(),
                 solenoid_settle=d.solenoid_settle.value(),resume=resume,parent=self,
-                ict1_constraint=ict1_constraint))
+                ict1_constraint=ict1_constraint,ict2_constraint=ict2_constraint))
         except Exception as exc: d.error(str(exc))
 
     def launch(self,worker):
@@ -309,16 +324,17 @@ class InfoBAXPage(QWidget):
         names = json.loads(state["config"]["settings_json"]).get("variables", ())
         records=list(state["records"])
         charge = state.get("ict1")
-        self.table.setColumnCount(7 if charge is not None else 6)
-        if charge is not None:
-            self.table.setHorizontalHeaderItem(6, QTableWidgetItem("ICT1 (nC)"))
+        monitors = [name for name in ("ict1", "ict2") if state.get(name) is not None]
+        self.table.setColumnCount(6 + len(monitors))
+        for column, monitor in enumerate(monitors, 6):
+            self.table.setHorizontalHeaderItem(column, QTableWidgetItem(f"{monitor.upper()} (nC)"))
         self.table.setRowCount(len(records));x=[];y=[]
         for i,r in enumerate(records):
             m=r.get("measurement",{})
             current = self.format_current(r["current_a"], names) if names else r["current_a"]
             values=(r["phase"],current,r["scan_k1"],m.get("variance_mm2","—"),m.get("noise_std_mm2","—"),r["state"])
-            if charge is not None:
-                summary = r.get("ict1", {})
+            for monitor in monitors:
+                summary = r.get(monitor, {})
                 values += (summary.get("value", "Invalid" if summary.get("status") == "invalid" else "—"),)
             for j,v in enumerate(values):self.table.setItem(i,j,QTableWidgetItem(f"{v:.6g}" if isinstance(v,float) else str(v)))
             if names:
@@ -331,9 +347,14 @@ class InfoBAXPage(QWidget):
             items=[f"{self.format_current(current, names)}: {prob:.1%}" for current,prob in zip(state['candidates'],r['best_probabilities'])]
             text = "P(best) · " + " | ".join(items) + f" · INVALID: {r['invalid_output_probability']:.1%}"
             if charge is not None:
-                feasibility = [f"{self.format_current(current, names)}: {prob:.1%}" for current, prob in
-                               zip(state["candidates"], r["ict1_feasibility_probabilities"], strict=True)]
-                text += f" · NO_FEASIBLE: {r['no_feasible_probability']:.1%}\nICT1 P(pass) · " + " | ".join(feasibility)
+                text += f" · NO_FEASIBLE: {r['no_feasible_probability']:.1%}"
+                fields = [(monitor.upper(), f"{monitor}_feasibility_probabilities") for monitor in monitors]
+                if "ict2" in monitors:
+                    fields.append(("ICT1 & ICT2", "joint_charge_feasibility_probabilities"))
+                for label, field in fields:
+                    feasibility = [f"{self.format_current(current, names)}: {prob:.1%}" for current, prob in
+                                   zip(state["candidates"], r[field], strict=True)]
+                    text += f"\n{label} P(pass) · " + " | ".join(feasibility)
             self.posterior.setText(text)
         else:self.posterior.setText("Best-workpoint probabilities: —")
         baseline=state.get("baseline_fit") or {};verify=state.get("verification_fit") or {}
@@ -342,12 +363,15 @@ class InfoBAXPage(QWidget):
         self.dialog.progress_bar.setFormat("%v point observations · grid %m")
         status = (f"InfoBAX · {state['status']} · baseline εn={baseline.get('normalized_emittance_mm_mrad','—')} · "
                   f"verified εn={verify.get('normalized_emittance_mm_mrad','—')} · restore={state['restoration_status']}")
-        if charge and charge.get("baseline"):
+        for monitor in monitors:
+            charge = state[monitor]
+            if not charge.get("baseline"):
+                continue
             baseline_charge = charge["baseline"]
-            status += f" · {format_charge_limit('ICT1', baseline_charge['value'], baseline_charge['minimum_nc'])}"
+            status += f" · {format_charge_limit(monitor.upper(), baseline_charge['value'], baseline_charge['minimum_nc'])}"
             verification = charge.get("verification") or {}
             if verification.get("status") == "valid":
-                status += f" · verified ICT1 {verification['value']:.4g} nC"
+                status += f" · verified {monitor.upper()} {verification['value']:.4g} nC"
                 if not verification["feasible"]:
                     status += " (below minimum)"
         if state.get("error"):
@@ -418,6 +442,10 @@ class InfoBAXPage(QWidget):
                     self.ict1_enabled.setChecked(charge is not None)
                     if charge is not None:
                         self.ict1_limit.load_settings(charge)
+                    charge2 = settings.get("ict2")
+                    self.ict2_enabled.setChecked(charge2 is not None)
+                    if charge2 is not None:
+                        self.ict2_limit.load_settings(charge2)
             self.render()
             if self.read_only:self.proposal.setText("Read-only prototype archive. Clear it to start a new framework run.")
             elif self.saved["status"]=="recovery_required":self.proposal.setText("Restore Initial before resuming; recovery does not require a working camera.")
@@ -443,4 +471,6 @@ class InfoBAXPage(QWidget):
         metadata=(record.get("measurement") or {}).get("metadata",{})
         if "ict1" in record:
             metadata = dict(metadata, ict1=record["ict1"], ict1_window_id=record["ict1_window_id"])
+        if "ict2" in record:
+            metadata = dict(metadata, ict2=record["ict2"])
         QMessageBox.information(self,"InfoBAX measurement",json.dumps(metadata,ensure_ascii=False,indent=2))

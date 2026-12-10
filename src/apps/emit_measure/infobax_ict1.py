@@ -1,4 +1,4 @@
-"""ICT1 stable windows and scan-level statistics for the InfoBAX workflow."""
+"""ICT1/ICT2 stable windows and scan-level statistics for the InfoBAX workflow."""
 
 import json
 import math
@@ -19,8 +19,8 @@ def monitor_settings(paras, constraint):
     )
 
     constraint.validate()
-    if (constraint.element_id, constraint.channel) != ("ICT01", "charge"):
-        raise ValueError("InfoBAX supports the ICT1 charge channel.")
+    if constraint.element_id not in {"ICT01", "ICT02"} or constraint.channel != "charge":
+        raise ValueError("InfoBAX supports the ICT1 and ICT2 charge channels.")
     context = paras.app_context
     backend = context.control_backend.name
     ct_context = load_app_context("ct_monitor", machine_id=context.profile.machine.id, control_backend=backend)

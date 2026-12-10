@@ -92,6 +92,7 @@ class FrameworkInfoBAXMachine(HalfRealInfoBAXMachine):
         self.paras, self.frame_progress = paras, None
         settings = config.ict1_settings
         self.ict1_sampler = None if settings is None else ICT1WindowSampler(settings)
+        self.ict2_sampler = None if config.ict2_settings is None else ICT1WindowSampler(config.ict2_settings)
 
     def apply_query(self,candidate,scan_value):
         if scan_value not in self.config.scan_values:
@@ -124,6 +125,9 @@ class FrameworkInfoBAXMachine(HalfRealInfoBAXMachine):
         window["readback_start"] = readback()
         verify(window["readback_start"])
         self.ict1_sampler.capture(window, self.check)
+        if self.ict2_sampler is not None:
+            self.ict2_sampler.capture(window["ict2"], self.check)
+            window["ict2"]["completed"] = True
         window["readback_end"] = readback()
         verify(window["readback_end"])
 
@@ -168,7 +172,8 @@ def build_framework_workflow(paras, variable, run_dir, *, plane, model="transpor
                              current_candidate_count=DEFAULT_CURRENT_CANDIDATES,
                              initial_points_per_end=DEFAULT_INITIAL_POINTS_PER_END,
                              approve=None,automatic_measurements=False,progress=None,full_scan=None,
-                             resume=False,lease=None,ict1_retention=None,ict1_constraint=None):
+                             resume=False,lease=None,ict1_retention=None,ict1_constraint=None,
+                             ict2_constraint=None):
     if paras.samples < 3:
         raise ValueError("InfoBAX requires at least 3 main-window Samples per point")
     variables = (variable,) if isinstance(variable, OptimizationVariable) else tuple(variable)
@@ -182,6 +187,11 @@ def build_framework_workflow(paras, variable, run_dir, *, plane, model="transpor
             raise ValueError("Specify one ICT1 constraint.")
         ict1_constraint = ChargeConstraint(retention=float(ict1_retention))
     ict1_settings = None if ict1_constraint is None else monitor_settings(paras, ict1_constraint)
+    if ict1_constraint is not None and ict1_constraint.element_id != "ICT01":
+        raise ValueError("The primary InfoBAX constraint must use ICT1")
+    if ict2_constraint is not None and (ict1_constraint is None or ict2_constraint.element_id != "ICT02"):
+        raise ValueError("Enable ICT1 before adding the ICT2 constraint")
+    ict2_settings = None if ict2_constraint is None else monitor_settings(paras, ict2_constraint)
     if resume:
         saved=json.loads((Path(run_dir)/InfoBAXWorkflow.filename).read_text())
         if saved.get("schema") not in FRAMEWORK_WORKFLOW_SCHEMAS:
@@ -190,6 +200,8 @@ def build_framework_workflow(paras, variable, run_dir, *, plane, model="transpor
         settings=json.loads(config.settings_json)
         if config.ict1_settings != ict1_settings:
             raise ValueError("ICT1 constraint settings differ from the saved run")
+        if config.ict2_settings != ict2_settings:
+            raise ValueError("ICT2 constraint settings differ from the saved run")
         if settings.get("measurement_contract")!=json.loads(json.dumps(contract)):
             raise ValueError("Main-window measurement/model settings differ from the saved run")
         if (variables != archived_variables(config, settings) or plane!=config.plane
@@ -212,6 +224,8 @@ def build_framework_workflow(paras, variable, run_dir, *, plane, model="transpor
         settings = {"measurement_contract": contract, "solenoid_settle": solenoid_settle}
         if ict1_settings is not None:
             settings["ict1"] = ict1_settings
+        if ict2_settings is not None:
+            settings["ict2"] = ict2_settings
         if len(variables) == 1:
             settings["variable"] = variables[0].element_id
             low, high = variables[0].low, variables[0].high

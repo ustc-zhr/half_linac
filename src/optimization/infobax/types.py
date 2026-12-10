@@ -345,3 +345,9 @@ class ConstrainedRecommendation(RecommendationResult):
     no_feasible_probability: float
     ict1_feasibility_probabilities: tuple[float, ...]
 
+
+@dataclass(frozen=True)
+class DualChargeRecommendation(ConstrainedRecommendation):
+    ict2_feasibility_probabilities: tuple[float, ...]
+    joint_charge_feasibility_probabilities: tuple[float, ...]
+

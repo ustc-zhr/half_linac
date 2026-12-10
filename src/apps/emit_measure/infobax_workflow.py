@@ -34,7 +34,8 @@ DEFAULT_CURRENT_CANDIDATES = 5
 DEFAULT_INITIAL_POINTS_PER_END = 3
 WORKFLOW_SCHEMA = "half_infobax_workflow_v2"
 ICT1_WORKFLOW_SCHEMA = "half_infobax_workflow_v3"
-FRAMEWORK_WORKFLOW_SCHEMAS = {WORKFLOW_SCHEMA, ICT1_WORKFLOW_SCHEMA}
+DUAL_CHARGE_WORKFLOW_SCHEMA = "half_infobax_workflow_v4"
+FRAMEWORK_WORKFLOW_SCHEMAS = {WORKFLOW_SCHEMA, ICT1_WORKFLOW_SCHEMA, DUAL_CHARGE_WORKFLOW_SCHEMA}
 
 
 def minimum_initial_points_per_end(model):
@@ -90,6 +91,8 @@ class WorkflowConfig:
             raise ValueError("Transport projections must match scan values")
         if not isinstance(json.loads(self.settings_json), dict):
             raise ValueError("settings_json must contain a JSON object")
+        if self.ict2_settings is not None and self.ict1_settings is None:
+            raise ValueError("Enable ICT1 before adding the ICT2 constraint")
         object.__setattr__(self, "scan_values", scans)
         object.__setattr__(self, "projections", projections)
         self.initial_scan_indices()  # Fail before acquiring any device.
@@ -143,6 +146,10 @@ class WorkflowConfig:
     def ict1_settings(self):
         return json.loads(self.settings_json).get("ict1")
 
+    @property
+    def ict2_settings(self):
+        return json.loads(self.settings_json).get("ict2")
+
 
 def current_candidates(low, high, initial, count=DEFAULT_CURRENT_CANDIDATES):
     if len(current_vector(low)) > 1:
@@ -194,7 +201,9 @@ class InfoBAXWorkflow:
         self.full_scan, self.control_lease = full_scan, control_lease
         self.scan_results = {}
         self.ict1_settings = config.ict1_settings
+        self.ict2_settings = config.ict2_settings
         self.ict1_baseline = self.ict1_verification = self.restore_readback = None
+        self.ict2_baseline = self.ict2_verification = None
         self.eig_seconds = 0.0
         self.approve, self.progress, self.clock = approve, progress, clock
         self.automatic_measurements = automatic_measurements
@@ -263,6 +272,9 @@ class InfoBAXWorkflow:
                 "baseline": self.ict1_baseline, "verification": self.ict1_verification,
                 "restore_readback": self.restore_readback, "eig_seconds": self.eig_seconds,
             })
+        if self.ict2_settings is not None:
+            payload.update(schema=DUAL_CHARGE_WORKFLOW_SCHEMA, ict2={
+                "baseline": self.ict2_baseline, "verification": self.ict2_verification})
         return payload
 
     def save(self):
@@ -321,10 +333,16 @@ class InfoBAXWorkflow:
     def _ict1_directory(self):
         return self.run_dir / "ict1_windows"
 
+    @property
+    def charge_monitors(self):
+        return ("ict1", "ict2") if self.ict2_settings is not None else ("ict1",)
+
     def _capture_ict1(self, candidate, phase, k1, *, sequence=None):
         window = {"window_id": uuid4().hex, "phase": phase, "sequence": sequence,
                   "candidate_index": candidate, "target_current_a": self.candidates[candidate],
                   "target_k1": k1, "samples": [], "completed": False}
+        if self.ict2_settings is not None:
+            window["ict2"] = {"samples": [], "completed": False}
         directory = self._ict1_directory
         directory.mkdir(exist_ok=True)
         path = directory / (window["window_id"] + ".json")
@@ -333,11 +351,16 @@ class InfoBAXWorkflow:
             window["completed"] = True
         except BaseException as error:
             window["summary"] = {"status": "invalid", "error": str(error)}
+            if self.ict2_settings is not None:
+                window["ict2"]["summary"] = {"status": "invalid", "error": str(error)}
+                window["ict2"]["completed"] = False
             raise
         finally:
             window["closed_at"] = time.time()
             if self.ict1_baseline is not None:
                 self._assess_ict1(window["summary"])
+            if self.ict2_baseline is not None:
+                self._assess_ict1(window["ict2"]["summary"], "ict2")
             temporary = path.with_suffix(".tmp")
             with temporary.open("w") as stream:
                 json.dump(window, stream, allow_nan=False, indent=2, sort_keys=True)
@@ -346,22 +369,26 @@ class InfoBAXWorkflow:
             temporary.replace(path)
         return window
 
-    def _assess_ict1(self, summary):
-        minimum = self.ict1_baseline["minimum_nc"]
+    def _assess_ict1(self, summary, monitor="ict1"):
+        minimum = getattr(self, f"{monitor}_baseline")["minimum_nc"]
         summary["minimum_nc"] = minimum
         summary["feasible"] = summary["status"] == "valid" and summary["value"] >= minimum
 
     def _commit_point_charge(self, record, window):
-        summary = window["summary"]
-        record.update(ict1_window_id=window["window_id"], ict1=summary)
-        if summary["status"] == "valid" and window["phase"] in {"initialization", "active"}:
-            self.core.observe_ict1(ICT1Observation(window["window_id"], window["candidate_index"],
-                                                 summary["value"], summary["standard_error_nc"]))
+        record["ict1_window_id"] = window["window_id"]
+        for monitor in self.charge_monitors:
+            summary = (window if monitor == "ict1" else window[monitor])["summary"]
+            record[monitor] = summary
+            if summary["status"] == "valid" and window["phase"] in {"initialization", "active"}:
+                getattr(self.core, f"observe_{monitor}")(ICT1Observation(
+                    window["window_id"], window["candidate_index"], summary["value"], summary["standard_error_nc"]))
 
-    def _full_scan_charge(self, records):
+    def _full_scan_charge(self, records, monitor="ict1"):
         windows = [read_ict1_window(self._ict1_directory, record["ict1_window_id"])
                    for record in records]
-        return scan_charge_summary(self.ict1_settings, windows)
+        if monitor != "ict1":
+            windows = [window[monitor] for window in windows]
+        return scan_charge_summary(getattr(self, f"{monitor}_settings"), windows)
 
     def _active_attempts(self):
         return sum(record["phase"] == "active" and record.get("motion_started", False)
@@ -434,14 +461,18 @@ class InfoBAXWorkflow:
         indices = tuple(dict.fromkeys(indices))
         self.machine.validate_pool(pool)
         ict1 = None if self.ict1_settings is None else numerical_ict1_config(self.ict1_settings, self.ict1_baseline)
+        ict2 = None if self.ict2_settings is None else numerical_ict1_config(self.ict2_settings, self.ict2_baseline)
         core = InfoBAXCore(pool, replace(self.numerical_config, initial_actions=len(indices)),
-                          model=self.config.model, initial_queries=indices, ict1=ict1)
+                          model=self.config.model, initial_queries=indices, ict1=ict1, ict2=ict2)
         for r in self.baseline:
             core.observe(PointObservation(r["query_index"], r["measurement"]["variance_mm2"],
                                           r["measurement"]["noise_std_mm2"]))
         if ict1 is not None:
             core.observe_ict1(ICT1Observation("baseline", initial_index, ict1.baseline_nc,
                                              self.ict1_baseline["standard_error_nc"]))
+        if ict2 is not None:
+            core.observe_ict2(ICT1Observation("baseline", initial_index, ict2.baseline_nc,
+                                             self.ict2_baseline["standard_error_nc"]))
         return core
 
     def _fit(self, records):
@@ -523,7 +554,9 @@ class InfoBAXWorkflow:
                 and recommendation.best_probabilities[candidate] >= .99
                 and recommendation.candidate_physical_probabilities[candidate] >= .99
                 and (not hasattr(recommendation, "ict1_feasibility_probabilities")
-                     or recommendation.ict1_feasibility_probabilities[candidate] >= .99))
+                     or recommendation.ict1_feasibility_probabilities[candidate] >= .99)
+                and (not hasattr(recommendation, "joint_charge_feasibility_probabilities")
+                     or recommendation.joint_charge_feasibility_probabilities[candidate] >= .99))
 
     def _record_selection_decision(self, suggestion, reason):
         self.last_decision = {
@@ -613,17 +646,20 @@ class InfoBAXWorkflow:
                     self.baseline_fit = self._full_scan_phase(initial_index, "baseline", self.baseline)
                 elif self.baseline_fit is None:
                     self.baseline_fit = self._full_scan_phase(initial_index, "baseline", self.baseline)
-                if self.ict1_settings is not None and self.ict1_baseline is None:
-                    baseline = self._full_scan_charge(self.baseline)
-                    if baseline["status"] != "valid":
-                        raise ValueError(baseline["error"])
-                    baseline["minimum_nc"] = ChargeConstraint.from_settings(self.ict1_settings).minimum_at(baseline["value"])
-                    self.ict1_baseline = baseline
-                    self.save()
-                if self.ict1_baseline is not None and self.ict1_baseline["value"] < self.ict1_baseline["minimum_nc"]:
-                    value = self.ict1_baseline["value"]
-                    limit = self.ict1_baseline["minimum_nc"]
-                    raise ValueError(f"Baseline ICT1 charge {value:.6g} nC is below the minimum {limit:.6g} nC.")
+                if self.ict1_settings is not None:
+                    for monitor in self.charge_monitors:
+                        baseline = getattr(self, f"{monitor}_baseline")
+                        if baseline is None:
+                            baseline = self._full_scan_charge(self.baseline, monitor)
+                            if baseline["status"] != "valid":
+                                raise ValueError(f"{monitor.upper()}: {baseline['error']}")
+                            settings = getattr(self, f"{monitor}_settings")
+                            baseline["minimum_nc"] = ChargeConstraint.from_settings(settings).minimum_at(baseline["value"])
+                            setattr(self, f"{monitor}_baseline", baseline)
+                            self.save()
+                        if baseline["value"] < baseline["minimum_nc"]:
+                            raise ValueError(f"Baseline {monitor.upper()} charge {baseline['value']:.6g} nC "
+                                             f"is below the minimum {baseline['minimum_nc']:.6g} nC.")
                 if self.core is None:
                     self.core = self._create_core()
                     self.save()
@@ -659,8 +695,10 @@ class InfoBAXWorkflow:
                     m = record["measurement"]
                     self.core.observe(PointObservation(suggestion.query_index, m["variance_mm2"], m["noise_std_mm2"]))
                     self.save()
-                    if self.ict1_settings is not None and record["ict1"]["status"] != "valid":
-                        raise ValueError(record["ict1"]["error"])
+                    if self.ict1_settings is not None:
+                        for monitor in self.charge_monitors:
+                            if record[monitor]["status"] != "valid":
+                                raise ValueError(f"{monitor.upper()}: {record[monitor]['error']}")
                 if self.recommendation is None:
                     self.recommendation = asdict(self.core.recommend())
                     self.save()
@@ -677,13 +715,16 @@ class InfoBAXWorkflow:
                 elif self.verification_fit is None:
                     self.verification_fit = self._full_scan_phase(candidate, "verification", self.verification)
                 if self.ict1_settings is not None:
-                    self.ict1_verification = self._full_scan_charge(self.verification)
-                    self._assess_ict1(self.ict1_verification)
-                    if self.ict1_verification["status"] != "valid":
-                        raise ValueError(self.ict1_verification["error"])
+                    for monitor in self.charge_monitors:
+                        verification = self._full_scan_charge(self.verification, monitor)
+                        self._assess_ict1(verification, monitor)
+                        setattr(self, f"{monitor}_verification", verification)
+                        if verification["status"] != "valid":
+                            raise ValueError(f"{monitor.upper()}: {verification['error']}")
                 self.confirmed = (self.verification_fit["normalized_emittance_mm_mrad"] <
                                   self.baseline_fit["normalized_emittance_mm_mrad"] and
-                                  (self.ict1_verification is None or self.ict1_verification["feasible"]))
+                                  (self.ict1_verification is None or self.ict1_verification["feasible"]) and
+                                  (self.ict2_verification is None or self.ict2_verification["feasible"]))
                 self.status = "completed"
             except WorkflowInterrupted as exc:
                 self.status = str(exc)
@@ -726,8 +767,11 @@ class InfoBAXWorkflow:
                     if self.ict1_settings is not None:
                         window = self._capture_ict1(candidate, "apply", self.initial["scan_k1"])
                         action.update(ict1_window_id=window["window_id"], ict1=window["summary"])
-                        if not window["summary"]["feasible"]:
-                            raise ValueError(window["summary"].get("error", "ICT1 charge below the apply limit"))
+                        if self.ict2_settings is not None:
+                            action["ict2"] = window["ict2"]["summary"]
+                        for monitor in self.charge_monitors:
+                            if not action[monitor]["feasible"]:
+                                raise ValueError(action[monitor].get("error", f"{monitor.upper()} charge below the apply limit"))
                     self.restoration_status = "not_at_initial"
                 else:
                     self._restore_initial()
@@ -753,7 +797,8 @@ class InfoBAXWorkflow:
     def load(cls, config, machine, run_dir, **kwargs):
         content = (Path(run_dir)/cls.filename).read_bytes()
         data = json.loads(content)
-        expected_schema = WORKFLOW_SCHEMA if config.ict1_settings is None else ICT1_WORKFLOW_SCHEMA
+        expected_schema = (DUAL_CHARGE_WORKFLOW_SCHEMA if config.ict2_settings is not None else
+                           WORKFLOW_SCHEMA if config.ict1_settings is None else ICT1_WORKFLOW_SCHEMA)
         if (data.get("schema") != expected_schema
                 or data["config_fingerprint"] != config.fingerprint
                 or data["machine_fingerprint"] != machine.fingerprint):
@@ -766,11 +811,14 @@ class InfoBAXWorkflow:
             setattr(obj, key, data[key])
         obj.scan_results = data.get("scan_results", {})
         obj.last_decision = data.get("last_decision")
-        if expected_schema == ICT1_WORKFLOW_SCHEMA:
+        if config.ict1_settings is not None:
             obj.ict1_baseline = data["ict1"]["baseline"]
             obj.ict1_verification = data["ict1"]["verification"]
             obj.restore_readback = data["ict1"]["restore_readback"]
             obj.eig_seconds = data["ict1"]["eig_seconds"]
+        if config.ict2_settings is not None:
+            obj.ict2_baseline = data["ict2"]["baseline"]
+            obj.ict2_verification = data["ict2"]["verification"]
         obj.candidates = tuple(tuple(point) if isinstance(point, list) else point for point in data["candidates"])
         if obj.initial is not None and isinstance(obj.initial["current_a"], list):
             obj.initial["current_a"] = tuple(obj.initial["current_a"])
@@ -780,7 +828,9 @@ class InfoBAXWorkflow:
             obj.core = InfoBAXCore.from_checkpoint(obj._pool(), data["core"])
             if (obj.core.ict1 is None) != (expected_schema == WORKFLOW_SCHEMA):
                 raise ValueError("Workflow and checkpoint ICT1 settings disagree")
-            if expected_schema == ICT1_WORKFLOW_SCHEMA and not getattr(machine, "recovery_only", False):
+            if (obj.core.ict2 is None) != (config.ict2_settings is None):
+                raise ValueError("Workflow and checkpoint ICT2 settings disagree")
+            if config.ict1_settings is not None and not getattr(machine, "recovery_only", False):
                 obj._recover_point_charges()
         for action in obj.actions:
             if action["state"] == "pending":

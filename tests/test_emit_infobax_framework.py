@@ -170,6 +170,122 @@ class FrameworkTests(unittest.TestCase):
             self.page.ict1_limit.minimum.setText(str(minimum_nc))
         return pv
 
+    def mock_dual_charge(self, ict2_charge, minimum_nc=.95):
+        ict1 = self.mock_ict1(lambda: 1., minimum_nc=.95)
+        ict2 = SimpleNamespace(wait_for_connection=lambda timeout: True,
+                              get_with_metadata=lambda **kwargs: {"value": ict2_charge(), "timestamp": time.time()})
+        ict2_pv = resolve_channel(self.context, "ICT02", "charge")
+        patch.object(main.epics, "PV", side_effect=lambda name, **kwargs: ict2 if name == ict2_pv else ict1).start()
+        self.page.ict2_enabled.setChecked(True)
+        self.page.ict2_limit.minimum.setText(str(minimum_nc))
+        return ict2
+
+    def test_ict2_participates_in_search_replay_and_apply_guard(self):
+        from scripts.replay_emit_infobax import replay
+        ict2 = self.mock_dual_charge(lambda: .85 if self.values[self.pvs['sol']] == 0 else 1.)
+        self.page.active.setValue(5)
+        self.dialog.start(); self.complete()
+        workflow = self.page.workflow
+        self.assertEqual(workflow.status, "completed", workflow.error)
+        self.assertEqual(workflow.payload()["schema"], "half_infobax_workflow_v4")
+        self.assertEqual(workflow.config.ict2_settings["element_id"], "ICT02")
+        self.assertTrue(workflow.ict1_verification["feasible"])
+        self.assertTrue(workflow.ict2_verification["feasible"])
+        self.assertTrue(workflow.confirmed)
+        self.assertTrue(any(row.charge_nc < .95 for row in workflow.core.ict2_observations))
+        self.assertTrue(all(row.charge_nc >= .95 for row in workflow.core.ict1_observations))
+        self.assertEqual(self.page.table.columnCount(), 8)
+        self.assertIn("ICT1 & ICT2 P(pass)", self.page.posterior.text())
+        report = replay(workflow.run_dir)
+        self.assertEqual(report["baseline_ict2"]["value"], 1.)
+        self.assertTrue(report["verification_ict2"]["feasible"])
+        ict2.get_with_metadata = lambda **kw: {"value": .85, "timestamp": time.time()}
+        with patch("half_linac.src.apps.emit_measure.infobax_page.QMessageBox.question", return_value=main.QMessageBox.Yes):
+            self.page.manual("best")
+        self.complete()
+        self.assertFalse(workflow.confirmed)
+        self.assertEqual(workflow.actions[-1]["state"], "failed")
+        self.assertTrue(workflow.actions[-1]["ict1"]["feasible"])
+        self.assertFalse(workflow.actions[-1]["ict2"]["feasible"])
+        self.assertEqual(workflow.restoration_status, "succeeded")
+        self.assertEqual(self.values[self.pvs['sol']], 1.)
+        replay(workflow.run_dir)
+
+    def test_ict2_low_baseline_stops_before_initialization(self):
+        self.mock_dual_charge(lambda: .9)
+        self.dialog.start(); self.complete()
+        workflow = self.page.workflow
+        self.assertEqual(workflow.status, "failed")
+        self.assertIn("Baseline ICT2", workflow.error)
+        self.assertIsNone(workflow.core)
+        self.assertEqual({r["phase"] for r in workflow.records}, {"baseline"})
+        self.assertEqual(workflow.restoration_status, "succeeded")
+
+    def test_ict2_failed_verification_prevents_confirmation(self):
+        self.mock_dual_charge(lambda: .85 if self.page.workflow.status == "verification" else 1.)
+        self.dialog.start(); self.complete()
+        workflow = self.page.workflow
+        self.assertEqual(workflow.status, "completed", workflow.error)
+        self.assertTrue(workflow.ict1_verification["feasible"])
+        self.assertFalse(workflow.ict2_verification["feasible"])
+        self.assertFalse(workflow.confirmed)
+        self.assertFalse(self.dialog.apply_button.isEnabled())
+        self.assertEqual(workflow.restoration_status, "succeeded")
+
+    def test_ict2_settings_reload_and_resume(self):
+        self.mock_dual_charge(lambda: 1.)
+        self.page.ict2_limit.mode.setCurrentIndex(self.page.ict2_limit.mode.findData("retention"))
+        self.page.ict2_limit.retention.setValue(90.)
+        self.start_paused("verification")
+        workflow = self.page.workflow
+        self.assertEqual(workflow.status, "paused", workflow.error)
+        with patch("half_linac.src.apps.emit_measure.infobax_page.QFileDialog.getOpenFileName",
+                   return_value=(str(workflow.path), "")):
+            self.page.load_run()
+        self.assertTrue(self.page.ict2_enabled.isChecked())
+        self.assertEqual(self.page.ict2_limit.mode.currentData(), "retention")
+        self.assertEqual(self.page.ict2_limit.retention.value(), 90.)
+        self.page.ict2_limit.retention.setValue(85.)
+        self.pv_writes.clear()
+        self.dialog.start(); self.complete()
+        self.assertIn("ICT2 constraint settings differ", self.dialog.status.text())
+        self.assertEqual(self.pv_writes, [])
+        self.page.ict2_limit.retention.setValue(90.)
+        self.dialog.start(); self.complete()
+        workflow = self.page.workflow
+        self.assertEqual(workflow.status, "completed", workflow.error)
+        self.assertAlmostEqual(workflow.ict2_baseline["minimum_nc"], .9)
+        self.assertTrue(workflow.ict1_verification["feasible"])
+        self.assertTrue(workflow.ict2_verification["feasible"])
+        self.assertEqual(len(workflow.verification), 3)
+        # With no active queries, the selected endpoint need not improve emittance.
+        self.assertEqual(workflow.confirmed,
+                         workflow.verification_fit["normalized_emittance_mm_mrad"] <
+                         workflow.baseline_fit["normalized_emittance_mm_mrad"])
+        self.assertEqual(workflow.restoration_status, "succeeded")
+
+    def test_ict2_disconnection_blocks_run_and_restores(self):
+        ict2 = self.mock_dual_charge(lambda: 1.)
+        ict2.wait_for_connection = lambda timeout: False
+        self.dialog.start(); self.complete()
+        workflow = self.page.workflow
+        self.assertEqual(workflow.status, "failed")
+        self.assertIn("ICT2", workflow.error)
+        self.assertIsNone(workflow.core)
+        self.assertFalse(workflow.confirmed)
+        self.assertEqual(workflow.restoration_status, "succeeded")
+
+    def test_ict2_is_optional_and_requires_ict1(self):
+        self.assertFalse(self.page.ict2_enabled.isChecked())
+        self.assertFalse(self.page.ict2_enabled.isEnabled())
+        self.page.ict1_enabled.setChecked(True)
+        self.assertTrue(self.page.ict2_enabled.isEnabled())
+        self.page.ict2_enabled.setChecked(True)
+        self.assertTrue(self.page.ict2_limit.isEnabled())
+        self.page.ict1_enabled.setChecked(False)
+        self.assertFalse(self.page.ict2_enabled.isChecked())
+        self.assertFalse(self.page.ict2_limit.isEnabled())
+
     def test_ict1_search_records_low_charge_and_replays_active_ranking(self):
         from scripts.replay_emit_infobax import replay
 

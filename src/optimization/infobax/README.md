@@ -46,6 +46,22 @@ workflow saves the original and review diagnostics in optional `last_decision`
 metadata (`zero_eig_v1`); older archives without it remain readable. This does
 not change the emittance improvement test or automatically apply a recommendation.
 
+The integrated emittance page also supports an optional ICT2 limit alongside
+ICT1, with the same minimum-charge/retention controls as Constrained BO. Both
+limits must pass. Each monitor has its own normalized workpoint charge GP;
+acquisition conditions on both measurements and recommendations report the two
+marginal pass probabilities and their joint sampled pass probability. This uses
+independent charge posteriors and the existing workpoint-only charge model;
+it does not model charge dependence on the scan K1. Full-grid verification and
+the apply-time charge check still enforce both measured limits.
+
+Dual-charge workflows/checkpoints use v4. Single-ICT1 archives keep their v3
+format and numerical sampling. Each stable capture keeps the ICT1 samples at
+the top level of its existing window file and ICT2 samples under `ict2`, linked
+by the same window ID. Samples are acquired sequentially at the held setting;
+this is not a pulse-by-pulse transmission measurement. The offline replay script
+checks both monitors without opening PVs.
+
 ## Evidence and boundary
 
 `tests/fixtures/infobax_m0_golden.json` was generated from the frozen research

@@ -62,7 +62,7 @@ def binary_sign_information_quadrature(observation_noise_std: float) -> float:
 
 
 class InfoBAXEstimator:
-    """Estimate information from a beam-size query with optional ICT1 observation."""
+    """Estimate information from a beam-size query with optional ICT1/ICT2 observations."""
 
     def __init__(
         self,
@@ -72,6 +72,7 @@ class InfoBAXEstimator:
         *,
         seed: int,
         ict1_posterior: GaussianStatePosterior | None = None,
+        ict2_posterior: GaussianStatePosterior | None = None,
         scans_per_candidate: int = 1,
     ) -> None:
         self.posterior = posterior
@@ -92,6 +93,9 @@ class InfoBAXEstimator:
             size=(config.inner_samples, posterior.query_count)
         )
         self.ict1_posterior = ict1_posterior
+        self.ict2_posterior = ict2_posterior
+        if ict2_posterior is not None and ict1_posterior is None:
+            raise ValueError("ICT2 requires the primary ICT1 constraint")
         self.scans_per_candidate = scans_per_candidate
         direct_samples = posterior.sample(config.direct_prior_samples, self.seed + 1)
         if ict1_posterior is None:
@@ -108,7 +112,18 @@ class InfoBAXEstimator:
             )
             self._base_ict1_samples = ict1_posterior.sample(config.inner_samples, self.seed + 4)
             direct_ict1 = ict1_posterior.sample(config.direct_prior_samples, self.seed + 5)
-            direct_categories = algorithm.evaluate(direct_samples, direct_ict1).categories
+            if ict2_posterior is None:
+                direct_categories = algorithm.evaluate(direct_samples, direct_ict1).categories
+            else:
+                if ict2_posterior.query_count != ict1_posterior.query_count:
+                    raise ValueError("ICT2 posterior does not match the candidate pool")
+                ict2_rng = np.random.default_rng(self.seed + 6)
+                self._ict2_standard_normal = ict2_rng.permutation(self._fantasy_standard_normal)
+                self._base_ict2_observation_noise = ict2_rng.normal(
+                    size=(config.inner_samples, ict2_posterior.query_count))
+                self._base_ict2_samples = ict2_posterior.sample(config.inner_samples, self.seed + 7)
+                direct_ict2 = ict2_posterior.sample(config.direct_prior_samples, self.seed + 8)
+                direct_categories = algorithm.evaluate(direct_samples, direct_ict1, direct_ict2).categories
         self.direct_prior_probabilities = categorical_probabilities(
             direct_categories, algorithm.category_count
         )
@@ -179,7 +194,13 @@ class InfoBAXEstimator:
                 self.ict1_posterior, index // self.scans_per_candidate, self._base_ict1_samples,
                 self._base_ict1_observation_noise, self._ict1_standard_normal,
             )
-            conditioned = zip(beam_samples, ict1_samples, strict=True)
+            if self.ict2_posterior is None:
+                conditioned = zip(beam_samples, ict1_samples, strict=True)
+            else:
+                ict2_samples = self._conditional_samples(
+                    self.ict2_posterior, index // self.scans_per_candidate, self._base_ict2_samples,
+                    self._base_ict2_observation_noise, self._ict2_standard_normal)
+                conditioned = zip(beam_samples, ict1_samples, ict2_samples, strict=True)
         category_rows: list[np.ndarray] = []
         probability_rows: list[np.ndarray] = []
         for samples in conditioned:
