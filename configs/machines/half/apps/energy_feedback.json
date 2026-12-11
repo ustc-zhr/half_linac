@@ -159,5 +159,173 @@
   "logging": {
     "file_prefix": "energy_feedback",
     "flush_every_n_rows": 1
+  },
+  "label": "Linac exit · LLRF18/19",
+  "feedback_modes": {
+    "bl01": {
+      "label": "BL01 · BPM05 → KLY01",
+      "control_backends": [
+        "real"
+      ],
+      "real_status": "read_only",
+      "write_control": {
+        "default": "blocked",
+        "real": "blocked"
+      },
+      "measurement": {
+        "id": "bl01_bpm05",
+        "kind": "bpm_dispersion",
+        "label": "BL01 BPM05 (BPM03/04 monitors)",
+        "observable": {
+          "label": "BL01 BPM05 x",
+          "unit": "mm",
+          "valid_range": [
+            -1000.0,
+            1000.0
+          ]
+        },
+        "geometry": {
+          "upstream_bpms": [
+            "BPM03",
+            "BPM04"
+          ],
+          "dispersive_bpm": "BPM05",
+          "note": "BPM03/04 are diagnostic monitors only: a=b=0. All three BPMs are between BL01A and BL01B; no orbit/energy separation is claimed."
+        },
+        "fct": {
+          "element": "ICT01",
+          "channel": "charge",
+          "unit": "PV units"
+        },
+        "calibration": {
+          "ready": false,
+          "version": null,
+          "a": 0.0,
+          "b": 0.0,
+          "response_q_mm_per_unit": null,
+          "fct_min": null,
+          "q_action_range_mm": null
+        }
+      },
+      "control_groups": [
+        {
+          "id": "kly01_hv",
+          "label": "KLY01 HVDC",
+          "deadband": 0.0,
+          "actuators": [
+            {
+              "id": "kly01_hv",
+              "label": "KLY01 HVDC",
+              "element": "KLY01",
+              "setpoint": "voltage_set",
+              "readback": "voltage_readback",
+              "unit": "V",
+              "max_step": 0.0,
+              "max_session_delta": 0.0,
+              "verify_tolerance": 0.0,
+              "command_basis": "setpoint"
+            }
+          ]
+        }
+      ],
+      "controller": {
+        "mode": "I",
+        "kp": 0.0,
+        "ki": 0.01,
+        "control_period_s": 10.0,
+        "window_aggregation": "median",
+        "require_reference_capture": true
+      },
+      "safety": {
+        "rf_phase_elements": {
+          "acc1": "LLRF01",
+          "prebuncher": "LLRFPB"
+        },
+        "phase_limit_deg": 0.0,
+        "limits": {
+          "hv_readback_tolerance": 0.0
+        }
+      },
+      "write_verification": {
+        "timeout_s": 8.0,
+        "verify_readback": true
+      },
+      "operator_controls": {
+        "sample_period_s": [
+          0.1,
+          1.0
+        ],
+        "control_period_s": [
+          1.0,
+          60.0
+        ],
+        "target": [
+          -1000.0,
+          1000.0
+        ],
+        "gain": [
+          0.0,
+          1.0
+        ],
+        "kp": [
+          0.0,
+          1.0
+        ],
+        "max_knob_step": [
+          0.0,
+          0.0
+        ],
+        "action_window": [
+          0.0,
+          0.0
+        ],
+        "max_session_delta": [
+          0.0,
+          0.0
+        ]
+      },
+      "runtime": {
+        "sample_period_s": 1.0,
+        "max_history_points": 36000
+      },
+      "recording": {
+        "additional_signals": [
+          {
+            "id": "bpm03_sum",
+            "element": "BPM03",
+            "channel": "sum",
+            "unit": "PV units"
+          },
+          {
+            "id": "bpm04_sum",
+            "element": "BPM04",
+            "channel": "sum",
+            "unit": "PV units"
+          },
+          {
+            "id": "bpm05_sum",
+            "element": "BPM05",
+            "channel": "sum",
+            "unit": "PV units"
+          },
+          {
+            "id": "llrf01_amplitude",
+            "element": "LLRF01",
+            "channel": "amplitude_readback",
+            "unit": "%"
+          },
+          {
+            "id": "llrfpb_amplitude",
+            "element": "LLRFPB",
+            "channel": "amplitude_readback",
+            "unit": "%"
+          }
+        ]
+      },
+      "logging": {
+        "file_prefix": "half_bl01_energy_feedback",
+        "flush_every_n_rows": 1
+      }
+    }
   }
 }

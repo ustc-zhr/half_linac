@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import math
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -28,6 +29,31 @@ from .models import ShadowActuator, ShadowControlGroup
 
 APP_DIR = Path(__file__).resolve().parent
 WORKFLOW_NAME = "energy_feedback"
+
+
+def feedback_modes(context: AppContext) -> dict[str, str]:
+    workflow = context.profile.workflows[WORKFLOW_NAME]
+    return {
+        "default": str(workflow.get("label", "Default")),
+        **{key: str(value["label"]) for key, value in workflow.get("feedback_modes", {}).items()},
+    }
+
+
+def select_feedback_mode(context: AppContext, mode_id: str) -> AppContext:
+    """Bind measurement, actuator, write policy and logging as one workflow."""
+    raw = context.profile.workflows[WORKFLOW_NAME]
+    if mode_id == "default":
+        workflow = {key: value for key, value in raw.items() if key != "feedback_modes"}
+    else:
+        try:
+            workflow = raw["feedback_modes"][mode_id]
+        except KeyError as exc:
+            raise MachineProfileError(f"Unknown energy feedback mode {mode_id!r}") from exc
+    profile = replace(context.profile, workflows={
+        **context.profile.workflows, WORKFLOW_NAME: copy.deepcopy(workflow),
+    })
+    resolve_energy_feedback_workflow(profile)
+    return replace(context, profile=profile)
 
 
 def load_runtime_config(
@@ -115,10 +141,17 @@ def load_runtime_config(
             key = f"record.{recording_id}"
             add_signal(key, raw_signal)
             recording_keys.append(key)
-        q_keys = (
-            bpm_keys["BPM02"]["x"],
-            bpm_keys["BPM03"]["x"],
-            bpm_keys["BPM04"]["x"],
+        geometry = measurement["geometry"]
+        q_keys = tuple(bpm_keys[bpm]["x"] for bpm in (
+            *geometry["upstream_bpms"], geometry["dispersive_bpm"],
+        ))
+        hv_unit = safety_profile["hv"]["setpoint"]["unit"]
+        hv_scale_to_kv = 0.001 if hv_unit == "V" else 1.0
+        limits = safety_profile["limits"]
+        hv_tolerance_kv = (
+            float(limits["hv_readback_tolerance"]) * hv_scale_to_kv
+            if "hv_readback_tolerance" in limits
+            else float(limits["hv_readback_tolerance_kv"])
         )
         observable = copy.deepcopy(dict(measurement["observable"]))
         measurement_sources[default_measurement_id] = {
@@ -133,6 +166,10 @@ def load_runtime_config(
             "calibration": copy.deepcopy(dict(measurement["calibration"])),
             "stale_timeout_s": float(workflow["runtime"]["stale_timeout_s"]),
             "bpm_keys": bpm_keys,
+            "bpm_scale_to_mm": float(context.profile.machine.bpm_scale_to_mm(backend)),
+            "hv_scale_to_kv": hv_scale_to_kv,
+            "beam_label": str(measurement["fct"]["element"]),
+            "beam_unit": str(measurement["fct"].get("unit", "a.u.")),
             "bpm_signal_keys": tuple(bpm_signal_keys),
             "measurement_keys": q_keys,
             "q_keys": q_keys,
@@ -146,9 +183,7 @@ def load_runtime_config(
                     dict(safety_profile["reference_capture"])
                 ),
                 "safety": {
-                    "hv_readback_tolerance_kv": float(
-                        safety_profile["limits"]["hv_readback_tolerance_kv"]
-                    ),
+                    "hv_readback_tolerance_kv": hv_tolerance_kv,
                     "phase_limit_deg": copy.deepcopy(
                         dict(safety_profile["limits"]["phase_limit_deg"])
                     ),
@@ -360,7 +395,7 @@ def load_runtime_config(
             raw_group.get("action_window"),
         )
         if measurement_kind == "bpm_dispersion":
-            response_value = calibration.get("response_q_mm_per_kv")
+            response_value = calibration.get("response_q_mm_per_unit", calibration.get("response_q_mm_per_kv"))
             action_window = calibration.get("q_action_range_mm")
         groups.append(
             ShadowControlGroup(

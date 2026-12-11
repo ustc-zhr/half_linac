@@ -700,24 +700,29 @@ def _validate_bpm_dispersion_safety(
     profile: MachineProfile,
     raw: Any,
     backends: Sequence[str],
+    *,
+    pending: bool = False,
 ) -> tuple[tuple[str, str], tuple[str, str]]:
     safety = _mapping(profile, raw, "safety")
     _text(profile, safety.get("id"), "safety.id")
 
     hv = _mapping(profile, safety.get("hv"), "safety.hv")
+    hv_unit = hv.get("setpoint", {}).get("unit")
+    if hv_unit not in {"V", "kV"}:
+        _fail(profile, "safety HV unit must be V or kV")
     hv_setpoint = _signal(
         profile,
         hv.get("setpoint"),
         "safety.hv.setpoint",
         backends,
-        expected_unit="kV",
+        expected_unit=hv_unit,
     )
     hv_readback = _signal(
         profile,
         hv.get("readback"),
         "safety.hv.readback",
         backends,
-        expected_unit="kV",
+        expected_unit=hv_unit,
     )
 
     channels = _sequence(profile, safety.get("rf_channels"), "safety.rf_channels")
@@ -754,9 +759,10 @@ def _validate_bpm_dispersion_safety(
     limits = _mapping(profile, safety.get("limits"), "safety.limits")
     _number(
         profile,
-        limits.get("hv_readback_tolerance_kv"),
-        "safety.limits.hv_readback_tolerance_kv",
-        positive=True,
+        limits.get("hv_readback_tolerance", limits.get("hv_readback_tolerance_kv")),
+        "safety.limits.hv_readback_tolerance",
+        positive=not pending,
+        nonnegative=True,
     )
 
     phase_limits = _mapping(
@@ -771,7 +777,8 @@ def _validate_bpm_dispersion_safety(
             profile,
             phase_limits[channel_id],
             f"safety.limits.phase_limit_deg.{channel_id}",
-            positive=True,
+            positive=not pending,
+            nonnegative=True,
         )
     for key in ("require_valid_pv", "hold_on_fault"):
         if limits.get(key, True) is not True:
@@ -827,7 +834,7 @@ def _validate_bpm_dispersion_workflow(
         _text(profile, geometry.get("note"), "measurement.geometry.note")
 
     fct_id, _ = _signal(
-        profile, measurement.get("fct"), "measurement.fct", backends, expected_unit="a.u."
+        profile, measurement.get("fct"), "measurement.fct", backends
     )
     if profile.get_element(fct_id).kind != "ct":
         _fail(profile, "measurement.fct must reference a current-transformer element")
@@ -836,10 +843,14 @@ def _validate_bpm_dispersion_workflow(
     ready = calibration.get("ready")
     if not isinstance(ready, bool):
         _fail(profile, "measurement.calibration.ready must be boolean")
+    response_key = (
+        "response_q_mm_per_unit" if "response_q_mm_per_unit" in calibration
+        else "response_q_mm_per_kv"
+    )
     numeric_fields = (
         "a",
         "b",
-        "response_q_mm_per_kv",
+        response_key,
         "fct_min",
         "q_action_range_mm",
     )
@@ -847,8 +858,8 @@ def _validate_bpm_dispersion_workflow(
         value = calibration.get(key)
         if ready or value is not None:
             number = _number(profile, value, f"measurement.calibration.{key}")
-            if key == "response_q_mm_per_kv" and number == 0:
-                _fail(profile, "measurement.calibration.response_q_mm_per_kv must be non-zero")
+            if key == response_key and number == 0:
+                _fail(profile, f"measurement.calibration.{response_key} must be non-zero")
             if key in {
                 "fct_min",
                 "q_action_range_mm",
@@ -861,6 +872,7 @@ def _validate_bpm_dispersion_workflow(
         profile,
         workflow.get("safety"),
         backends,
+        pending=not ready and not write_backends,
     )
 
     recording = _mapping(profile, workflow.get("recording"), "recording")
@@ -887,7 +899,8 @@ def _validate_bpm_dispersion_workflow(
     _text(profile, group.get("id"), "control_groups[0].id")
     _text(profile, group.get("label"), "control_groups[0].label")
     _number(profile, group.get("loop_gain"), "control_groups[0].loop_gain", positive=True)
-    _number(profile, group.get("max_knob_step"), "control_groups[0].max_knob_step", positive=True)
+    pending = not ready and not write_backends
+    _number(profile, group.get("max_knob_step"), "control_groups[0].max_knob_step", positive=not pending, nonnegative=True)
     _number(profile, group.get("deadband", 0), "control_groups[0].deadband", nonnegative=True)
     if ready:
         if float(calibration["q_action_range_mm"]) <= float(group.get("deadband", 0)):
@@ -898,6 +911,8 @@ def _validate_bpm_dispersion_workflow(
     actuator = _mapping(profile, actuators[0], "control_groups[0].actuators[0]")
     element_id = _text(profile, actuator.get("element"), "control actuator element")
     unit = _text(profile, actuator.get("unit"), "control actuator unit")
+    if unit != "kV" and response_key == "response_q_mm_per_kv":
+        _fail(profile, "non-kV actuators require response_q_mm_per_unit in native actuator units")
     setpoint = _text(profile, actuator.get("setpoint"), "control actuator setpoint")
     readback = _text(profile, actuator.get("readback"), "control actuator readback")
     _signal(profile, {"element": element_id, "channel": setpoint, "unit": unit}, "control actuator setpoint", backends, expected_unit=unit)
@@ -907,11 +922,11 @@ def _validate_bpm_dispersion_workflow(
     if safety_hv_readback != (element_id, readback):
         _fail(profile, "safety HV readback must match the control actuator readback")
     _number(profile, actuator.get("coefficient"), "control actuator coefficient")
-    max_step = _number(profile, actuator.get("max_step"), "control actuator max_step", positive=True)
-    session_limit = _number(profile, actuator.get("max_session_delta"), "control actuator max_session_delta", positive=True)
+    max_step = _number(profile, actuator.get("max_step"), "control actuator max_step", positive=not pending, nonnegative=True)
+    session_limit = _number(profile, actuator.get("max_session_delta"), "control actuator max_session_delta", positive=not pending, nonnegative=True)
     if session_limit < max_step:
         _fail(profile, "control actuator session limit must be at least one step")
-    _number(profile, actuator.get("verify_tolerance"), "control actuator verify_tolerance", positive=True)
+    _number(profile, actuator.get("verify_tolerance"), "control actuator verify_tolerance", positive=not pending, nonnegative=True)
     if actuator.get("command_resolution") is not None:
         _number(
             profile,
@@ -981,6 +996,17 @@ def validate_energy_feedback_workflow(
     control_backend: str | None = None,
 ) -> None:
     """Validate monitoring, shadow calculation, and explicitly enabled writes."""
+
+    modes = _mapping(profile, workflow.get("feedback_modes", {}), "feedback_modes")
+    for mode_id, mode in modes.items():
+        _text(profile, mode_id, "feedback mode id")
+        if mode_id == "default":
+            _fail(profile, "feedback mode id 'default' is reserved")
+        mode = _mapping(profile, mode, f"feedback_modes.{mode_id}")
+        _text(profile, mode.get("label"), f"feedback_modes.{mode_id}.label")
+        if "feedback_modes" in mode:
+            _fail(profile, "feedback modes cannot be nested")
+        validate_energy_feedback_workflow(profile, mode, control_backend=control_backend)
 
     workflow = _normalize_energy_feedback_workflow(profile, workflow)
 

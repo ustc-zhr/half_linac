@@ -1,4 +1,4 @@
-"""IRFEL FIR BPM-dispersion observable and session safety checks."""
+"""BPM-dispersion observable and session safety checks."""
 
 from __future__ import annotations
 
@@ -27,9 +27,9 @@ def _numeric_issue(calibration: Mapping[str, Any], key: str) -> str:
     try:
         value = float(calibration.get(key))
     except (TypeError, ValueError):
-        return f"FIR calibration {key} is missing"
+        return f"BPM calibration {key} is missing"
     if not math.isfinite(value):
-        return f"FIR calibration {key} is not finite"
+        return f"BPM calibration {key} is not finite"
     return ""
 
 
@@ -45,23 +45,24 @@ def shadow_calibration_issue(calibration: Mapping[str, Any]) -> str:
     issue = observable_calibration_issue(calibration)
     if issue:
         return issue
-    for key in ("response_q_mm_per_kv", "q_action_range_mm"):
+    response_key = "response_q_mm_per_unit" if "response_q_mm_per_unit" in calibration else "response_q_mm_per_kv"
+    for key in (response_key, "q_action_range_mm"):
         issue = _numeric_issue(calibration, key)
         if issue:
             return issue
-    if float(calibration["response_q_mm_per_kv"]) == 0:
-        return "FIR calibration response_q_mm_per_kv must be non-zero"
+    if float(calibration[response_key]) == 0:
+        return f"BPM calibration {response_key} must be non-zero"
     if float(calibration["q_action_range_mm"]) <= 0:
-        return "FIR calibration q_action_range_mm must be positive"
+        return "BPM calibration q_action_range_mm must be positive"
     return ""
 
 
 def calibration_issue(calibration: Mapping[str, Any]) -> str:
     if calibration.get("ready") is not True:
-        return "FIR calibration is not marked ready"
+        return "Calibration pending: response, noise deadband, limits and beam/RF guards must be measured"
     version = str(calibration.get("version", "")).strip()
     if not version:
-        return "FIR calibration version is missing"
+        return "BPM calibration version is missing"
     issue = shadow_calibration_issue(calibration)
     if issue:
         return issue
@@ -69,7 +70,7 @@ def calibration_issue(calibration: Mapping[str, Any]) -> str:
     if issue:
         return issue
     if float(calibration["fct_min"]) <= 0:
-        return "FIR calibration fct_min must be positive"
+        return "BPM calibration fct_min must be positive"
     return ""
 
 
@@ -86,7 +87,7 @@ def capture_session_reference(
 ) -> FirSessionReference:
     target_q_mm = float(target_q_mm)
     if not math.isfinite(target_q_mm):
-        raise ValueError("FIR target is not finite")
+        raise ValueError("BPM target is not finite")
     return FirSessionReference(target_q_mm, int(window_sequence))
 
 
@@ -103,7 +104,7 @@ def check_session_guards(
 
 
 class BpmDispersionProvider:
-    """Compute q = BPM04.x - a*BPM02.x - b*BPM03.x in millimetres."""
+    """Compute q = x3 - a*x1 - b*x2 using configured BPMs, in millimetres."""
 
     def __init__(self, client: PVClient, source: Mapping[str, Any]) -> None:
         self.client = client
@@ -142,6 +143,8 @@ class BpmDispersionProvider:
         for key in self.required_keys:
             reading = readings.get(key)
             value, reading_issue = _reading_value(reading)
+            if value is not None and key in self.source["bpm_signal_keys"]:
+                value *= float(self.source.get("bpm_scale_to_mm", 1.0))
             diagnostics[key] = value
             timestamps[key] = reading.source_timestamp if reading else None
             if reading_issue:
@@ -183,7 +186,7 @@ class BpmDispersionProvider:
         if not issue and calibration_problem:
             issue = calibration_problem
         if not issue and q_value is None:
-            issue = "FIR q observable is unavailable"
+            issue = "BPM q observable is unavailable"
 
         source_times = [
             timestamp
@@ -192,7 +195,7 @@ class BpmDispersionProvider:
             and math.isfinite(float(timestamp))
         ]
         valid_reason = (
-            "FIR BPM-dispersion sample valid; BPM monitor events define samples; "
+            "BPM-dispersion sample valid; BPM monitor events define samples; "
             "EPICS timestamps are diagnostic only"
         )
         return EnergyMeasurement(
@@ -341,7 +344,7 @@ class FirFeedbackCoordinator:
 
     def capture_latest(self) -> FirSessionReference:
         if self.latest_window is None:
-            raise ValueError("wait for a complete FIR control window")
+            raise ValueError("wait for a complete BPM control window")
         self.reference = capture_session_reference(
             self.latest_window.measurement.control_value,
             window_sequence=self.latest_window.sequence,
@@ -354,7 +357,7 @@ class FirFeedbackCoordinator:
             raise ValueError("capture the current-energy reference first")
         return self.controller.propose(
             -float(measurement.control_error),
-            float(self.calibration["response_q_mm_per_kv"]),
+            float(self.calibration.get("response_q_mm_per_unit", self.calibration.get("response_q_mm_per_kv"))),
         )
 
     def commit(
@@ -504,7 +507,7 @@ def safety_audit_fields(
     safety = source["rf_safety"]["safety"]
     diagnostics: dict[str, float | None] = {
         "safety.reference_captured": 1.0 if checker is not None else 0.0,
-        "safety.fct_minimum": float(calibration["fct_min"]),
+        "safety.fct_minimum": calibration.get("fct_min"),
         "safety.hv_readback_tolerance_kv": float(
             safety["hv_readback_tolerance_kv"]
         ),
@@ -512,7 +515,7 @@ def safety_audit_fields(
     errors: dict[str, str] = {}
 
     fct = guard_values.get(source["fct_key"])
-    if fct is not None:
+    if fct is not None and calibration.get("fct_min") is not None:
         diagnostics["safety.fct_margin"] = (
             abs(float(fct)) - float(calibration["fct_min"])
         )
@@ -563,7 +566,9 @@ def window_guard_details(
     fct = diagnostics.get(source["fct_key"])
     fct_min = diagnostics.get("safety.fct_minimum")
     if fct is not None and fct_min is not None and abs(fct) < fct_min:
-        notices.append(f"|FCT| {abs(fct):.4g} a.u. (min {fct_min:g} a.u.)")
+        label = source.get("beam_label", "FCT")
+        unit = source.get("beam_unit", "a.u.")
+        notices.append(f"|{label}| {abs(fct):.4g} {unit} (min {fct_min:g} {unit})")
 
     hv_delta = diagnostics.get("safety.hv_readback_minus_setpoint_kv")
     hv_limit = diagnostics.get("safety.hv_readback_tolerance_kv")
@@ -610,6 +615,8 @@ def rf_hv_aggregate(
         if value is None:
             continue
         value = float(value)
+        if name in {"hv_setpoint", "hv_readback"}:
+            value *= float(source.get("hv_scale_to_kv", 1.0))
         if math.isfinite(value):
             aggregate[name] = value
     return aggregate

@@ -98,3 +98,49 @@ verification, session displacement, and plots remain continuous across the
 
 Run through the Control Room launcher or, after sourcing scripts/setup.sh,
 run python3 src/apps/energy_feedback/main.py.
+
+## HALF BL01 commissioning
+
+Stop acquisition and select **BL01 · BPM05 → KLY01** in the header, then
+press Start. The original Linac exit / LLRF18–19 mode remains the default.
+Switching modes replaces the complete measurement, actuator, safety and write
+policy, clears references and history, and leaves acquisition stopped.
+
+BL01 uses BPM05 X with `a=b=0`; BPM03/04 are displayed and recorded as
+diagnostics. All three BPMs must provide valid readings. These BPMs are between
+BL01A and BL01B, so this mode does **not** separate incoming orbit from energy
+changes. HALF BPM PV values are converted to mm using the machine profile.
+KLY01 commands, readbacks and response calibration use native **V**, not kV.
+Only the shared RF/HV safety checker and its explicitly named kV audit fields
+receive converted kV values.
+
+The configured initial timing is 1 s sampling, 10 s non-overlapping median
+windows, pure I control with `ki=0.01 s^-1` (`kp=0`). Calibration is pending:
+BL01 starts read-only, with automatic and manual writes blocked. Full Detail
+shows BPM05 and all three BPM traces without requiring a feedback reference.
+`null` calibration fields and zero limits are deliberate unset values, not
+measured settings or recommended operating limits.
+
+Complete `feedback_modes.bl01` in
+`configs/machines/half/apps/energy_feedback.json` after commissioning:
+
+- Measure the signed KLY01 response and enter
+  `measurement.calibration.response_q_mm_per_unit` in mm/V.
+- Measure window noise and set `control_groups[0].deadband` (mm), then
+  `measurement.calibration.q_action_range_mm` within the validated range.
+- Set actuator `max_step`, `max_session_delta`, `verify_tolerance`, and the
+  measured `command_resolution` in V; update the corresponding operator ranges.
+- Set the ICT01 `fct_min` threshold in the PV's native charge units (the profile
+  currently labels these `PV units` until the engineering unit is verified),
+  RF `phase_limit_deg`, and `safety.limits.hv_readback_tolerance` in V.
+  Verify the selected LLRF01/LLRFPB phase readbacks represent the intended RF
+  signals. BPM sums and RF amplitudes are recorded as additional diagnostics.
+- After validating the response, settling time and guards, record a calibration
+  `version`, mark `ready=true`, set the BL01 `real_status` to `commissioning`
+  and its `write_control.real` to `allowed`. Restart the application to load
+  the calibration, acquire stable data, and use Set Current as Target before
+  enabling feedback. Merely changing the write flag with zero limits fails
+  profile validation.
+
+The default HALF mode and IRFEL calibration/write policies are independent of
+the BL01 mode. Configuration changes do not perform any PV operation.

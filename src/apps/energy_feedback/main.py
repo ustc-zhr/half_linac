@@ -82,7 +82,9 @@ from half_linac.src.apps.energy_feedback.profile_runtime import (
     WORKFLOW_NAME,
     activate_measurement_source,
     build_measurement_provider,
+    feedback_modes,
     load_runtime_config,
+    select_feedback_mode,
 )
 from half_linac.src.apps.energy_feedback.safety import FeedbackSafetyStateMachine
 from half_linac.src.apps.energy_feedback.writer import (
@@ -466,7 +468,7 @@ class AcquisitionThread(QThread):
                         safety_reference_parameters.clear()
                         try:
                             if fir.latest_window is None:
-                                raise ValueError("wait for a complete FIR control window")
+                                raise ValueError("wait for a complete BPM control window")
                             guard_values, guard_read_issue = read_closed_loop_inputs(
                                 client,
                                 source,
@@ -700,12 +702,12 @@ class AcquisitionThread(QThread):
                         elif fir_result is None:
                             decision = FeedbackDecision(
                                 "HOLD",
-                                f"collecting FIR window ({fir.window.pending}/{fir.window.size})",
+                                f"collecting BPM window ({fir.window.pending}/{fir.window.size})",
                                 measurement.control_error,
                             )
                         elif fir.reference is None:
                             decision = FeedbackDecision(
-                                "HOLD", "Set Current as Target to capture the FIR reference", None
+                                "HOLD", "Set Current as Target to capture the BPM reference", None
                             )
                         else:
                             calibration_problem = shadow_calibration_issue(
@@ -910,7 +912,8 @@ class AcquisitionThread(QThread):
         raw = decision.control_parameters.get("raw_knob_delta")
         limited = decision.control_parameters.get("limited_knob_delta")
         if decision.command_accepted and raw is not None and limited is not None and raw != limited:
-            detail = f"HV step {raw:+.4g} kV → {limited:+.4g} kV (limit ±{abs(limited):g} kV)"
+            unit = self.config["control_groups"][0].actuators[0].unit
+            detail = f"HV step {raw:+.4g} {unit} → {limited:+.4g} {unit} (limit ±{abs(limited):g} {unit})"
             self.protection_updated.emit(sampled_at, "LIMITED", detail)
         else:
             self.protection_updated.emit(sampled_at, "OK", "")
@@ -969,8 +972,16 @@ class AcquisitionThread(QThread):
 class EnergyFeedbackWindow(QMainWindow):
     def __init__(self, context: AppContext, *, auto_start: bool = True) -> None:
         super().__init__()
+        self._base_context = context
+        self._mode_id = "default"
+        selected = select_feedback_mode(context, self._mode_id)
+        self._initialize(selected, load_runtime_config(selected), auto_start=auto_start)
+
+    def _initialize(
+        self, context: AppContext, config: dict[str, Any], *, auto_start: bool = False
+    ) -> None:
         self.context = context
-        self.config = load_runtime_config(context)
+        self.config = config
         self.observable_label = str(self.config["observable"]["label"])
         self.observable_unit = str(self.config["observable"]["unit"])
         self._reference_capture_required = bool(
@@ -1010,6 +1021,37 @@ class EnergyFeedbackWindow(QMainWindow):
         if auto_start:
             QTimer.singleShot(0, self.start_acquisition)
 
+    def _on_feedback_mode_changed(self, index: int) -> None:
+        mode_id = str(self.feedback_mode_combo.itemData(index))
+        if mode_id == self._mode_id:
+            return
+        if self.worker is not None or self._manual_write_pending or self._feedback_active:
+            self.feedback_mode_combo.blockSignals(True)
+            self.feedback_mode_combo.setCurrentIndex(self.feedback_mode_combo.findData(self._mode_id))
+            self.feedback_mode_combo.blockSignals(False)
+            return
+        try:
+            context = select_feedback_mode(self._base_context, mode_id)
+            config = load_runtime_config(context)
+        except Exception as exc:  # noqa: BLE001
+            self.feedback_mode_combo.blockSignals(True)
+            self.feedback_mode_combo.setCurrentIndex(self.feedback_mode_combo.findData(self._mode_id))
+            self.feedback_mode_combo.blockSignals(False)
+            self.event_value.setText(f"Feedback mode unavailable: {exc}")
+            return
+        geometry, theme = self.saveGeometry(), self.current_theme
+        self.feedback_settings_dialog.close()
+        self.feedback_settings_dialog.deleteLater()
+        self.canvas._draw_pending = False
+        old = self.takeCentralWidget()
+        if old is not None:
+            old.deleteLater()
+        self._mode_id = mode_id
+        self._initialize(context, config)
+        self.restoreGeometry(geometry)
+        self.current_theme = theme
+        self._apply_theme()
+
     def _build_ui(self) -> None:
         root = QWidget()
         root.setObjectName("centralRoot")
@@ -1029,6 +1071,15 @@ class EnergyFeedbackWindow(QMainWindow):
         title.setObjectName("summaryTitle")
         header.addWidget(title)
         header.addStretch(1)
+        self.feedback_mode_combo = QComboBox()
+        modes = feedback_modes(self._base_context)
+        for mode_id, label in modes.items():
+            self.feedback_mode_combo.addItem(label, mode_id)
+        self.feedback_mode_combo.setCurrentIndex(self.feedback_mode_combo.findData(self._mode_id))
+        self.feedback_mode_combo.setVisible(len(modes) > 1)
+        self.feedback_mode_combo.setToolTip("Stop acquisition before switching the complete feedback measurement and actuator")
+        self.feedback_mode_combo.currentIndexChanged.connect(self._on_feedback_mode_changed)
+        header.addWidget(self.feedback_mode_combo)
         header.addWidget(
             RuntimeContextWidget(
                 machine_id=self.context.profile.machine.id,
@@ -1196,6 +1247,9 @@ class EnergyFeedbackWindow(QMainWindow):
         plot_grid.addWidget(self.clear_button, 0, 4, 1, 2)
         self.plot_view_combo = QComboBox()
         self.plot_view_combo.addItems(("Feedback", "Error Focus", "Full Detail"))
+        if not self.config.get("feedback_ready", True):
+            self.plot_view_combo.setCurrentText("Full Detail")
+            self._rebuild_plot_axes("Full Detail")
         self.plot_range_combo = QComboBox()
         self.plot_range_combo.addItems(tuple(PLOT_RANGE_SECONDS))
         self.plot_range_combo.setCurrentText("30 min")
@@ -1449,7 +1503,7 @@ class EnergyFeedbackWindow(QMainWindow):
             self.error_axis = self.figure.add_subplot(1, 1, 1)
             return
         if view == "Full Detail":
-            bpm_source = self.config["measurement_kind"] == "bpm_transport"
+            bpm_source = self.config["measurement_kind"] in {"bpm_transport", "bpm_dispersion"}
             grid = self.figure.add_gridspec(
                 4 if bpm_source else 3,
                 1,
@@ -1476,6 +1530,12 @@ class EnergyFeedbackWindow(QMainWindow):
     def _on_plot_view_changed(self, view: str) -> None:
         self._rebuild_plot_axes(view)
         self._draw_plot()
+
+    def _bpm_diagnostic_keys(self) -> dict[str, str]:
+        source = self.config["measurement_sources"][self.config["measurement_source_id"]]
+        if source["kind"] == "bpm_dispersion":
+            return {bpm: channels["x"] for bpm, channels in source["bpm_keys"].items()}
+        return {bpm: f"bpm_transport.{bpm}.x_mm" for bpm in source.get("bpm_ids", ())}
 
     @staticmethod
     def _field_label(text: str) -> QLabel:
@@ -1614,8 +1674,17 @@ class EnergyFeedbackWindow(QMainWindow):
         if "rf_safety" in source:
             hv_limit = source["rf_safety"]["safety"]["hv_readback_tolerance_kv"]
             fct_min = source["calibration"]["fct_min"]
-            guard_limits = QLabel(f"HV deviation ≤ {hv_limit:.3f} kV · |FCT| ≥ {fct_min:g} a.u.")
+            hv_unit = self.config["control_groups"][0].actuators[0].unit
+            hv_limit /= source.get("hv_scale_to_kv", 1.0)
+            beam_label = source.get("beam_label", "FCT")
+            beam_unit = source.get("beam_unit", "a.u.")
+            guard_limits = QLabel(
+                f"HV deviation ≤ {hv_limit:g} {hv_unit} · |{beam_label}| ≥ {fct_min:g} {beam_unit}"
+                if fct_min is not None and self.config.get("feedback_ready", False)
+                else self.config.get("feedback_block_reason", "Calibration pending")
+            )
             guard_limits.setProperty("role", "hint")
+            guard_limits.setWordWrap(True)
             limits_grid.addWidget(guard_limits, 4, 0, 1, 2)
         limits_grid.setColumnStretch(1, 1)
         layout.addWidget(limits_group)
@@ -2059,6 +2128,11 @@ class EnergyFeedbackWindow(QMainWindow):
             "warning" if self.config["write_enabled"] else "subtle",
         )
         self._draw_plot()
+        if not self.config.get("feedback_ready", True):
+            self.capture_target_button.setEnabled(False)
+            self._set_status_item("action", "Calibration pending", "warning")
+            self.source_detail_value.setText(self.config["measurement_label"] + " · " + self.config["feedback_block_reason"])
+            self.event_value.setText(self.config["feedback_block_reason"])
 
     def start_acquisition(self) -> None:
         if self.worker is not None and self.worker.isRunning():
@@ -2086,10 +2160,11 @@ class EnergyFeedbackWindow(QMainWindow):
         self.protection_value.hide()
         self._target_initialized = False
         self.target_energy_spin.setEnabled(False)
-        self.capture_target_button.setEnabled(self._reference_capture_required)
+        self.capture_target_button.setEnabled(self._reference_capture_required and self.config.get("feedback_ready", True))
         self.initial_phase_value.setText(f"{self._initial_target_label}: —")
         self._set_manual_controls(False)
         self.energy_source_combo.setEnabled(False)
+        self.feedback_mode_combo.setEnabled(False)
         self._set_timing_editing(False)
         if self.config["measurement_kind"] == "bpm_transport":
             self.source_detail_value.setVisible(True)
@@ -2120,6 +2195,7 @@ class EnergyFeedbackWindow(QMainWindow):
             self._set_status_item("data", "Disconnected", "danger")
             self._set_status_item("action", "Start failed", "danger")
             self.energy_source_combo.setEnabled(True)
+            self.feedback_mode_combo.setEnabled(True)
             self._set_timing_editing(True)
             return
         self.start_button.setEnabled(False)
@@ -2146,6 +2222,24 @@ class EnergyFeedbackWindow(QMainWindow):
                 * 1000
             )
             worker.wait(timeout_ms)
+            if worker.isRunning():
+                self.event_value.setText("Acquisition is still stopping; wait before switching feedback mode")
+                return
+        if worker is not None:
+            for signal, slot in (
+                (worker.sample_ready, self._on_sample),
+                (worker.provider_ready, self._on_provider_ready),
+                (worker.startup_failed, self._on_startup_failed),
+                (worker.feedback_state, self._on_feedback_state),
+                (worker.protection_updated, self._on_protection_update),
+                (worker.manual_result, self._on_manual_result),
+                (worker.reference_captured, self._on_reference_captured),
+                (worker.finished, self._on_worker_finished),
+            ):
+                try:
+                    signal.disconnect(slot)
+                except (TypeError, RuntimeError):
+                    pass
         self.worker = None
         self._feedback_active = False
         self._manual_write_pending = False
@@ -2158,6 +2252,7 @@ class EnergyFeedbackWindow(QMainWindow):
         self.feedback_start_button.setEnabled(False)
         self.feedback_stop_button.setEnabled(False)
         self.energy_source_combo.setEnabled(True)
+        self.feedback_mode_combo.setEnabled(True)
         self._set_parameter_editing(True)
         self._set_manual_controls(False)
         self._set_timing_editing(True)
@@ -2213,10 +2308,12 @@ class EnergyFeedbackWindow(QMainWindow):
         timing = self._selected_control_timing()
         period = timing.effective_control_period_s if timing is not None else 0.0
         self.event_value.setText(
-            f"Capturing the latest complete {period:g}-s FIR window…"
+            f"Capturing the latest complete {period:g}-s BPM window…"
         )
 
     def _on_reference_captured(self, reference, message: str) -> None:
+        if self._obsolete_worker_signal():
+            return
         if reference is None:
             self.event_value.setText(message)
             return
@@ -2405,6 +2502,8 @@ class EnergyFeedbackWindow(QMainWindow):
         self.event_value.setText(message)
 
     def _on_feedback_state(self, enabled: bool, message: str) -> None:
+        if self._obsolete_worker_signal():
+            return
         self._feedback_active = bool(enabled)
         self.safety.request_feedback(enabled)
         self.feedback_stop_button.setEnabled(enabled)
@@ -2427,6 +2526,8 @@ class EnergyFeedbackWindow(QMainWindow):
         self.event_value.setText(message)
 
     def _on_protection_update(self, sampled_at: float, status: str, detail: str) -> None:
+        if self._obsolete_worker_signal():
+            return
         previous = self._protection_status
         if status == "OK" and previous == "OK":
             return
@@ -2454,6 +2555,8 @@ class EnergyFeedbackWindow(QMainWindow):
         self.protection_value.show()
 
     def _on_manual_result(self, decision: FeedbackDecision) -> None:
+        if self._obsolete_worker_signal():
+            return
         self._manual_write_pending = False
         if decision.state == "APPLIED":
             self.event_value.setText(f"{decision.reason} · {decision.write_detail}")
@@ -2491,7 +2594,7 @@ class EnergyFeedbackWindow(QMainWindow):
             enabled and self._reference_capture_required
         )
         self._controller_mode_changed(self.controller_mode_combo.currentText())
-        self.capture_target_button.setEnabled(enabled and self._reference_capture_required)
+        self.capture_target_button.setEnabled(enabled and self._reference_capture_required and self.config.get("feedback_ready", True))
 
     def _set_manual_controls(self, enabled: bool) -> None:
         for actuator_id, (_label, setpoint, button) in self._phase_controls.items():
@@ -2569,6 +2672,10 @@ class EnergyFeedbackWindow(QMainWindow):
         self._draw_plot()
         self.event_value.setText("Plot history cleared")
 
+    def _obsolete_worker_signal(self) -> bool:
+        sender = self.sender()
+        return isinstance(sender, AcquisitionThread) and sender is not self.worker
+
     def _on_sample(
         self,
         measurement,
@@ -2576,6 +2683,8 @@ class EnergyFeedbackWindow(QMainWindow):
         actuator_readbacks: Mapping[str, PVReading],
         actuator_setpoints: Mapping[str, PVReading] | None = None,
     ) -> None:
+        if self._obsolete_worker_signal():
+            return
         self._latest_measurement = measurement
         self._latest_readbacks = dict(actuator_readbacks)
         self._latest_setpoints = dict(actuator_setpoints or {})
@@ -2590,7 +2699,7 @@ class EnergyFeedbackWindow(QMainWindow):
         collecting = (
             self._feedback_active
             and measurement.quality.valid
-            and decision.reason.startswith("collecting FIR window")
+            and decision.reason.startswith(("collecting BPM window", "collecting FIR window"))
         )
         safety = self.safety.snapshot if collecting else self.safety.observe(measurement, decision)
         if not collecting:
@@ -2690,9 +2799,9 @@ class EnergyFeedbackWindow(QMainWindow):
         self._history["bpm_energy.reference"].append(
             _plot_value(diagnostic_value("bpm_transport.reference_energy_mev"))
         )
-        for bpm_id in ("BPM21", "BPM22", "BPM23"):
+        for bpm_id, diagnostic_key in self._bpm_diagnostic_keys().items():
             self._history[f"bpm.{bpm_id}.x"].append(
-                _plot_value(diagnostic_value(f"bpm_transport.{bpm_id}.x_mm"))
+                _plot_value(diagnostic_value(diagnostic_key))
             )
         was_hold = self._last_plot_state == "HOLD"
         is_hold = safety.state == "HOLD"
@@ -2771,6 +2880,8 @@ class EnergyFeedbackWindow(QMainWindow):
             self._draw_plot()
 
     def _on_startup_failed(self, message: str) -> None:
+        if self._obsolete_worker_signal():
+            return
         self._set_status_item("data", "Disconnected", "danger")
         self.data_status_value.setToolTip(message)
         self._set_status_item("loop", "OFF", "subtle")
@@ -2784,6 +2895,8 @@ class EnergyFeedbackWindow(QMainWindow):
             self.logger = None
 
     def _on_provider_ready(self, metadata: object) -> None:
+        if self._obsolete_worker_signal():
+            return
         details = dict(metadata)
         if self.logger is not None:
             self.logger.set_measurement_runtime_metadata(details)
@@ -2796,18 +2909,20 @@ class EnergyFeedbackWindow(QMainWindow):
         elif details.get("sample_identity") == "bpm_monitor_event":
             self.source_detail_value.setVisible(True)
             self.source_detail_value.setText(
-                "BPM monitor events define samples · EPICS timestamps diagnostic only"
+                self.config["feedback_block_reason"] if not self.config.get("feedback_ready", True)
+                else "BPM monitor events define samples · EPICS timestamps diagnostic only"
             )
             self.source_detail_value.setToolTip(
                 "Connection, read errors and finite values remain enforced. Repeated "
-                "cached monitor samples do not advance the FIR window."
+                "cached monitor samples do not advance the BPM window."
             )
 
     def _update_source_detail(self, measurement: object) -> None:
         if self.config["measurement_kind"] == "bpm_dispersion":
             self.source_detail_value.setVisible(True)
             self.source_detail_value.setText(
-                "BPM monitor events define samples · EPICS timestamps diagnostic only"
+                self.config["feedback_block_reason"] if not self.config.get("feedback_ready", True)
+                else "BPM monitor events define samples · EPICS timestamps diagnostic only"
             )
             self.source_detail_value.setToolTip(measurement.quality.reason)
             return
@@ -2832,6 +2947,12 @@ class EnergyFeedbackWindow(QMainWindow):
         self.source_detail_value.setToolTip(measurement.quality.reason)
 
     def _on_worker_finished(self) -> None:
+        if self._obsolete_worker_signal():
+            return
+        self.worker = None
+        if self.logger is not None:
+            self.logger.close()
+            self.logger = None
         self._feedback_active = False
         self._manual_write_pending = False
         self.safety.request_feedback(False)
@@ -2840,6 +2961,7 @@ class EnergyFeedbackWindow(QMainWindow):
         self.feedback_start_button.setEnabled(False)
         self.feedback_stop_button.setEnabled(False)
         self.energy_source_combo.setEnabled(True)
+        self.feedback_mode_combo.setEnabled(True)
         self._set_timing_editing(True)
         self._set_parameter_editing(True)
         self._set_manual_controls(False)
@@ -2950,7 +3072,7 @@ class EnergyFeedbackWindow(QMainWindow):
                     theme["phase2"],
                 )
                 for bpm_id, color in zip(
-                    ("BPM21", "BPM22", "BPM23"), bpm_colors
+                    self._bpm_diagnostic_keys(), bpm_colors
                 ):
                     self.bpm_axis.plot(
                         x_values,
