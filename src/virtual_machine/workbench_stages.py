@@ -20,6 +20,7 @@ class StageViewMixin:
         self._display_kind = 'elegant'
         self._stage_choices = {}
         self._stage_views = {}
+        self._pending_stage_curve = {}
         self._changing_stage = False
         self._elegant_curve_choices = [self.curve_choice.itemText(i) for i in range(self.curve_choice.count())]
         self.exit_summary = QWidget()
@@ -48,6 +49,11 @@ class StageViewMixin:
         layout.addStretch(1)
         curve_layout.addWidget(self.exit_summary, 1)
         self.exit_summary.hide()
+        self.curve_population = QLabel()
+        self.curve_population.setWordWrap(True)
+        self.curve_population.setProperty('role', 'field')
+        curve_layout.addWidget(self.curve_population)
+        self.curve_population.hide()
         self.stage_identity = QLabel()
         self.stage_identity.setWordWrap(True)
         self.stage_identity.setTextFormat(Qt.PlainText)
@@ -112,12 +118,16 @@ class StageViewMixin:
                    else list(frame.get('curves', {})) + [EXIT_CHOICE])
         previous = self.curve_choice.currentText()
         saved = self._stage_choices.get(self._display_kind, {}) if restore else {}
-        preferred = saved.get('curve', previous)
+        preferred = saved.get('curve', 'Beam Size' if restore else previous)
+        if not restore and self._result:
+            preferred = self._pending_stage_curve.pop(self._display_kind, preferred)
         self.curve_choice.blockSignals(True)
         self.curve_choice.clear()
         self.curve_choice.addItems(choices)
         index = self.curve_choice.findText(preferred)
         if index < 0:
+            if restore and not self._result:
+                self._pending_stage_curve[self._display_kind] = preferred
             index = max(0, self.curve_choice.findText('Beam Size'))
         self.curve_choice.setCurrentIndex(index)
         self.curve_choice.blockSignals(False)
@@ -147,7 +157,10 @@ class StageViewMixin:
             prepared = {'cached': 'from cache', 'computed': 'newly computed'}.get(frame.get('preparation'), '')
             text = ' · '.join(filter(None, ('IMPACT-T', 'Upstream ' + frame.get('upstream_id', '')[:8],
                 format_timestamp(frame.get('completed_at')) or 'Completion time unavailable', prepared)))
+            if frame.get('curve_errors'):
+                text += ' · ' + ('Some native curves unavailable' if frame.get('curves') else 'Native curves unavailable')
         self.stage_identity.setText(text if upstream else '')
+        self.stage_identity.setToolTip('\n'.join(f'{name}: {reason}' for name, reason in frame.get('curve_errors', {}).items()))
         self.stage_identity.setVisible(upstream)
         handoff = frame.get('handoff', {})
         context = frame.get('error') or (
@@ -164,6 +177,7 @@ class StageViewMixin:
         show = self._display_kind == 'impact_t' and self.curve_choice.currentText() == EXIT_CHOICE
         self.exit_summary.setVisible(show)
         self.curve_plot.setVisible(not show)
+        self.curve_population.setVisible(not show and self._display_kind == 'impact_t')
         if show:
             self.emittance_type.hide()
             self.emittance_corrected.hide()

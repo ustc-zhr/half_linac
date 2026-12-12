@@ -814,10 +814,15 @@ class WorkbenchMixin(ViewPreferencesMixin, StageViewMixin):
             tooltip = 'Projected RMS emittance; ' + (
                 'dispersion contribution removed.' if self.emittance_corrected.isChecked()
                 else 'includes dispersion contribution.')
+        if upstream:
+            tooltip = ('Mean kinetic energy of the native statistical ensemble.' if name == 'Kinetic Energy'
+                       else 'Native ensemble statistics, before the exit phase gate.')
         self.curve_choice.setToolTip(tooltip)
         self.curve_plot.setToolTip(tooltip)
 
         data = frame.get('curves', {}).get(name, {'error': frame.get('error') or f'No saved {name} for this run'})
+        if hasattr(self, 'curve_population'):
+            self.curve_population.setText('Native statistical ensemble · Before exit phase gate' if upstream else '')
         route = tuple((element['name'], element['s']) for element in frame.get('elements', []))
         self.curve_plot.begin_draw((getattr(self, '_display_kind', 'elegant'), name, data.get('unit'), route))
         empty = ('Waiting for first simulation' if not self._result else
@@ -841,8 +846,8 @@ class WorkbenchMixin(ViewPreferencesMixin, StageViewMixin):
         ax.set_xlabel(frame.get('axis_label', 's (m)'))
         handles, labels = ax.get_legend_handles_labels()
         if handles:
-            ax.legend(handles, labels, loc='lower left', bbox_to_anchor=(0, 1.01, 1, 0),
-                      mode='expand', ncol=1 if any(len(label) > 16 for label in labels) else 2,
+            ax.legend(handles, labels, loc='lower left', bbox_to_anchor=(0, 1.01),
+                      ncol=1 if any(len(label) > 16 for label in labels) else 2,
                       fontsize=8, frameon=False,
                       borderaxespad=0, handlelength=2, columnspacing=1)
         self.curve_plot.finish_draw()

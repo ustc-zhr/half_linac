@@ -83,6 +83,25 @@ RMS bunch duration and normalized emittances, with explicit units. Phase-space
 angles use transverse momentum divided by longitudinal momentum. The stage identity
 shows its upstream job, completion time and whether preparation reused a cache.
 
+IMPACT-T also offers **Orbit** (mm), **Beam Size** (mm), **Normalized Emittance**
+(mm·mrad) and **Kinetic Energy** (MeV) from its native statistical ensemble,
+before the exit phase gate. The caption distinguishes this population from the
+phase-gated exit views. The horizontal axis is native mean longitudinal position
+⟨z⟩ from the cathode; samples beyond plane 264 are excluded, and the last native
+sample is retained without inventing an endpoint. ELEGANT keeps its own s = 0 at
+the entrance; the two stages are not spliced into one curve.
+
+The supported P0 new-output layout is defined by
+[IMPACT-T Output.f90](https://github.com/impact-lbl/IMPACT-T/blob/master/src/Contrl/Output.f90):
+`fort.18` column 4 supplies mean kinetic energy; `fort.24/25` columns 3, 4 and 8
+supply X/Y centroids, RMS sizes and normalized emittances. Column 2 is mean z in
+metres. Transverse positions convert m → mm, and normalized emittances convert
+m·rad → mm·mrad. X/Y time and position samples must agree. Other layouts,
+nonfinite values and mismatched samples are explicitly unavailable. Missing or
+corrupt native files affect only their dependent curves; the stage identity
+reports unavailable metrics and its tooltip explains why. No Twiss, dispersion,
+geometric emittance or intermediate particle screens are synthesized for IMPACT-T.
+
 Both stages follow the displayed successful calculation. A pending or failed
 upstream request retains the previous matching chain. Missing or damaged IMPACT-T
 data shows an unavailable message while ELEGANT results remain usable. Selecting

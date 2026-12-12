@@ -87,19 +87,66 @@ class ImpactWorkbenchTests(unittest.TestCase):
         self.assertEqual(window.exit_values['particles'].text(), '—')
         self.assertEqual(window.screen_choice.count(), 0)
 
+    def native_frame(self):
+        frame = self.frame()
+        stage = frame['stage_results'][0]
+        stage.update(axis_label='⟨z⟩ from cathode (m)', curves={
+            name: dict(s=[-.001, 1, 9.29], x=[1, 2, 3], y=[2, 3, 4], unit=unit)
+            for name, unit in [('Orbit', 'mm'), ('Beam Size', 'mm'),
+                               ('Normalized Emittance', 'mm·mrad'), ('Kinetic Energy', 'MeV')]})
+        return frame
+
+    def test_native_curves_have_own_scope_units_and_zoom(self):
+        window = self.make_window()
+        frame = self.native_frame()
+        refresh, state = self.show_frame(window, frame)
+        window.beamline.stage_tabs.setCurrentIndex(0)
+        self.assertEqual(window.curve_choice.currentText(), 'Beam Size')
+        self.assertEqual(window.curve_choice.findText('Twiss'), -1)
+        self.assertTrue(window.emittance_type.isHidden())
+        self.assertIn('Native statistical ensemble', window.curve_population.text())
+        self.assertEqual(window.curve_plot.ax.get_xlabel(), '⟨z⟩ from cathode (m)')
+        window.resize(1366, 900)
+        for _ in range(4):
+            self.app.processEvents()
+        window.resize(1050, 760)
+        for _ in range(4):
+            self.app.processEvents()
+        self.assertGreater(window.curve_plot.ax.get_position().width, .5)
+        window.curve_plot.ax.set_xlim(1, 3)
+        window.curve_plot.ax.set_ylim(1.5, 2.5)
+        window.beamline.stage_tabs.setCurrentIndex(1)
+        self.assertTrue(window.curve_population.isHidden())
+        window.beamline.stage_tabs.setCurrentIndex(0)
+        self.assertEqual(window.curve_plot.ax.get_xlim(), (1, 3))
+        self.assertEqual(window.curve_plot.ax.get_ylim(), (1.5, 2.5))
+        window.curve_choice.setCurrentText('Kinetic Energy')
+        self.assertIn('Mean kinetic energy of the native', window.curve_choice.toolTip())
+        self.assertNotIn('mean momentum', window.curve_choice.toolTip())
+        changed = deepcopy(frame)
+        del changed['stage_results'][0]['curves']['Kinetic Energy']
+        changed['stage_results'][0]['curve_errors'] = {'Kinetic Energy': 'fort.18: Missing native output'}
+        refresh(state, 'new', {}, changed)
+        self.assertEqual(window.curve_choice.currentText(), 'Beam Size')
+        self.assertIn('Some native curves unavailable', window.stage_identity.text())
+        self.assertIn('fort.18', window.stage_identity.toolTip())
+        self.assertEqual(window.exit_values['particles'].text(), '10')
+
     def test_per_stage_preferences_survive_reopening(self):
         with tempfile.TemporaryDirectory() as tmp, patch(
                 'half_linac.src.virtual_machine.workbench_preferences.view_settings',
                 side_effect=lambda runtime: QSettings(str(Path(tmp) / 'view.ini'), QSettings.IniFormat)):
             first = self.make_window()
-            self.show_frame(first)
+            self.show_frame(first, self.native_frame())
             first.curve_choice.setCurrentText('Orbit')
             first.beamline.stage_tabs.setCurrentIndex(0)
             first.screen_projection.setCurrentText('X phase space')
+            first.curve_choice.setCurrentText('Normalized Emittance')
             first._save_view_preferences()
             second = self.make_window()
-            self.show_frame(second)
+            self.show_frame(second, self.native_frame())
             self.assertEqual(second._display_kind, 'impact_t')
+            self.assertEqual(second.curve_choice.currentText(), 'Normalized Emittance')
             self.assertEqual(second.screen_projection.currentText(), 'X phase space')
             second.beamline.stage_tabs.setCurrentIndex(1)
             self.assertEqual(second.curve_choice.currentText(), 'Orbit')

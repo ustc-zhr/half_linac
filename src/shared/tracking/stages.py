@@ -13,6 +13,16 @@ def _stamp(path):
     return stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
+def _native_stamps(directory):
+    stamps = []
+    for path in impact.native_files(directory).values():
+        try:
+            stamps.append(_stamp(_inside(directory, path.relative_to(directory))))
+        except (OSError, ValueError) as exc:
+            stamps.append(type(exc).__name__)
+    return tuple(stamps)
+
+
 @lru_cache(maxsize=8)
 def _read_impact(directory, manifest_sha, beam_sha, stamps, version):
     manifest = read_runtime_state(directory / 'manifest.json')
@@ -29,13 +39,25 @@ def _read_impact(directory, manifest_sha, beam_sha, stamps, version):
             raise ValueError(f'Upstream diagnostic checksum mismatch: {relative}')
     if file_digest(files[0]) != beam_sha:
         raise ValueError('Upstream diagnostics do not match the active beam')
+    native_errors = {}
+    for name, path in impact.native_files(directory).items():
+        try:
+            relative = path.relative_to(directory).as_posix()
+            checked = _inside(directory, relative)
+            if path.is_symlink() or manifest.get('artifacts', {}).get(relative) != file_digest(checked):
+                raise ValueError('Native output checksum mismatch')
+        except (OSError, ValueError) as exc:
+            native_errors[name] = 'Missing native output' if isinstance(exc, FileNotFoundError) else str(exc)
     if saved.is_file():
         view = read_runtime_state(saved)
-        if view.get('view_version') == version:
+        if view.get('view_version') in (1, version):
             if not all(isinstance(view.get(k), dict) for k in ('curves', 'screens', 'summary')):
                 raise ValueError('Incomplete upstream diagnostic record')
-            return view
-    return impact.collect_archive(directory)
+            if view['view_version'] == version and not native_errors:
+                return view
+            return impact.add_native(view, directory, native_errors)
+    view = impact.collect_exit(*files[:2])
+    return impact.add_native(view, directory, native_errors)
 
 
 def upstream_results(directory, record, dependencies):
@@ -58,7 +80,7 @@ def upstream_results(directory, record, dependencies):
             files = impact.source_files(source)
             if (source / 'tracking-view.json').is_file():
                 files.append(source / 'tracking-view.json')
-            stamps = tuple(_stamp(_inside(source, p.relative_to(source))) for p in files)
+            stamps = tuple(_stamp(_inside(source, p.relative_to(source))) for p in files) + _native_stamps(source)
             view = _read_impact(source, dependency['manifest_sha256'], entry['sha256'], stamps, impact.VIEW_VERSION)
             manifest = read_runtime_state(source / 'manifest.json')
             result.update(view, completed_at=manifest.get('finished_at'),
@@ -68,7 +90,7 @@ def upstream_results(directory, record, dependencies):
                 nested = source / 'injector/manifest.json'
                 if manifest.get('artifacts', {}).get('injector/manifest.json') == file_digest(nested):
                     result['completed_at'] = read_runtime_state(nested).get('finished_at')
-        except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+        except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
             result['error'] = f'IMPACT-T diagnostics unavailable: {exc}'
         results.append(result)
     return results

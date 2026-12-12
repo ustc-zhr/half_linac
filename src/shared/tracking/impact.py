@@ -1,5 +1,6 @@
 """Bounded IMPACT-T plot records from the exact archived handoff bunch."""
 from pathlib import Path
+from io import StringIO
 
 import numpy as np
 
@@ -11,7 +12,7 @@ from half_linac.src.shared.tracking.elegant import read_impact_handoff
 from half_linac.src.shared.tracking.results import screen_profiles
 
 
-VIEW_VERSION = 1
+VIEW_VERSION = 2
 EXIT_CHOICE = 'Exit statistics'
 
 
@@ -55,7 +56,77 @@ def collect_archive(directory):
     """Support both stage archives and legacy injector-only archives."""
     root = Path(directory)
     injector = root / 'injector' if (root / 'injector').is_dir() else root
-    return collect_exit(injector / 'entrance.json', injector / 'handoff.json')
+    view = collect_exit(injector / 'entrance.json', injector / 'handoff.json')
+    return add_native(view, directory)
+
+
+def native_files(directory):
+    root = Path(directory)
+    injector = root / 'injector' if (root / 'injector').is_dir() else root
+    return {name: injector / 'impact' / name for name in ('fort.18', 'fort.24', 'fort.25')}
+
+
+def _native_table(path, columns, end):
+    # The P0 engine uses the new Output.f90 format, with mean z in column 2.
+    # Reject other layouts instead of guessing which coordinate a column holds.
+    raw = path.read_text().replace('D', 'E').replace('d', 'e')
+    if not raw.strip():
+        raise ValueError('Empty native output')
+    rows = np.loadtxt(StringIO(raw), ndmin=2)
+    if rows.shape[1] != columns or not len(rows) or not np.isfinite(rows).all():
+        raise ValueError(f'Expected {columns} finite columns')
+    if np.any(np.diff(rows[:, 0]) < 0):
+        raise ValueError('Native time samples are out of order')
+    rows = rows[rows[:, 1] <= end]
+    if not len(rows):
+        raise ValueError('No samples at or before the handoff plane')
+    return rows
+
+
+def add_native(view, directory, source_errors=None):
+    """Native ensemble diagnostics; never infer them from gated exit particles.
+
+    IMPACT-T Contrl/Output.f90 (new output): fort.18 col 4 = kinetic energy;
+    fort.24/25 cols 3,4,8 = centroid, RMS size, normalized emittance.
+    The position and emittance outputs use metres and metre-radians respectively.
+    """
+    paths, errors, tables = native_files(directory), dict(source_errors or {}), {}
+    for name, path in paths.items():
+        if name in errors:
+            continue
+        try:
+            tables[name] = _native_table(path, 7 if name == 'fort.18' else 8,
+                                         view['handoff']['native_z_m'])
+        except (OSError, ValueError) as exc:
+            errors[name] = 'Missing native output' if isinstance(exc, FileNotFoundError) else str(exc)
+    curves, unavailable = {}, {}
+    population = 'Native statistical ensemble'
+    transverse = ('Orbit', 'Beam Size', 'Normalized Emittance')
+    if 'fort.24' in tables and 'fort.25' in tables:
+        x, y = tables['fort.24'], tables['fort.25']
+        aligned = x.shape == y.shape and np.allclose(x[:, :2], y[:, :2], rtol=1e-10, atol=1e-15)
+        for name, column, scale, unit in zip(transverse, (2, 3, 7), (1e3, 1e3, 1e6), ('mm', 'mm', 'mm·mrad')):
+            if not aligned:
+                unavailable[name] = 'fort.24/25 time and position samples do not match'
+            elif column != 2 and (np.any(x[:, column] < 0) or np.any(y[:, column] < 0)):
+                unavailable[name] = 'Negative native size or emittance'
+            else:
+                curves[name] = dict(s=x[:, 1].tolist(), x=(x[:, column] * scale).tolist(),
+                    y=(y[:, column] * scale).tolist(), unit=unit, population=population)
+    else:
+        reason = '; '.join(f'{name}: {errors[name]}' for name in ('fort.24', 'fort.25') if name in errors)
+        unavailable.update({name: reason for name in transverse})
+    if 'fort.18' in tables:
+        energy = tables['fort.18']
+        if np.any(energy[:, 3] < 0):
+            unavailable['Kinetic Energy'] = 'Negative native kinetic energy'
+        else:
+            curves['Kinetic Energy'] = dict(s=energy[:, 1].tolist(), x=energy[:, 3].tolist(),
+                labels=['Mean kinetic energy'], unit='MeV', population=population)
+    else:
+        unavailable['Kinetic Energy'] = 'fort.18: ' + errors['fort.18']
+    return dict(view, view_version=VIEW_VERSION, curves=curves, curve_errors=unavailable,
+                axis_label='⟨z⟩ from cathode (m)')
 
 
 def source_files(directory):
