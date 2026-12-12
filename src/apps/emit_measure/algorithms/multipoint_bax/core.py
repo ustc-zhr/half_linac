@@ -7,20 +7,22 @@ import copy
 import numpy as np
 
 from .acquisition import OutputInformation
+from .initialization import initial_coordinate
 from .model import GaussianProcess
 from .search import search_minimum, support_subset
 from .types import Config, Domain, Observation, Recommendation, Suggestion, fingerprint, seed_for
 
 
 SCHEMA = "half_multipoint_bax_v1"
-IMPLEMENTATION = "rbf-width-output-neighborhood-v2"
+IMPLEMENTATION = "rbf-width-output-neighborhood-v4"
 
 
 class MultipointBAX:
     def __init__(self, domain: Domain, objective, config: Config | None = None):
         self.domain, self.objective, self.config = domain, objective, config or Config()
-        if objective.domain != domain or len(objective.k1) != self.config.virtual_scan_points:
-            raise ValueError("Objective domain/scan size differs from core configuration")
+        if (objective.domain != domain or len(objective.k1) != self.config.virtual_scan_points
+                or objective.max_relative_emittance_error != self.config.max_relative_emittance_error):
+            raise ValueError("Objective domain, scan size or fit-quality limit differs from core configuration")
         self.observations = []
         self.failures = []
         self._ids = set()
@@ -92,7 +94,8 @@ class MultipointBAX:
             supports.append(support)
         information = OutputInformation(self._fit(), paths, outputs, supports,
             neighbors=min(self.config.output_neighbors*multiplier, len(paths)-1),
-            noise_std_mm=self.config.noise_std_mm)
+            noise_std_mm=self.config.noise_std_mm, estimator=self.config.information_estimator,
+            quadrature_order=self.config.entropy_quadrature_order)
         return information, outputs
 
     def propose(self):
@@ -101,9 +104,9 @@ class MultipointBAX:
         if self._last_suggestion is not None:
             return copy.deepcopy(self._last_suggestion)
         if len(self.observations) < self.config.initial_queries:
-            # Stable random initialization, shared with the random-query comparator.
-            rng = np.random.default_rng(seed_for(self.config.seed, "initial", self.attempts))
-            current, k1 = self.domain.physical(rng.random(self.domain.dimension+1))
+            coordinate = initial_coordinate(self.config, self.domain.dimension,
+                                            observations=len(self.observations), attempts=self.attempts)
+            current, k1 = self.domain.physical(coordinate)
             self._last_suggestion = Suggestion("ready", current, k1, "initial")
             return copy.deepcopy(self._last_suggestion)
         diagnostics = []
@@ -170,11 +173,17 @@ class MultipointBAX:
 
     @classmethod
     def from_checkpoint(cls, objective, data):
-        if data.get("schema") != SCHEMA or data.get("implementation") != IMPLEMENTATION:
+        if data.get("schema") != SCHEMA or data.get("implementation") not in (
+                IMPLEMENTATION, "rbf-width-output-neighborhood-v2", "rbf-width-output-neighborhood-v3"):
             raise ValueError("Unsupported checkpoint engine or version")
         if data.get("objective_fingerprint") != objective.fingerprint:
             raise ValueError("Frozen transport/virtual scan differs from checkpoint")
-        obj = cls(Domain(**data["domain"]), objective, Config(**data["config"]))
+        config = dict(data["config"])
+        if data["implementation"] == "rbf-width-output-neighborhood-v2":
+            config.setdefault("initial_design", "random")
+        if data["implementation"] != IMPLEMENTATION:
+            config.setdefault("information_estimator", "analytic_marginal")
+        obj = cls(Domain(**data["domain"]), objective, Config(**config))
         for row in data["observations"]:
             obj.observe(Observation(**row))
         for row in data["failures"]:

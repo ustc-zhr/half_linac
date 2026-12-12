@@ -1,5 +1,8 @@
 {
   "initial_queries": 10,
+  "initial_design": "paired_scans",
+  "information_estimator": "mixture_marginal",
+  "entropy_quadrature_order": 16,
   "query_budget": 200,
   "posterior_samples": 16,
   "features": 256,

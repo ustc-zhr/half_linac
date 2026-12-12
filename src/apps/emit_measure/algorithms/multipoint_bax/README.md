@@ -32,6 +32,15 @@ are in mm; emittances are mm mrad. Repeated coordinates are allowed; measurement
 identifiers are unique. `record_failure` records unsuccessful attempts and
 consumes budget. Observations are copied on submission.
 
+Initialization defaults to `initial_design="paired_scans"`: ten measurements are
+two space-filling current settings, each scanned at five K1 values
+including both limits. This is a measurement design, not a physical GP prior or
+an allowable-current pool. Subsequent searches remain continuous. Each initial
+curve needs at least three points; budgets of three to five initial queries use
+one curve. Failed initial measurements are billed and retried at the same design
+point. `stratified` joint sampling and the previous `random` policy remain available
+for controlled comparisons. BAX and the random-query comparator share the policy.
+
 Noise means the standard error of the submitted width, not necessarily
 shot-to-shot jitter. Defaults are benchmark settings, **not** a HALF calibration.
 `Observation.errors_mm` overrides the configured training error; information
@@ -40,9 +49,32 @@ unknown location-dependent future noise level.
 
 Checkpoints contain engine version, domain, virtual-scan fingerprint, ordered
 observations, failures, trained GP parameters, search seeds/minima and pending
-suggestion. Streams derive deterministically from seed and attempt number.
+suggestion. Streams derive deterministically from seed, initial-design progress
+and attempt number.
 Recovery requires the same frozen transport. Bitwise reproducibility assumes
-the same Python/NumPy/SciPy/BLAS environment. Old checkpoints are rejected.
+the same Python/NumPy/SciPy/BLAS environment. Fixed-pool checkpoints are rejected.
+Version-v2 continuous checkpoints retain their original random initialization;
+version-v3 checkpoints store the policy explicitly. Both retain the legacy
+`analytic_marginal` information estimator. Version v4 saves the estimator and
+quadrature order; new runs default to `mixture_marginal` with order 16.
+
+Two experimental options are available for controlled offline comparisons:
+
+- `information_estimator="gaussian_neighborhood"` replaces each output's path
+  mixture by its full-covariance Gaussian moments, then integrates MI against
+  the mixture of those Gaussians. It retains cross-plane covariance and the
+  finite-output entropy bound, but discards within-neighborhood mixture shape.
+- `max_relative_emittance_error=0.7` rejects reconstructed scans whose residual
+  least-squares emittance error exceeds 70%, separately for each required plane.
+  Set the same limit on `Config` and `ScanObjective`; the benchmark CLI does this
+  automatically. The default `None` preserves unscreened v4 comparisons.
+  At least four virtual scan points are required. This is a reconstruction
+  quality estimate, not a calibrated posterior uncertainty or a GP physics prior.
+  The paper also filters uncertain emittance calculations, but uses a different
+  scan/fitting procedure; this option is not an exact PyEmittance reproduction.
+
+Both options are stored in checkpoints; the quality limit also enters the
+objective fingerprint. They are not promoted to baseline defaults.
 
 ## Method and explicit approximations
 
@@ -62,13 +94,25 @@ https://arxiv.org/html/2209.04587v5#S3.
   Every search uses fresh Sobol points, faces/corners and bounded local searches.
   Previous minima are extra starts, not the allowable domain.
 
-Output-information uses the output-neighborhood Gaussian moment approximation
-from the author's **general BAX** implementation:
+The legacy output-neighborhood Gaussian moment approximation follows the
+author's **general BAX** implementation:
 https://github.com/willieneis/bayesian-algorithm-execution/blob/main/bax/acq/acquisition.py
 (`BaxAcqFunction.acq_out_normal`, inspected blob
 `b796d14afabcd219d7bb2532cc0c8fd3326ad001`). The mathematical operations are
 implemented locally; that repository is not a runtime dependency. This does
 not claim to reproduce the complete original LCLS implementation.
+
+The current estimator directly integrates the finite mixture of path-conditional
+Gaussians. Every output neighborhood defines a conditional mixture; the marginal
+averages those same mixtures, including the path weights induced by overlapping
+neighborhoods. Positive Gauss-Hermite quadrature evaluates the expected KL from
+the output posterior to its empirical prior. This avoids mixing an analytic GP
+marginal with finite-sample conditional moments. Constant outputs have zero
+information, and scores lie between zero and the log sample count, up to rounding,
+without clipping. Shared mixture components retain cross-plane dependence.
+This is a locally implemented finite-surrogate MI, **not** the exact continuous
+GP/output MI or the authors' original entropy approximation. Increasing numerical
+accuracy does not remove finite-sample or path-compression bias.
 
 Deliberate local approximations requiring sensitivity checks:
 
@@ -80,8 +124,10 @@ Deliberate local approximations requiring sensitivity checks:
    values condition the GP with numerical jitter, not measured-data noise.
 3. Nearest minimizers in normalized current space define output neighborhoods
    (`output_neighbors`, including all ties at the neighborhood radius); invalid algorithm outputs form a separate group.
-   Conditional mixtures use Gaussian moment matching, including cross-plane
-   covariance of their means. Scores can be negative because this is approximate.
+   The finite-mixture estimator uses the empirical distribution of those outputs.
+   Its integral uses `entropy_quadrature_order` nodes per observed plane (the
+   product rule for `xy`). The old `analytic_marginal` option remains for replay
+   and controlled comparisons; its approximate entropy differences can be negative.
 4. Local optimization, Fourier features, sample counts and neighborhood/support
    sizes do not certify a global optimum. Reports retain configuration and source
    hashes so comparisons can account for these choices.
@@ -107,11 +153,35 @@ python scripts/benchmark_emit_multipoint_bax.py --profile full --jobs 4 \
   --output-dir runs/multipoint-bax/full
 python scripts/diagnose_emit_multipoint_bax.py \
   --output runs/multipoint-bax/sensitivity.json
+python scripts/audit_emit_multipoint_bax.py initialization \
+  --archive-dir runs/multipoint-bax/full --output-dir runs/multipoint-bax/init-audit
+python scripts/audit_emit_multipoint_bax.py failures \
+  --archive-dir runs/multipoint-bax/full --output-dir runs/multipoint-bax/failure-audit
+python scripts/audit_emit_multipoint_bax.py stability \
+  --archive-dir runs/multipoint-bax/full --output-dir runs/multipoint-bax/precision-audit
+python scripts/diagnose_emit_multipoint_bax_information.py analytic --repeats 32 \
+  --jobs 4 --output-dir runs/multipoint-bax/information-analytic
+python scripts/diagnose_emit_multipoint_bax_information.py history \
+  --archive-dir runs/multipoint-bax/full --output-dir runs/multipoint-bax/information-history
+python scripts/diagnose_emit_multipoint_bax_information.py quadrature \
+  --input-dir runs/multipoint-bax/information-history --output-dir runs/multipoint-bax/quadrature
+python scripts/trace_emit_multipoint_bax_bias.py \
+  --archives runs/multipoint-bax/validation_paired_v3_20261212 \
+             runs/multipoint-bax/validation_mixture_v4_20261212 \
+  --refit --jobs 4 --output-dir runs/multipoint-bax/bias-trace
 ```
 
 Full defaults: 20 seeds, 200 width queries, three analytic cases, two noise levels,
 BAX/random/full-scan BO. `--config` accepts JSON Config overrides; `--target xy`
-tests both planes. Smoke reduces numerical effort, virtual scan points, seeds
+tests both planes; `--noise-levels 0.01` restricts a paired experiment to high noise.
+`--seed-start 1000 --seeds 20` selects consecutive fresh seeds 1000–1019.
+To recover an interrupted batch, repeat its command with `--resume`. Saved tasks
+are preserved; only missing tasks run again. Recovery rejects changed experiment
+settings, source hashes or Python/NumPy/SciPy versions. Worker count may change.
+Results are written atomically, and new batches archive their source files in
+`source_snapshot/`. Exceptions remain recorded failures rather than being silently
+retried. Use one writer per output directory.
+Smoke reduces numerical effort, virtual scan points, seeds
 and budget and must not be presented as a full benchmark.
 
 Cases have known interior, boundary or multimodal minima. They are **analytic
@@ -137,3 +207,12 @@ variation with approximation effects; a single audit is not a convergence proof.
 
 Repository validation results and migration notes:
 [offline validation](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_VALIDATION.md).
+The initialization follow-up and precision audit are described in
+[stability checks](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_STABILITY.md).
+The v4 entropy correction and remaining approximation errors are described in
+[information-estimator checks](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_INFORMATION.md).
+The subsequent history interventions and experimental options are described in
+[posterior-bias checks](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_BIAS.md).
+The quality-screening confirmation with fresh seeds and batch recovery is described
+in [quality validation](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_QUALITY_VALIDATION.md).
+Its explicit CLI override is `src/apps/emit_measure/configs/multipoint_bax_quality70.json`.

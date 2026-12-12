@@ -127,16 +127,15 @@ class InformationTests(unittest.TestCase):
         outputs=[np.array([float(v>mean[0])]) for v in samples]
         information=OutputInformation({'x':gp},paths,outputs,[support]*200,neighbors=100,noise_std_mm=noise)
         estimate=information(support)[0]
-        # Moment matching is an entropy upper bound within each truncated-normal
-        # sign group, hence this approximation should under-estimate the true MI.
+        # Independent continuous-channel integral; finite normal quantiles
+        # approximate its distribution in the estimator under test.
         def integrand(z):
             probability=ndtr(z/.7)
             entropy=0. if probability in (0.,1.) else -probability*np.log(probability)-(1-probability)*np.log1p(-probability)
             return entropy*np.exp(-z*z/2)/np.sqrt(2*np.pi)
         reference=np.log(2)-quad(integrand,-10,10,epsabs=1e-11)[0]
         self.assertGreater(estimate,0.)
-        self.assertLessEqual(estimate,reference+.005)
-        self.assertLess(reference-estimate,.07)
+        self.assertAlmostEqual(estimate,reference,delta=.005)
 
     def test_moment_entropy_includes_between_component_covariance(self):
         means = np.array([[[0., 0.]], [[2., 2.]]])
@@ -151,7 +150,7 @@ class InformationTests(unittest.TestCase):
         mean, cov = gp.predict(support, full_cov=True)
         paths = [{'x': lambda x: gp.predict(x)[0]} for _ in range(4)]
         info = OutputInformation({'x': gp}, paths, [np.array([i/3]) for i in range(4)],
-                                 [support]*4, neighbors=1, noise_std_mm=.01)
+                                 [support]*4, neighbors=1, noise_std_mm=.01, estimator='analytic_marginal')
         x = np.array([[.3]])
         cross = gp.posterior_cross(x, support)[0,0]
         prior = gp.predict(x)[1][0]
@@ -181,17 +180,19 @@ class InformationTests(unittest.TestCase):
 
 class LifecycleTests(unittest.TestCase):
     def test_checkpoint_reproduces_pending_and_future_queries(self):
-        d, c, o = setup()
-        core = MultipointBAX(d,o,c)
-        populate(core)
-        pending = core.propose()
-        restored = MultipointBAX.from_checkpoint(o,json.loads(json.dumps(core.to_checkpoint())))
-        self.assertEqual(pending,restored.propose())
-        self.assertEqual(core.recommend(),restored.recommend())
-        self.assertEqual(pending.status, 'ready')
-        observation = Observation('next',pending.current_a,pending.k1,{'x':.2})
-        core.observe(observation);restored.observe(observation)
-        self.assertEqual(core.propose(),restored.propose())
+        for estimator in ('mixture_marginal', 'gaussian_neighborhood'):
+            with self.subTest(estimator=estimator):
+                d, c, o = setup(information_estimator=estimator)
+                core = MultipointBAX(d,o,c)
+                populate(core)
+                pending = core.propose()
+                restored = MultipointBAX.from_checkpoint(o,json.loads(json.dumps(core.to_checkpoint())))
+                self.assertEqual(pending,restored.propose())
+                self.assertEqual(core.recommend(),restored.recommend())
+                self.assertEqual(pending.status, 'ready')
+                observation = Observation('next',pending.current_a,pending.k1,{'x':.2})
+                core.observe(observation);restored.observe(observation)
+                self.assertEqual(core.propose(),restored.propose())
 
     def test_repeat_coordinates_allowed_but_measurement_ids_unique(self):
         d,c,o = setup(query_budget=10)
@@ -221,7 +222,8 @@ class LifecycleTests(unittest.TestCase):
 
     def test_core_has_no_reference_evaluator(self):
         d,c,o=setup()
-        self.assertEqual(set(vars(o)),{'domain','k1','scan_coordinates','projections','inverses','beta_gamma','fingerprint'})
+        self.assertEqual(set(vars(o)),{'domain','k1','scan_coordinates','projections','inverses','beta_gamma',
+                                       'fingerprint','designs','fit_covariances','max_relative_emittance_error'})
         self.assertFalse(hasattr(MultipointBAX(d,o,c),'source'))
 
     def test_legacy_algorithm_source_hash_preserved_after_import_relocation(self):

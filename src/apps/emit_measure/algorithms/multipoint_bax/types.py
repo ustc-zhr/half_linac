@@ -68,6 +68,7 @@ class Domain:
 class Config:
     seed: int = 0
     initial_queries: int = 10
+    initial_design: str = "paired_scans"
     query_budget: int = 200
     noise_std_mm: float = 0.01
     posterior_samples: int = 16
@@ -82,11 +83,24 @@ class Config:
     gp_iterations: int = 60
     minimum_valid_fraction: float = 0.75
     eig_tolerance: float = 1e-10
+    information_estimator: str = "mixture_marginal"
+    entropy_quadrature_order: int = 16
+    max_relative_emittance_error: float | None = None
 
     def __post_init__(self):
+        if self.max_relative_emittance_error is not None and (
+                not math.isfinite(self.max_relative_emittance_error) or self.max_relative_emittance_error <= 0
+                or self.virtual_scan_points <= 3):
+            raise ValueError("Fit-error screening requires a positive finite limit and at least four scan points")
         integers = ("initial_queries", "query_budget", "posterior_samples", "features", "search_points",
                     "local_starts", "local_iterations", "virtual_scan_points", "path_support",
                     "output_neighbors", "gp_restarts", "gp_iterations")
+        if self.initial_design not in ("random", "stratified", "paired_scans"):
+            raise ValueError("Initial design must be random, stratified, or paired_scans")
+        if self.information_estimator not in ("analytic_marginal", "mixture_marginal", "gaussian_neighborhood"):
+            raise ValueError("Unknown information estimator")
+        if type(self.entropy_quadrature_order) is not int or self.entropy_quadrature_order < 2:
+            raise ValueError("Entropy quadrature order must be an integer >= 2")
         if type(self.seed) is not int or self.seed < 0:
             raise ValueError("Seed must be a nonnegative integer")
         if any(type(getattr(self, n)) is not int or getattr(self, n) < 1 for n in integers):

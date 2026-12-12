@@ -1,5 +1,8 @@
 # Multipoint-BAX 离线基线验收
 
+本文保留 `5fa3541` 基线的验证记录。后续初始化修复与精度审计见[稳定性检查](EMIT_MULTIPOINT_BAX_STABILITY.md)。
+v4 的熵计算修改和对照见[信息增益审计](EMIT_MULTIPOINT_BAX_INFORMATION.md)。
+
 本轮实现的是**连续域普通 GP 基线和离线验证工具**，用于后续验证物理先验的增益。
 现有固定池 InfoBAX 保留，GUI 继续使用该版本；新核心不连接 EPICS、IOC 或 elegant。
 本文不把本地解析模型结果解释为原论文 LCLS 结果或 HALF 机器性能。
