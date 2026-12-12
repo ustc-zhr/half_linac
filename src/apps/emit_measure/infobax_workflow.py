@@ -17,10 +17,10 @@ from scipy.linalg import qr
 from scipy.spatial.distance import pdist
 from scipy.stats import qmc
 
-from half_linac.src.optimization.infobax import (
+from half_linac.src.apps.emit_measure.algorithms.infobax import (
     FinitePoolSpec, ICT1Observation, InfoBAXCore, InfoBAXConfig, PointObservation,
 )
-from half_linac.src.optimization.infobax.core import EIG_ROUNDOFF_TOLERANCE_NATS, stable_seed
+from half_linac.src.apps.emit_measure.algorithms.infobax.core import EIG_ROUNDOFF_TOLERANCE_NATS, stable_seed
 from half_linac.src.shared.beam_matrix import (
     DEFAULT_MAX_CONDITION_NUMBER,
 )

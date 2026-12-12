@@ -1,5 +1,10 @@
 # HALF 发射度优化：InfoBAX 标签页
 
+现有 GUI 使用保留的固定候选池引擎，数值代码位于应用的 `algorithms/infobax/`。
+新 `algorithms/multipoint_bax/` 是独立的离线普通 GP 基线，尚未接入 GUI、实机或电荷约束。
+连续域搜索、数值近似和运行方式见 [新版核心说明](../../src/apps/emit_measure/algorithms/multipoint_bax/README.md)。
+目录迁移、离线基准口径和已知限制见 [Multipoint-BAX 验收记录](EMIT_MULTIPOINT_BAX_VALIDATION.md)。
+
 正式入口：主发射度应用 → **Emittance Optimization** → **InfoBAX**。
 “Conventional · RCDS / BO / CBO”和“InfoBAX”共用磁铁选择、电流范围、目标平面、时限、螺线管稳定时间和底部操作区。
 两页分别保留算法参数和运行结果；一次只能执行一个会话。

@@ -9,14 +9,14 @@ from repo_bootstrap import ensure_repo_import_path
 
 ensure_repo_import_path(__file__)
 
-from half_linac.src.optimization.infobax import (
+from half_linac.src.apps.emit_measure.algorithms.infobax import (
     DuplicateObservationError, FinitePoolSpec, ICT1Config, ICT1Observation,
     InfoBAXConfig, InfoBAXCore, PointObservation,
 )
-from half_linac.src.optimization.infobax.acquisition import InfoBAXEstimator
-from half_linac.src.optimization.infobax.algorithm import BeamEmittanceAlgorithm
-from half_linac.src.optimization.infobax.charge import fit_ict1_posterior
-from half_linac.src.optimization.infobax.posterior import GaussianStatePosterior
+from half_linac.src.apps.emit_measure.algorithms.infobax.acquisition import InfoBAXEstimator
+from half_linac.src.apps.emit_measure.algorithms.infobax.algorithm import BeamEmittanceAlgorithm
+from half_linac.src.apps.emit_measure.algorithms.infobax.charge import fit_ict1_posterior
+from half_linac.src.apps.emit_measure.algorithms.infobax.posterior import GaussianStatePosterior
 
 
 class ICT1CoreTests(unittest.TestCase):

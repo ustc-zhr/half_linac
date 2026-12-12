@@ -31,8 +31,8 @@ from scripts.diagnose_emit_infobax_measurement import csv_rows, relative_error, 
 from scripts.validate_emit_infobax_reference_precision import PrecisionBeam
 from half_linac.src.apps.emit_measure.infobax_measurement import RmsVarianceConfig
 
-DEFAULT_CONFIG = REPO_ROOT / "src/optimization/configs/infobax_100k_noise_calibration.json"
-FROZEN = REPO_ROOT / "src/optimization/infobax/benchmarks"
+DEFAULT_CONFIG = REPO_ROOT / "src/apps/emit_measure/configs/infobax_100k_noise_calibration.json"
+FROZEN = REPO_ROOT / "src/apps/emit_measure/algorithms/infobax/benchmarks"
 PREVIOUS_STAGES = ("p2_b2", "p2_b3", "p2_b4", "p2_b4_1", "p2_b5")
 
 

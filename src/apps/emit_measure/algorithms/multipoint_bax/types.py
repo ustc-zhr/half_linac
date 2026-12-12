@@ -1,0 +1,146 @@
+"""Coordinate-based contracts for offline Multipoint-BAX (no machine I/O)."""
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+import hashlib
+import json
+import math
+
+import numpy as np
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def seed_for(seed, *parts):
+    return int(fingerprint([seed, *parts])[:8], 16)
+
+
+@dataclass(frozen=True)
+class Domain:
+    current_low: tuple[float, ...]
+    current_high: tuple[float, ...]
+    k1_bounds: tuple[float, float]
+    energy_mev: float
+    target: str = "x"
+
+    def __post_init__(self):
+        for name in ("current_low", "current_high", "k1_bounds"):
+            object.__setattr__(self, name, tuple(float(v) for v in getattr(self, name)))
+        lo, hi = np.array(self.current_low), np.array(self.current_high)
+        if lo.ndim != 1 or not len(lo) or lo.shape != hi.shape or np.any(hi <= lo):
+            raise ValueError("Current bounds must be nonempty, equal-length, and increasing")
+        if len(self.k1_bounds) != 2 or self.k1_bounds[1] <= self.k1_bounds[0]:
+            raise ValueError("K1 bounds must be increasing")
+        if not np.all(np.isfinite([*lo, *hi, *self.k1_bounds, self.energy_mev])) or self.energy_mev <= 0:
+            raise ValueError("Domain values must be finite and kinetic energy positive")
+        if self.target not in ("x", "y", "xy"):
+            raise ValueError("Target must be x, y, or xy (geometric mean)")
+
+    @property
+    def planes(self):
+        return ("x", "y") if self.target == "xy" else (self.target,)
+
+    @property
+    def dimension(self):
+        return len(self.current_low)
+
+    def normalize(self, current_a, k1):
+        point = np.asarray([*current_a, k1], dtype=float)
+        low = np.asarray([*self.current_low, self.k1_bounds[0]])
+        high = np.asarray([*self.current_high, self.k1_bounds[1]])
+        if point.shape != low.shape or not np.all(np.isfinite(point)) or np.any((point < low) | (point > high)):
+            raise ValueError("Query coordinates are outside the domain")
+        return (point-low)/(high-low)
+
+    def physical(self, normalized):
+        point = np.asarray(normalized, dtype=float)
+        if point.shape != (self.dimension+1,) or not np.all(np.isfinite(point)) or np.any((point < 0) | (point > 1)):
+            raise ValueError("Normalized coordinates must be in [0, 1]")
+        lo = np.asarray([*self.current_low, self.k1_bounds[0]])
+        hi = np.asarray([*self.current_high, self.k1_bounds[1]])
+        physical = lo+point*(hi-lo)
+        return tuple(map(float, physical[:-1])), float(physical[-1])
+
+
+@dataclass(frozen=True)
+class Config:
+    seed: int = 0
+    initial_queries: int = 10
+    query_budget: int = 200
+    noise_std_mm: float = 0.01
+    posterior_samples: int = 16
+    features: int = 256
+    search_points: int = 64
+    local_starts: int = 2
+    local_iterations: int = 20
+    virtual_scan_points: int = 21
+    path_support: int = 32
+    output_neighbors: int = 4
+    gp_restarts: int = 2
+    gp_iterations: int = 60
+    minimum_valid_fraction: float = 0.75
+    eig_tolerance: float = 1e-10
+
+    def __post_init__(self):
+        integers = ("initial_queries", "query_budget", "posterior_samples", "features", "search_points",
+                    "local_starts", "local_iterations", "virtual_scan_points", "path_support",
+                    "output_neighbors", "gp_restarts", "gp_iterations")
+        if type(self.seed) is not int or self.seed < 0:
+            raise ValueError("Seed must be a nonnegative integer")
+        if any(type(getattr(self, n)) is not int or getattr(self, n) < 1 for n in integers):
+            raise ValueError("Numerical counts must be positive integers")
+        if self.query_budget < self.initial_queries or self.initial_queries < 3:
+            raise ValueError("Budget must cover at least three initial measurements")
+        if self.posterior_samples < 4 or self.virtual_scan_points < 3 or self.path_support < 3:
+            raise ValueError("Too few posterior samples, scan points, or path support points")
+        if not 1 <= self.output_neighbors < self.posterior_samples:
+            raise ValueError("Output neighbors must be fewer than posterior samples")
+        if not math.isfinite(self.noise_std_mm) or self.noise_std_mm <= 0:
+            raise ValueError("Noise must be finite and positive")
+        if not 0 < self.minimum_valid_fraction <= 1 or not math.isfinite(self.eig_tolerance) or self.eig_tolerance < 0:
+            raise ValueError("Invalid validity or EIG threshold")
+
+
+@dataclass(frozen=True)
+class Observation:
+    measurement_id: str
+    current_a: tuple[float, ...]
+    k1: float
+    widths_mm: dict[str, float]
+    errors_mm: dict[str, float] | None = None
+
+    def __post_init__(self):
+        object.__setattr__(self, "current_a", tuple(float(v) for v in self.current_a))
+        object.__setattr__(self, "widths_mm", dict(self.widths_mm))
+        object.__setattr__(self, "errors_mm", dict(self.errors_mm or {}))
+        if not isinstance(self.measurement_id, str) or not self.measurement_id:
+            raise ValueError("A measurement identifier is required")
+        if not self.widths_mm or any(k not in ("x", "y") or not math.isfinite(v) or v <= 0 for k, v in self.widths_mm.items()):
+            raise ValueError("Measured widths must be finite positive x/y values")
+        if any(k not in self.widths_mm or not math.isfinite(v) or v <= 0 for k, v in self.errors_mm.items()):
+            raise ValueError("Reported errors must be finite and positive")
+
+
+@dataclass(frozen=True)
+class Suggestion:
+    status: str
+    current_a: tuple[float, ...] | None = None
+    k1: float | None = None
+    phase: str = "active"
+    eig_nats: float | None = None
+    diagnostics: dict | None = None
+
+
+@dataclass(frozen=True)
+class Recommendation:
+    status: str
+    current_a: tuple[float, ...] | None = None
+    emittance_mm_mrad: float | None = None
+    interval_mm_mrad: tuple[float, float] | None = None
+    valid_fraction: float = 0.0
+
+
+def to_dict(value):
+    return asdict(value)

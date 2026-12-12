@@ -7,6 +7,7 @@
 - Each app keeps runtime logic in `main.py` or `main*.py`.
 - Paired `gui.py` files are generated from `.ui` files by PyQt tools.
 - Shared plotting helpers usually live in `mplwidget.py`.
+- `emit_measure/algorithms/` owns the application's optimizers. BAX numerical packages must stay independent of Qt, EPICS, and GOTAcc; the existing RCDS adapter may call GOTAcc. Experiment configs belong to `emit_measure/configs/`.
 
 ## Editing Rules
 - For PyQt dialog changes, follow the [dialog styling and verification guidance](../../docs/platform/gui_style.md#弹窗配色与验收).

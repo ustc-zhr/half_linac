@@ -39,7 +39,7 @@ def worker(output, prefix, sampling="timed"):
     from half_linac.src.apps.emit_measure.infobax_machine import HalfRealInfoBAXMachine
     from half_linac.src.apps.emit_measure.infobax_workflow import WorkflowConfig,InfoBAXWorkflow
     from half_linac.src.apps.emit_measure.optimization import OptimizationVariable
-    from half_linac.src.optimization.infobax import InfoBAXConfig
+    from half_linac.src.apps.emit_measure.algorithms.infobax import InfoBAXConfig
     context=load_app_context("emit_measure",machine_id="half",control_backend="real")
     names={"sol_set":prefix+"SS01:current_set","sol_read":prefix+"SS01:current_readback",
            "k1":prefix+"QL09:K1","qset":prefix+"QL09:current_set","qread":prefix+"QL09:current_readback",

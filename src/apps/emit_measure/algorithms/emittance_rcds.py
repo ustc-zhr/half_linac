@@ -4,7 +4,7 @@ from __future__ import annotations
 
 def optimize_currents(evaluate, low, high, initial, max_evaluations, *, initial_step=0.2, noise=0.0):
     import numpy as np
-    from .GOTAcc.src.gotacc.algorithms.single_objective.rcds import RCDSOptimizer
+    from half_linac.src.optimization.GOTAcc.src.gotacc.algorithms.single_objective.rcds import RCDSOptimizer
 
     low, high, initial = (np.asarray(values, dtype=float) for values in (low, high, initial))
     if low.ndim != 1 or high.shape != low.shape or initial.shape != low.shape or not low.size:

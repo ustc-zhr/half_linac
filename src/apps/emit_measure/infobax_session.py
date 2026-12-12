@@ -19,7 +19,7 @@ import math
 import os
 import time
 
-from half_linac.src.optimization.infobax import (
+from half_linac.src.apps.emit_measure.algorithms.infobax import (
     InfoBAXCore,
     PointObservation,
     PoolExhaustedError,

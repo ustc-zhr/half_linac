@@ -27,7 +27,9 @@ from scripts.calibrate_emit_infobax_weighted_rms import read_rows, rescale, trai
 from scripts.diagnose_emit_infobax_measurement import csv_rows, sha256, write_json
 from scripts.validate_emit_infobax_reference_precision import PrecisionBeam
 
-DEFAULT_CONFIG = REPO_ROOT / "src/optimization/configs/infobax_expanded_noise_calibration.json"
+from half_linac.src.apps.emit_measure.algorithms.infobax.provenance import relocated_source
+
+DEFAULT_CONFIG = REPO_ROOT / "src/apps/emit_measure/configs/infobax_expanded_noise_calibration.json"
 FROZEN = b6.FROZEN
 PREVIOUS_STAGES = (*b6.PREVIOUS_STAGES, "p2_b6")
 
@@ -215,6 +217,7 @@ def main():
     args.output_dir.mkdir(parents=True, exist_ok=False)
     shutil.copyfile(args.config, args.output_dir / "config.json")
     sources = list(json.loads((FROZEN / "p2_b6/metadata.json").read_text())["source_sha256"])
+    sources = [relocated_source(name) for name in sources]
     sources.append("scripts/calibrate_emit_infobax_expanded_noise.py")
     hashes = {name: sha256(REPO_ROOT / name) for name in sources}
     prior = {str(p.relative_to(REPO_ROOT)): sha256(p) for stage in PREVIOUS_STAGES

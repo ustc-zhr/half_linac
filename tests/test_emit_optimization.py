@@ -378,7 +378,7 @@ class SessionTests(unittest.TestCase):
         self.assertFalse(s.confirmed)
 
     def test_rcds_offline_convergence_and_normalized_initial(self):
-        from half_linac.src.optimization.emittance_rcds import optimize_currents
+        from half_linac.src.apps.emit_measure.algorithms.emittance_rcds import optimize_currents
         seen = []
         optimize_currents(lambda point: seen.append(point[0]) or (point[0] - 3)**2, (1,), (9,), (5,), 25)
         self.assertEqual(seen[0], 5)
@@ -387,7 +387,7 @@ class SessionTests(unittest.TestCase):
         self.assertLessEqual(len(seen), 25)
 
     def test_bo_offline_convergence_budget_bounds_and_repeatability(self):
-        from half_linac.src.optimization.emittance_bo import optimize_currents
+        from half_linac.src.apps.emit_measure.algorithms.emittance_bo import optimize_currents
         runs = []
         for _ in range(2):
             seen = []
@@ -453,7 +453,7 @@ class SessionTests(unittest.TestCase):
         bo = unittest.mock.Mock()
         bo_config = single_config('SS01', 1, 9, 'x', 3, algorithm='bo',
                                   bo_initial_samples=4, bo_exploration=.03, bo_random_seed=9)
-        with patch('half_linac.src.optimization.emittance_bo.optimize_currents', bo):
+        with patch('half_linac.src.apps.emit_measure.algorithms.emittance_bo.optimize_currents', bo):
             session = OptimizationSession(bo_config, self.device, None, Path(self.temp.name) / 'bo-params')
         session.optimizer(lambda *_: 0, (1,), (9,), (5,), 10)
         self.assertEqual(bo.call_args.kwargs, {
@@ -463,7 +463,7 @@ class SessionTests(unittest.TestCase):
 
         rcds = unittest.mock.Mock()
         rcds_config = single_config('SS01', 1, 9, 'x', 3, rcds_initial_step=.35, rcds_noise=.005)
-        with patch('half_linac.src.optimization.emittance_rcds.optimize_currents', rcds):
+        with patch('half_linac.src.apps.emit_measure.algorithms.emittance_rcds.optimize_currents', rcds):
             session = OptimizationSession(rcds_config, self.device, None, Path(self.temp.name) / 'rcds-params')
         session.optimizer(lambda *_: 0, (1,), (9,), (5,), 10)
         self.assertEqual(rcds.call_args.kwargs, {'initial_step': .35, 'noise': .005})

@@ -23,7 +23,7 @@ from half_linac.src.apps.emit_measure.infobax_session import InfoBAXSession, Inf
 from half_linac.src.apps.emit_measure.infobax_vm import (
     FiniteWorkpointTable, HalfVmInfoBAXMachine, MachineVariable, build_half_vm_infobax_pool,
 )
-from half_linac.src.optimization.infobax import InfoBAXCore, InfoBAXConfig
+from half_linac.src.apps.emit_measure.algorithms.infobax import InfoBAXCore, InfoBAXConfig
 from half_linac.src.shared.elegant_backend import ElegantParser, VmPublisher, build_vm_publish_plan
 from half_linac.src.shared.machine_profile import load_app_context, load_profile, resolve_write_target
 from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state

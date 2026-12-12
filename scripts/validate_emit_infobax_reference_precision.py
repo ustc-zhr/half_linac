@@ -30,8 +30,8 @@ from scripts.calibrate_emit_infobax_weighted_rms import read_rows
 from half_linac.src.apps.emit_measure.infobax_measurement import RmsVarianceConfig, measure_count_variance
 from half_linac.src.shared.beam_matrix import reconstruct_beam_matrix
 
-DEFAULT_CONFIG = REPO_ROOT / "src/optimization/configs/infobax_reference_precision.json"
-FROZEN = REPO_ROOT / "src/optimization/infobax/benchmarks"
+DEFAULT_CONFIG = REPO_ROOT / "src/apps/emit_measure/configs/infobax_reference_precision.json"
+FROZEN = REPO_ROOT / "src/apps/emit_measure/algorithms/infobax/benchmarks"
 
 
 def arm_name(particles, factor):

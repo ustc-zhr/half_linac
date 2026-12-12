@@ -117,7 +117,7 @@ def acceptance(output, prefix, measurement_method="gaussian_fit", *, particles=1
     from half_linac.src.apps.emit_measure.infobax_vm import (
         FiniteWorkpointTable, HalfVmInfoBAXMachine, MachineVariable, build_half_vm_infobax_pool,
     )
-    from half_linac.src.optimization.infobax import InfoBAXCore, InfoBAXConfig
+    from half_linac.src.apps.emit_measure.algorithms.infobax import InfoBAXCore, InfoBAXConfig
     from half_linac.src.shared.elegant_backend import ElegantParser
     from half_linac.src.shared.machine_profile import resolve_channel, resolve_write_target, resolve_element_image_geometry
     from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state

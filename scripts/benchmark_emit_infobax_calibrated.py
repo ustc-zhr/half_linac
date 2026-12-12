@@ -32,12 +32,12 @@ from scripts.validate_emit_infobax_reference_precision import PrecisionBeam
 from half_linac.src.apps.emit_measure.infobax_vm import (
     FiniteWorkpointTable, MachineVariable, build_half_vm_infobax_pool,
 )
-from half_linac.src.optimization.infobax import InfoBAXConfig
-from half_linac.src.optimization.infobax.core import stable_seed
+from half_linac.src.apps.emit_measure.algorithms.infobax import InfoBAXConfig
+from half_linac.src.apps.emit_measure.algorithms.infobax.core import stable_seed
 from half_linac.src.shared.machine_profile import load_app_context
 
-DEFAULT_CONFIG = REPO_ROOT / "src/optimization/configs/infobax_calibrated_benchmark.json"
-FROZEN = REPO_ROOT / "src/optimization/infobax/benchmarks"
+DEFAULT_CONFIG = REPO_ROOT / "src/apps/emit_measure/configs/infobax_calibrated_benchmark.json"
+FROZEN = REPO_ROOT / "src/apps/emit_measure/algorithms/infobax/benchmarks"
 PREVIOUS_STAGES = ("p2_b2", "p2_b3", "p2_b4", "p2_b4_1", "p2_b5", "p2_b6", "p2_b7")
 
 
@@ -207,7 +207,7 @@ def main():
                REPO_ROOT / "src/shared/beam_matrix.py", REPO_ROOT / "src/shared/elegant_backend/parser.py",
                REPO_ROOT / "src/shared/machine_profile/model_backend.py", REPO_ROOT / "src/shared/elegant_backend/publisher.py",
                REPO_ROOT / "src/virtual_machine/common/start_VM.py", REPO_ROOT / "src/softIOC/pv_server.py",
-               *sorted((REPO_ROOT / "src/optimization/infobax").glob("*.py")),
+               *sorted((REPO_ROOT / "src/apps/emit_measure/algorithms/infobax").glob("*.py")),
                *sorted((REPO_ROOT / "src/apps/emit_measure").glob("infobax*.py"))]
     source_hashes = {str(p.relative_to(REPO_ROOT)): sha256(p) for p in sources}
     prior = {str(p.relative_to(REPO_ROOT)): sha256(p) for stage in PREVIOUS_STAGES

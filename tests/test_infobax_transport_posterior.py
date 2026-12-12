@@ -9,10 +9,10 @@ import numpy as np
 from repo_bootstrap import ensure_repo_import_path
 ensure_repo_import_path(__file__)
 
-from half_linac.src.optimization.infobax import FinitePoolSpec, InfoBAXConfig, InfoBAXCore, PointObservation
-from half_linac.src.optimization.infobax.algorithm import BeamEmittanceAlgorithm
-from half_linac.src.optimization.infobax.posterior import matern52
-from half_linac.src.optimization.infobax.transport_posterior import TransportMomentGP
+from half_linac.src.apps.emit_measure.algorithms.infobax import FinitePoolSpec, InfoBAXConfig, InfoBAXCore, PointObservation
+from half_linac.src.apps.emit_measure.algorithms.infobax.algorithm import BeamEmittanceAlgorithm
+from half_linac.src.apps.emit_measure.algorithms.infobax.posterior import matern52
+from half_linac.src.apps.emit_measure.algorithms.infobax.transport_posterior import TransportMomentGP
 from tests.test_infobax_core import small_pool
 
 

@@ -14,7 +14,7 @@ ensure_repo_import_path(__file__)
 
 from scripts.benchmark_emit_infobax import FinitePoolEvaluator, paired_summary, run_policy
 from scripts.check_emit_infobax_ioc import isolated_profile, private_environment, validate_measurement_options
-from half_linac.src.optimization.infobax import FinitePoolSpec, InfoBAXConfig
+from half_linac.src.apps.emit_measure.algorithms.infobax import FinitePoolSpec, InfoBAXConfig
 from half_linac.src.shared.machine_profile import load_profile
 
 

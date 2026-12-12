@@ -23,12 +23,12 @@ ensure_repo_import_path(__file__)
 
 import numpy as np
 import scipy
-from half_linac.src.optimization.infobax import FinitePoolSpec, InfoBAXConfig, InfoBAXCore, PointObservation
-from half_linac.src.optimization.infobax.algorithm import beta_gamma
-from half_linac.src.optimization.infobax.core import stable_seed
+from half_linac.src.apps.emit_measure.algorithms.infobax import FinitePoolSpec, InfoBAXConfig, InfoBAXCore, PointObservation
+from half_linac.src.apps.emit_measure.algorithms.infobax.algorithm import beta_gamma
+from half_linac.src.apps.emit_measure.algorithms.infobax.core import stable_seed
 from half_linac.src.shared.beam_matrix import reconstruct_beam_matrix
 
-DEFAULT_CONFIG = REPO_ROOT / "src/optimization/configs/infobax_m0_benchmark.json"
+DEFAULT_CONFIG = REPO_ROOT / "src/apps/emit_measure/configs/infobax_m0_benchmark.json"
 
 
 class FinitePoolEvaluator:
@@ -253,7 +253,7 @@ def main():
                     REPO_ROOT / "src/shared/beam_matrix.py",
                     REPO_ROOT / "src/shared/machine_profile/model_backend.py",
                     *sorted((REPO_ROOT / "src/shared/elegant_backend").glob("*.py")),
-                    *sorted((REPO_ROOT / "src/optimization/infobax").glob("*.py")),
+                    *sorted((REPO_ROOT / "src/apps/emit_measure/algorithms/infobax").glob("*.py")),
                     *sorted((REPO_ROOT / "src/apps/emit_measure").glob("infobax*.py"))]
     metadata = dict(config_sha256=hashlib.sha256(raw_config).hexdigest(),
                     code_commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True).strip(),

@@ -9,9 +9,9 @@ from scripts.diagnose_emit_infobax_posterior import (
     DEFAULT_CONFIG, PARTITIONS, diagnose_posterior, physicality, reference_audit,
     span_energy_fraction, validate_config, wilson_interval,
 )
-from half_linac.src.optimization.infobax import FinitePoolSpec, InfoBAXConfig, InfoBAXCore, PointObservation
-from half_linac.src.optimization.infobax.algorithm import beta_gamma
-from half_linac.src.optimization.infobax.core import stable_seed
+from half_linac.src.apps.emit_measure.algorithms.infobax import FinitePoolSpec, InfoBAXConfig, InfoBAXCore, PointObservation
+from half_linac.src.apps.emit_measure.algorithms.infobax.algorithm import beta_gamma
+from half_linac.src.apps.emit_measure.algorithms.infobax.core import stable_seed
 from tests.test_infobax_core import small_pool
 
 

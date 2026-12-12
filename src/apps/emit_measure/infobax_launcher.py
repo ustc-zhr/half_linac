@@ -83,7 +83,7 @@ def main(argv=None):
     if args.headless:
         if args.backend!="fake" or not args.approve_fake:
             parser.error("Headless execution requires --backend fake --approve-fake")
-        from half_linac.src.optimization.infobax import InfoBAXConfig
+        from half_linac.src.apps.emit_measure.algorithms.infobax import InfoBAXConfig
         options={"backend":"fake","current_low":-1.,"current_high":1.,
                  "scan_low":-1.,"scan_high":1.,"scan_points":5,
                  "active_queries":args.active_queries}

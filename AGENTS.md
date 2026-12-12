@@ -7,7 +7,7 @@
 ## Project Map
 - `src/apps/`: PyQt operator GUIs such as the Control Room app (`launcher/`), orbit correction, BBA, beam monitor, jitter, and energy spectrum.
 - `src/shared/`: shared runtime helpers that are not owned by a single app.
-- `src/optimization/`: optimization launcher entrypoints plus the vendored `GOTAcc/` package used for optimization workflows in this repo.
+- `src/optimization/`: vendored `GOTAcc/` and its launcher/config integration only. Repository-owned emittance algorithms live in `src/apps/emit_measure/algorithms/`.
 - `src/softIOC/`: EPICS IOC manager, PV server, templates, and IOC boot files.
 - `src/virtual_machine/`: elegant-based virtual machine and lattice translators.
 - `scripts/`: repo-local helper scripts for environment setup, checks, and common entrypoints.

@@ -19,7 +19,7 @@ from half_linac.src.apps.emit_measure.infobax_workflow import (
     ICT1_WORKFLOW_SCHEMA, DUAL_CHARGE_WORKFLOW_SCHEMA, InfoBAXWorkflow, WorkflowConfig, workflow_pool,
 )
 from half_linac.src.apps.emit_measure.optimization import ChargeConstraint
-from half_linac.src.optimization.infobax import ICT1Observation, InfoBAXConfig, InfoBAXCore, PointObservation
+from half_linac.src.apps.emit_measure.algorithms.infobax import ICT1Observation, InfoBAXConfig, InfoBAXCore, PointObservation
 
 
 def _check_equal(name, actual, recorded):

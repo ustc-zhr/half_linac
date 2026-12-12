@@ -34,7 +34,7 @@ from half_linac.src.shared.machine_profile.resolver import (  # noqa: E402
     resolve_write_target,
 )
 from half_linac.src.apps.emit_measure.infobax_session import InfoBAXSession, InfoBAXSessionConfig
-from half_linac.src.optimization.infobax import InfoBAXCore, InfoBAXConfig
+from half_linac.src.apps.emit_measure.algorithms.infobax import InfoBAXCore, InfoBAXConfig
 
 
 def workpoints(element="QT01", values=(-0.5, 0.5), *, quantity="K1", unit="1/m^2"):

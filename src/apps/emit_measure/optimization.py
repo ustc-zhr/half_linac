@@ -282,14 +282,14 @@ class OptimizationSession:
         self.motion_attempted = False
         if optimizer is None:
             if config.algorithm == 'rcds':
-                from half_linac.src.optimization.emittance_rcds import optimize_currents
+                from half_linac.src.apps.emit_measure.algorithms.emittance_rcds import optimize_currents
                 optimizer = lambda evaluate, low, high, initial, budget: optimize_currents(
                     evaluate, low, high, initial, budget,
                     initial_step=config.rcds_initial_step,
                     noise=config.rcds_noise,
                 )
             elif config.algorithm == 'bo':
-                from half_linac.src.optimization.emittance_bo import optimize_currents
+                from half_linac.src.apps.emit_measure.algorithms.emittance_bo import optimize_currents
                 optimizer = lambda evaluate, low, high, initial, budget: optimize_currents(
                     evaluate, low, high, initial, budget,
                     initial_samples=config.effective_bo_initial_samples(),
@@ -299,7 +299,7 @@ class OptimizationSession:
                     kappa=config.bo_kappa,
                 )
             else:
-                from half_linac.src.optimization.emittance_constrained_bo import optimize_currents
+                from half_linac.src.apps.emit_measure.algorithms.emittance_constrained_bo import optimize_currents
                 optimizer = lambda evaluate, low, high, initial, budget, **kwargs: optimize_currents(
                     evaluate, low, high, initial, budget,
                     initial_samples=config.effective_bo_initial_samples(),

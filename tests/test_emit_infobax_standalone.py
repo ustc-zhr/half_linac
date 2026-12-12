@@ -12,9 +12,9 @@ os.environ.setdefault("MPLCONFIGDIR", "/tmp/emit-infobax-test-mpl")
 from repo_bootstrap import ensure_repo_import_path
 ensure_repo_import_path(__file__)
 import numpy as np
-from half_linac.src.optimization.infobax import InfoBAXCore, InfoBAXConfig, PointObservation, CheckpointError
-from half_linac.src.optimization.infobax.acquisition import InfoBAXEstimator
-from half_linac.src.optimization.infobax.types import EIGDiagnostic, ConstrainedRecommendation
+from half_linac.src.apps.emit_measure.algorithms.infobax import InfoBAXCore, InfoBAXConfig, PointObservation, CheckpointError
+from half_linac.src.apps.emit_measure.algorithms.infobax.acquisition import InfoBAXEstimator
+from half_linac.src.apps.emit_measure.algorithms.infobax.types import EIGDiagnostic, ConstrainedRecommendation
 from half_linac.src.apps.emit_measure.infobax_camera import CameraSettings, CameraPointAcquirer
 from half_linac.src.apps.emit_measure.infobax_session import PointMeasurement
 from half_linac.src.apps.emit_measure.infobax_machine import FakeInfoBAXMachine, HalfRealInfoBAXMachine, camera_contract
@@ -470,7 +470,7 @@ class WorkflowTests(unittest.TestCase):
         def cancelled():
             calls.append(True)
             raise WorkflowInterrupted("paused")
-        with patch("half_linac.src.optimization.infobax.acquisition.InfoBAXEstimator.estimate") as estimate:
+        with patch("half_linac.src.apps.emit_measure.algorithms.infobax.acquisition.InfoBAXEstimator.estimate") as estimate:
             with self.assertRaises(WorkflowInterrupted): w.core.propose(check=cancelled)
             estimate.assert_not_called()
         self.assertEqual(calls,[True])

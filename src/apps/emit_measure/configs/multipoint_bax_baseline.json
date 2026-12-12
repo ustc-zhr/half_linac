@@ -1,0 +1,16 @@
+{
+  "initial_queries": 10,
+  "query_budget": 200,
+  "posterior_samples": 16,
+  "features": 256,
+  "search_points": 64,
+  "local_starts": 2,
+  "local_iterations": 20,
+  "virtual_scan_points": 21,
+  "path_support": 32,
+  "output_neighbors": 4,
+  "gp_restarts": 2,
+  "gp_iterations": 60,
+  "minimum_valid_fraction": 0.75,
+  "eig_tolerance": 1e-10
+}

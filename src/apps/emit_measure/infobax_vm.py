@@ -17,7 +17,7 @@ import time
 
 import numpy as np
 
-from half_linac.src.optimization.infobax import FinitePoolSpec
+from half_linac.src.apps.emit_measure.algorithms.infobax import FinitePoolSpec
 from half_linac.src.shared.beam_matrix import build_measurement_matrix
 from .infobax_session import PointMeasurement
 from .infobax_measurement import RmsVarianceConfig, measure_count_variance

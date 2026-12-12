@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ...shared.beam_matrix import ELECTRON_REST_ENERGY_MEV
+from half_linac.src.shared.beam_matrix import ELECTRON_REST_ENERGY_MEV
 from .types import FinitePoolSpec
 
 

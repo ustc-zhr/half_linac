@@ -7,7 +7,7 @@ start EPICS, a GUI, GOTAcc, the VM, or any machine operation.
 ## Lifecycle
 
 ```python
-from half_linac.src.optimization.infobax import (
+from half_linac.src.apps.emit_measure.algorithms.infobax import (
     FinitePoolSpec, InfoBAXConfig, InfoBAXCore, PointObservation,
 )
 
@@ -580,7 +580,7 @@ before deciding on model changes.
 
 ```bash
 python3 scripts/check_emit_infobax_ioc.py --measurement-method rms_count_variance --particles 100000 --noise-scale 0.6902834680118383 --output-dir /tmp/emit-infobax-100k-ioc
-OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python3 scripts/benchmark_emit_infobax_calibrated.py --ioc-summary src/optimization/infobax/benchmarks/p2_b8/ioc_acceptance.json --output-dir /tmp/emit-infobax-calibrated-comparison
+OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python3 scripts/benchmark_emit_infobax_calibrated.py --ioc-summary src/apps/emit_measure/algorithms/infobax/benchmarks/p2_b8/ioc_acceptance.json --output-dir /tmp/emit-infobax-calibrated-comparison
 python3 -m unittest tests.test_emit_infobax_calibrated_benchmark tests.test_emit_infobax_benchmark
 ```
 

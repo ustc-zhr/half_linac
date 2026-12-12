@@ -23,14 +23,17 @@ from scipy.special import ndtr
 from scripts.calibrate_emit_infobax_weighted_rms import read_rows
 from scripts.diagnose_emit_infobax_measurement import csv_rows, sha256, write_json
 from scripts.diagnose_emit_infobax_posterior import physicality, span_energy_fraction
-from half_linac.src.optimization.infobax import FinitePoolSpec, InfoBAXConfig, PointObservation
-from half_linac.src.optimization.infobax.algorithm import BeamEmittanceAlgorithm
-from half_linac.src.optimization.infobax.core import stable_seed
-from half_linac.src.optimization.infobax.posterior import FinitePoolM0
-from half_linac.src.optimization.infobax.transport_posterior import TransportMomentGP
+from half_linac.src.apps.emit_measure.algorithms.infobax import FinitePoolSpec, InfoBAXConfig, PointObservation
+from half_linac.src.apps.emit_measure.algorithms.infobax.algorithm import BeamEmittanceAlgorithm
+from half_linac.src.apps.emit_measure.algorithms.infobax.core import stable_seed
+from half_linac.src.apps.emit_measure.algorithms.infobax.posterior import FinitePoolM0
+from half_linac.src.apps.emit_measure.algorithms.infobax.transport_posterior import TransportMomentGP
 
-DEFAULT_CONFIG = REPO_ROOT / "src/optimization/configs/infobax_transport_moment_comparison.json"
-FROZEN = REPO_ROOT / "src/optimization/infobax/benchmarks"
+from half_linac.src.apps.emit_measure.algorithms.infobax.provenance import OLD_PREFIX, NEW_PREFIX, historical_source_bytes
+import hashlib
+
+DEFAULT_CONFIG = REPO_ROOT / "src/apps/emit_measure/configs/infobax_transport_moment_comparison.json"
+FROZEN = REPO_ROOT / "src/apps/emit_measure/algorithms/infobax/benchmarks"
 PREVIOUS_STAGES = ("p2_b2", "p2_b3", "p2_b4", "p2_b4_1", "p2_b5", "p2_b6", "p2_b7", "p2_b8", "p2_b9")
 
 
@@ -208,13 +211,13 @@ def main():
             raise ValueError(f"frozen predecessor artifact changed: {stage}")
     previous_sources = json.loads((FROZEN / "p2_b8/metadata.json").read_text())["source_sha256"]
     for name, digest in previous_sources.items():
-        if name.startswith("src/optimization/infobax/") and sha256(REPO_ROOT / name) != digest:
+        if name.startswith((OLD_PREFIX, NEW_PREFIX)) and hashlib.sha256(historical_source_bytes(REPO_ROOT, name)).hexdigest() != digest:
             raise ValueError(f"M0 implementation changed: {name}")
     args.output_dir.mkdir(parents=True, exist_ok=False)
     shutil.copyfile(args.config, args.output_dir / "config.json")
     sources = [Path(__file__), REPO_ROOT / "scripts/diagnose_emit_infobax_posterior.py",
                REPO_ROOT / "scripts/diagnose_emit_infobax_measurement.py", REPO_ROOT / "scripts/calibrate_emit_infobax_weighted_rms.py",
-               *sorted((REPO_ROOT / "src/optimization/infobax").glob("*.py"))]
+               *sorted((REPO_ROOT / "src/apps/emit_measure/algorithms/infobax").glob("*.py"))]
     hashes = {str(p.relative_to(REPO_ROOT)): sha256(p) for p in sources}
     prior = {str(p.relative_to(REPO_ROOT)): sha256(p) for stage in PREVIOUS_STAGES
              for p in sorted((FROZEN / stage).rglob("*")) if p.is_file() and "__pycache__" not in p.parts}

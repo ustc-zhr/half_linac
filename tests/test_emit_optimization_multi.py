@@ -10,7 +10,7 @@ ensure_repo_import_path(__file__)
 from half_linac.src.apps.emit_measure.optimization import (
     OptimizationConfig, OptimizationVariable, OptimizationSession, EpicsVariableGroup, RestoreFailure,
 )
-from half_linac.src.optimization.emittance_rcds import optimize_currents
+from half_linac.src.apps.emit_measure.algorithms.emittance_rcds import optimize_currents
 from half_linac.src.shared.machine_profile import load_app_context, resolve_channel
 from test_emit_optimization import result
 
@@ -148,7 +148,7 @@ class MultiTests(unittest.TestCase):
         self.assertLessEqual(len(points), 60)
 
     def test_bo_vector_search_uses_full_budget_and_independent_bounds(self):
-        from half_linac.src.optimization.emittance_bo import optimize_currents as optimize_bo
+        from half_linac.src.apps.emit_measure.algorithms.emittance_bo import optimize_currents as optimize_bo
         points = []
         optimize_bo(
             lambda point: points.append(point) or (point[0] - 4)**2 + (point[1] - 3)**2,
@@ -160,7 +160,7 @@ class MultiTests(unittest.TestCase):
         self.assertLess(min((x - 4)**2 + (y - 3)**2 for x, y in points), .1)
 
     def test_bo_lcb_is_repeatable_and_uses_full_budget(self):
-        from half_linac.src.optimization.emittance_bo import optimize_currents as optimize_bo
+        from half_linac.src.apps.emit_measure.algorithms.emittance_bo import optimize_currents as optimize_bo
 
         def run():
             points = []
@@ -180,7 +180,7 @@ class MultiTests(unittest.TestCase):
 
 
     def test_constrained_bo_avoids_lower_unconstrained_charge_region(self):
-        from half_linac.src.optimization.emittance_constrained_bo import optimize_currents as optimize_cbo
+        from half_linac.src.apps.emit_measure.algorithms.emittance_constrained_bo import optimize_currents as optimize_cbo
         points = []
 
         def evaluate(point):
@@ -200,7 +200,7 @@ class MultiTests(unittest.TestCase):
         self.assertLess(min(feasible), .65)
 
     def test_constrained_bo_without_seeded_feasible_point_searches_for_feasibility(self):
-        from half_linac.src.optimization.emittance_constrained_bo import optimize_currents as optimize_cbo
+        from half_linac.src.apps.emit_measure.algorithms.emittance_constrained_bo import optimize_currents as optimize_cbo
         points = []
 
         def evaluate(point):
@@ -216,7 +216,7 @@ class MultiTests(unittest.TestCase):
         self.assertTrue(any(x >= .8 for x in points))
 
     def test_constrained_bo_multivariable_bounds_and_seed_are_deterministic(self):
-        from half_linac.src.optimization.emittance_constrained_bo import optimize_currents as optimize_cbo
+        from half_linac.src.apps.emit_measure.algorithms.emittance_constrained_bo import optimize_currents as optimize_cbo
 
         def run():
             points = []

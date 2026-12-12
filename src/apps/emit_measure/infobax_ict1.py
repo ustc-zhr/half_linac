@@ -7,7 +7,7 @@ import time
 
 import numpy as np
 
-from half_linac.src.optimization.infobax import ICT1Config
+from half_linac.src.apps.emit_measure.algorithms.infobax import ICT1Config
 
 from .measurement_service import ScanChargeMonitor, trim_charge_values
 from .optimization import ChargeConstraint

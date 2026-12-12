@@ -24,13 +24,13 @@ from half_linac.src.apps.emit_measure.infobax_session import (  # noqa: E402
     SessionRestoreFailure,
     SessionRunFailure,
 )
-from half_linac.src.optimization.infobax import (  # noqa: E402
+from half_linac.src.apps.emit_measure.algorithms.infobax import (  # noqa: E402
     FinitePoolSpec,
     InfoBAXConfig,
     InfoBAXCore,
     PointObservation,
 )
-from half_linac.src.optimization.infobax.types import (  # noqa: E402
+from half_linac.src.apps.emit_measure.algorithms.infobax.types import (  # noqa: E402
     EIGDiagnostic,
     QuerySuggestion,
 )
@@ -219,7 +219,7 @@ class InfoBAXSessionTests(unittest.TestCase):
         core = make_core()
         machine = FakeMachine()
         with TemporaryDirectory() as directory, patch(
-            "half_linac.src.optimization.infobax.core.InfoBAXEstimator.select",
+            "half_linac.src.apps.emit_measure.algorithms.infobax.core.InfoBAXEstimator.select",
             new=positive_select,
         ):
             session = InfoBAXSession(

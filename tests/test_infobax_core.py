@@ -17,7 +17,7 @@ from repo_bootstrap import ensure_repo_import_path
 
 REPO_ROOT = ensure_repo_import_path(__file__)
 
-from half_linac.src.optimization.infobax import (  # noqa: E402
+from half_linac.src.apps.emit_measure.algorithms.infobax import (  # noqa: E402
     CheckpointError,
     DuplicateObservationError,
     FinitePoolSpec,
@@ -28,17 +28,17 @@ from half_linac.src.optimization.infobax import (  # noqa: E402
     PointObservation,
     PoolExhaustedError,
 )
-from half_linac.src.optimization.infobax.acquisition import (  # noqa: E402
+from half_linac.src.apps.emit_measure.algorithms.infobax.acquisition import (  # noqa: E402
     InfoBAXEstimator,
     binary_sign_information_quadrature,
 )
-from half_linac.src.optimization.infobax.algorithm import (  # noqa: E402
+from half_linac.src.apps.emit_measure.algorithms.infobax.algorithm import (  # noqa: E402
     BeamEmittanceAlgorithm,
 )
-from half_linac.src.optimization.infobax.posterior import (  # noqa: E402
+from half_linac.src.apps.emit_measure.algorithms.infobax.posterior import (  # noqa: E402
     GaussianStatePosterior,
 )
-from half_linac.src.optimization.infobax.types import EIGDiagnostic  # noqa: E402
+from half_linac.src.apps.emit_measure.algorithms.infobax.types import EIGDiagnostic  # noqa: E402
 
 
 FIXTURE_PATH = Path(__file__).parent / "fixtures" / "infobax_m0_golden.json"
@@ -250,7 +250,7 @@ class LifecycleTests(unittest.TestCase):
         selected = diagnostic(selected_index, -0.1)
         rows = (selected, diagnostic(core.available_indices[-1], -0.2))
         with patch(
-            "half_linac.src.optimization.infobax.core.InfoBAXEstimator"
+            "half_linac.src.apps.emit_measure.algorithms.infobax.core.InfoBAXEstimator"
         ) as estimator_class:
             estimator_class.return_value.select.return_value = (selected, rows)
             suggestion = core.propose()
@@ -394,7 +394,7 @@ class IsolationTests(unittest.TestCase):
     def test_import_has_no_epics_gui_gotacc_or_research_side_effects(self):
         script = """
 import json, sys
-import half_linac.src.optimization.infobax
+import half_linac.src.apps.emit_measure.algorithms.infobax
 blocked = [name for name in sys.modules if (
     name == 'epics' or name.startswith('epics.') or
     name == 'PyQt5' or name.startswith('PyQt5.') or

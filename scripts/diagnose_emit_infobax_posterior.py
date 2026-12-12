@@ -26,15 +26,18 @@ from scripts.calibrate_emit_infobax_weighted_rms import read_rows
 from scripts.diagnose_emit_infobax_measurement import csv_rows, relative_error, sha256, write_json
 from scripts.validate_emit_infobax_reference_precision import PrecisionBeam
 from half_linac.src.apps.emit_measure.infobax_vm import FiniteWorkpointTable, MachineVariable, build_half_vm_infobax_pool
-from half_linac.src.optimization.infobax import InfoBAXCore
-from half_linac.src.optimization.infobax.algorithm import BeamEmittanceAlgorithm, beta_gamma
-from half_linac.src.optimization.infobax.core import stable_seed
-from half_linac.src.optimization.infobax.posterior import FinitePoolM0
+from half_linac.src.apps.emit_measure.algorithms.infobax import InfoBAXCore
+from half_linac.src.apps.emit_measure.algorithms.infobax.algorithm import BeamEmittanceAlgorithm, beta_gamma
+from half_linac.src.apps.emit_measure.algorithms.infobax.core import stable_seed
+from half_linac.src.apps.emit_measure.algorithms.infobax.posterior import FinitePoolM0
 from half_linac.src.shared.beam_matrix import reconstruct_beam_matrix
 from half_linac.src.shared.machine_profile import load_app_context
 
-DEFAULT_CONFIG = REPO_ROOT / "src/optimization/configs/infobax_posterior_diagnostic.json"
-FROZEN = REPO_ROOT / "src/optimization/infobax/benchmarks"
+from half_linac.src.apps.emit_measure.algorithms.infobax.provenance import OLD_PREFIX, NEW_PREFIX, historical_source_bytes
+import hashlib
+
+DEFAULT_CONFIG = REPO_ROOT / "src/apps/emit_measure/configs/infobax_posterior_diagnostic.json"
+FROZEN = REPO_ROOT / "src/apps/emit_measure/algorithms/infobax/benchmarks"
 PREVIOUS_STAGES = ("p2_b2", "p2_b3", "p2_b4", "p2_b4_1", "p2_b5", "p2_b6", "p2_b7", "p2_b8")
 PARTITIONS = ("nonfinite_curve", "nonpositive_curve", "nonfinite_moments", "nonpositive_diagonal",
               "nonpositive_determinant", "physical")
@@ -279,14 +282,14 @@ def main():
             raise ValueError(f"frozen predecessor changed: {stage}")
     b8meta = json.loads((FROZEN / "p2_b8/metadata.json").read_text())
     for name, digest in b8meta["source_sha256"].items():
-        if name.startswith("src/optimization/infobax/") and sha256(REPO_ROOT / name) != digest:
+        if name.startswith((OLD_PREFIX, NEW_PREFIX)) and hashlib.sha256(historical_source_bytes(REPO_ROOT, name)).hexdigest() != digest:
             raise ValueError(f"M0 source differs from B8: {name}")
     args.output_dir.mkdir(parents=True, exist_ok=False)
     shutil.copyfile(args.config, args.output_dir / "config.json")
     paths = [Path(__file__), REPO_ROOT / "scripts/check_emit_infobax_vm.py", REPO_ROOT / "scripts/diagnose_emit_infobax_measurement.py",
              REPO_ROOT / "scripts/validate_emit_infobax_reference_precision.py", REPO_ROOT / "scripts/calibrate_emit_infobax_weighted_rms.py",
              REPO_ROOT / "src/shared/beam_matrix.py", REPO_ROOT / "src/shared/elegant_backend/parser.py",
-             REPO_ROOT / "src/shared/machine_profile/model_backend.py", *sorted((REPO_ROOT / "src/optimization/infobax").glob("*.py")),
+             REPO_ROOT / "src/shared/machine_profile/model_backend.py", *sorted((REPO_ROOT / "src/apps/emit_measure/algorithms/infobax").glob("*.py")),
              *sorted((REPO_ROOT / "src/apps/emit_measure").glob("infobax*.py"))]
     hashes = {str(p.relative_to(REPO_ROOT)): sha256(p) for p in paths}
     prior = {str(p.relative_to(REPO_ROOT)): sha256(p) for stage in PREVIOUS_STAGES

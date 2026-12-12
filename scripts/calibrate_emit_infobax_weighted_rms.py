@@ -32,8 +32,8 @@ from scripts.benchmark_emit_infobax import paired_summary
 from scripts.diagnose_emit_infobax_measurement import csv_rows, relative_error, sha256, write_json
 from half_linac.src.shared.beam_matrix import reconstruct_beam_matrix
 
-DEFAULT_CONFIG = REPO_ROOT / "src/optimization/configs/infobax_weighted_rms_calibration.json"
-FROZEN = REPO_ROOT / "src/optimization/infobax/benchmarks"
+DEFAULT_CONFIG = REPO_ROOT / "src/apps/emit_measure/configs/infobax_weighted_rms_calibration.json"
+FROZEN = REPO_ROOT / "src/apps/emit_measure/algorithms/infobax/benchmarks"
 INPUT = FROZEN / "p2_b4"
 
 
@@ -183,7 +183,7 @@ def main():
              REPO_ROOT / "src/shared/machine_profile/model_backend.py",
              REPO_ROOT / "src/shared/beam_diagnostics/image_fit.py",
              *sorted((REPO_ROOT / "src/apps/emit_measure").glob("infobax*.py")),
-             *sorted((REPO_ROOT / "src/optimization/infobax").glob("*.py"))]
+             *sorted((REPO_ROOT / "src/apps/emit_measure/algorithms/infobax").glob("*.py"))]
     hashes = {str(p.relative_to(REPO_ROOT)): sha256(p) for stage in ("p2_b2", "p2_b3", "p2_b4")
               for p in sorted((FROZEN / stage).rglob("*")) if p.is_file()}
     write_json(args.output_dir / "metadata.json", dict(

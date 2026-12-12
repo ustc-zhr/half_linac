@@ -7,6 +7,7 @@
 - `mainOPT.py` is the `half_linac` bridge entrypoint that launches the vendored GOTAcc GUI.
 - `GOTAcc/` is a vendored external project copied into this repo and primarily maintained outside `half_linac`.
 - `configs/` is the preferred place for `half_linac`-owned wrappers, local task configs, and future integration-layer overrides.
+- This directory is reserved for GOTAcc integration. Emittance-owned numerical algorithms and experiment configs belong to `src/apps/emit_measure/`.
 
 ## Editing Rules
 - Prefer the smallest integration change in `mainOPT.py`, `configs/`, or local docs before editing GOTAcc internals.

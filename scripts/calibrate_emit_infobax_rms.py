@@ -30,13 +30,13 @@ from half_linac.src.apps.emit_measure.infobax_measurement import RmsVarianceConf
 from half_linac.src.apps.emit_measure.infobax_vm import (
     FiniteWorkpointTable, MachineVariable, build_half_vm_infobax_pool,
 )
-from half_linac.src.optimization.infobax import InfoBAXConfig, PointObservation
-from half_linac.src.optimization.infobax.core import stable_seed
+from half_linac.src.apps.emit_measure.algorithms.infobax import InfoBAXConfig, PointObservation
+from half_linac.src.apps.emit_measure.algorithms.infobax.core import stable_seed
 from half_linac.src.shared.beam_matrix import reconstruct_beam_matrix
 from half_linac.src.shared.machine_profile import load_app_context
 
-DEFAULT_CONFIG = REPO_ROOT / "src/optimization/configs/infobax_rms_calibration.json"
-FROZEN = REPO_ROOT / "src/optimization/infobax/benchmarks"
+DEFAULT_CONFIG = REPO_ROOT / "src/apps/emit_measure/configs/infobax_rms_calibration.json"
+FROZEN = REPO_ROOT / "src/apps/emit_measure/algorithms/infobax/benchmarks"
 
 
 class CalibratedBeam(DiagnosticBeam):
@@ -313,7 +313,7 @@ def main():
              REPO_ROOT / "src/shared/beam_matrix.py", REPO_ROOT / "src/shared/elegant_backend/parser.py",
              REPO_ROOT / "src/shared/beam_diagnostics/image_fit.py",
              *sorted((REPO_ROOT / "src/apps/emit_measure").glob("infobax*.py")),
-             *sorted((REPO_ROOT / "src/optimization/infobax").glob("*.py"))]
+             *sorted((REPO_ROOT / "src/apps/emit_measure/algorithms/infobax").glob("*.py"))]
     frozen_hashes = {str(path.relative_to(REPO_ROOT)): sha256(path)
                      for stage in ("p2_b2", "p2_b3") for path in sorted((FROZEN / stage).glob("*")) if path.is_file()}
     write_json(args.output_dir / "metadata.json", dict(

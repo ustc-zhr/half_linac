@@ -29,8 +29,8 @@ from scipy.stats import chi2
 
 from half_linac.src.shared.beam_matrix import ELECTRON_REST_ENERGY_MEV, reconstruct_beam_matrix
 
-DEFAULT_CONFIG = REPO_ROOT / "src/optimization/configs/infobax_measurement_diagnostic.json"
-PREDECESSOR = REPO_ROOT / "src/optimization/infobax/benchmarks/p2_b2"
+DEFAULT_CONFIG = REPO_ROOT / "src/apps/emit_measure/configs/infobax_measurement_diagnostic.json"
+PREDECESSOR = REPO_ROOT / "src/apps/emit_measure/algorithms/infobax/benchmarks/p2_b2"
 STREAMS = ("particle_rms", "pixel_center_rms", "shared_image_rms", "gaussian_fit")
 
 
