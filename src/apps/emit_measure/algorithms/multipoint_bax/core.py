@@ -14,7 +14,7 @@ from .types import Config, Domain, Observation, Recommendation, Suggestion, fing
 
 
 SCHEMA = "half_multipoint_bax_v1"
-IMPLEMENTATION = "rbf-width-output-neighborhood-v5"
+IMPLEMENTATION = "rbf-width-output-neighborhood-v6"
 
 
 class MultipointBAX:
@@ -81,20 +81,21 @@ class MultipointBAX:
         paths = self._paths(seed, self.config.posterior_samples*multiplier)
         outputs, supports = [], []
         for i, path in enumerate(paths):
-            gradient = (None if self.objective.value_gradient is None else
-                        lambda u: self.objective.value_gradient(path, u))
-            current, _, trace = self._search(lambda u: self.objective.evaluate(path, u), self.domain.dimension,
-                                             seed_for(seed, "inner", i), multiplier=multiplier,
-                                             extras=self._previous_minima,
-                                             value_gradient=gradient)
-            outputs.append(current)
-            points = self.objective.execution_coordinates(path, trace)
-            # Compression is explicit and sensitivity-tested; always include the
-            # scan at the minimizer when there is one, preserving its information.
-            support = support_subset(points, self.config.path_support*multiplier)
-            if current is not None:
-                support = np.unique(np.vstack((support, self.objective.execution_coordinates(path, current))), axis=0)
-            supports.append(support)
+            with self.objective.execution_session(path):
+                gradient = (None if self.objective.value_gradient is None else
+                            lambda u: self.objective.value_gradient(path, u))
+                current, _, trace = self._search(lambda u: self.objective.evaluate(path, u), self.domain.dimension,
+                                                 seed_for(seed, "inner", i), multiplier=multiplier,
+                                                 extras=self._previous_minima,
+                                                 value_gradient=gradient)
+                outputs.append(current)
+                points = self.objective.execution_coordinates(path, trace)
+                # Always preserve all queries at the minimizer, including queries
+                # discarded by convex-region filtering or used during recovery.
+                support = support_subset(points, self.config.path_support*multiplier)
+                if current is not None:
+                    support = np.unique(np.vstack((support, self.objective.execution_coordinates(path, current))), axis=0)
+                supports.append(support)
         information = OutputInformation(self._fit(), paths, outputs, supports,
             neighbors=min(self.config.output_neighbors*multiplier, len(paths)-1),
             noise_std_mm=self.config.noise_std_mm, estimator=self.config.information_estimator,
@@ -178,7 +179,7 @@ class MultipointBAX:
     def from_checkpoint(cls, objective, data):
         if data.get("schema") != SCHEMA or data.get("implementation") not in (
                 IMPLEMENTATION, "rbf-width-output-neighborhood-v2", "rbf-width-output-neighborhood-v3",
-                "rbf-width-output-neighborhood-v4"):
+                "rbf-width-output-neighborhood-v4", "rbf-width-output-neighborhood-v5"):
             raise ValueError("Unsupported checkpoint engine or version")
         if data.get("objective_fingerprint") != objective.fingerprint:
             raise ValueError("Frozen transport/virtual scan differs from checkpoint")

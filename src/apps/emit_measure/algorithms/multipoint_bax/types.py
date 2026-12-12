@@ -89,7 +89,7 @@ class Config:
     scan_backend: str = "fixed"
 
     def __post_init__(self):
-        if self.scan_backend not in ("fixed", "adaptive_pyemittance"):
+        if self.scan_backend not in ("fixed", "adaptive_pyemittance", "adaptive_controlled"):
             raise ValueError("Unknown virtual scan backend")
         if self.max_relative_emittance_error is not None and (
                 not math.isfinite(self.max_relative_emittance_error) or self.max_relative_emittance_error <= 0

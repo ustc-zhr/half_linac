@@ -59,6 +59,7 @@ version-v3 checkpoints store the policy explicitly. Both retain the legacy
 quadrature order; new runs default to `mixture_marginal` with order 16.
 Version v5 adds a selectable scan backend; v2–v4 checkpoints retain the fixed
 scan and their original information estimator.
+Version v6 adds bounded scan controls and retains v5 two-stage replay.
 
 Two experimental options are available for controlled offline comparisons:
 
@@ -100,6 +101,21 @@ The adaptive weighting convention assumes 1.5% relative width error; this is
 distinct from observation noise. Its optional quality gate uses the weighted
 fit covariance; actual validation continues using the shared unweighted solver.
 See [scope, numerical checks and remaining differences](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_SCAN_ALIGNMENT.md).
+
+`scan_backend="adaptive_controlled"` additionally balances samples around the
+waist, retains the connected convex region, and replenishes that region by
+midpoint bisection. It allows at most 12 extra unique queries per plane and two
+replenishment rounds; unresolved scans fail explicitly. All queries, including
+discarded points, enter the execution trace. Values at repeated normalized K1
+coordinates (rounded to 12 decimal places) are reused. Trace caching is scoped
+to one inner search on an immutable posterior path and cleared on exit.
+
+These controls adapt PyEmittance's general routines; the exact switch settings
+used for the paper's virtual scans are not established. In particular this
+backend can exceed the paper's nominal 30 virtual queries. The original
+`adaptive_pyemittance` remains available for the two-stage comparison. Actual
+independent verification remains the same fixed scan for every backend.
+See [scan controls and 200-query validation](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_SCAN_CONTROL.md).
 
 ## Method and explicit approximations
 
@@ -143,9 +159,10 @@ accuracy does not remove finite-sample or path-compression bias.
 Deliberate local approximations requiring sensitivity checks:
 
 1. The default virtual scan uses 21 points spanning the specified range. The
-   experimental adaptive backend finds a waist and adjusts the range, but does
-   not implement the full PyEmittance hardware controller's symmetry extension,
-   inflection trimming or extra-point recovery. Actual queries remain continuous.
+   experimental two-stage backend finds a waist and adjusts the range. The
+   controlled backend adds bounded symmetry/convexity recovery with explicitly
+   local rules. Neither is the full PyEmittance hardware controller. Actual
+   queries remain continuous.
 2. Execution paths are compressed to a deterministic space-filling subset
    (`path_support`) plus the full scan at each sample minimizer. Latent path
    values condition the GP with numerical jitter, not measured-data noise.

@@ -4,6 +4,7 @@
 `scan_backend="adaptive_pyemittance"`，默认仍为 `fixed`。
 目标是让扫描与重建的差异可单独比较；普通宽度 GP、信息增益估计器、初始化和真实测量预算均保持原配置。
 尚未接入物理 GP 先验、新引擎 ICT 约束或 GUI。
+本轮模块已提交为 `a67195d`；后续扫描控制与 200 次预算验证见[扫描控制记录](EMIT_MULTIPOINT_BAX_SCAN_CONTROL.md)。下文保留当时的两阶段版本结果。
 
 ## 参考版本与实现边界
 

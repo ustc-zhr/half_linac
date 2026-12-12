@@ -1,6 +1,8 @@
 """Virtual scans. Transport is used for reconstruction, never as a GP prior."""
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 import numpy as np
 
 from half_linac.src.shared.beam_matrix import ELECTRON_REST_ENERGY_MEV, reconstruct_beam_matrix
@@ -99,6 +101,10 @@ class ScanObjective:
         """All virtual queries used to evaluate these current settings."""
         return self.coordinates(currents).reshape(-1, self.domain.dimension+1)
 
+    def execution_session(self, paths):
+        """Scope optional trace reuse to a single immutable posterior function."""
+        return nullcontext()
+
     def value_gradient(self, paths, current):
         coordinates = self.coordinates(current)[0]
         values, gradients = [], []
@@ -145,5 +151,8 @@ def make_scan_objective(domain, transport, *, transport_id, config):
     if config.scan_backend == "adaptive_pyemittance":
         from .adaptive_scan import AdaptiveScanObjective
         cls = AdaptiveScanObjective
+    elif config.scan_backend == "adaptive_controlled":
+        from .scan_control import ControlledScanObjective
+        cls = ControlledScanObjective
     return cls(domain, transport, transport_id=transport_id, scan_points=config.virtual_scan_points,
                max_relative_emittance_error=config.max_relative_emittance_error)
