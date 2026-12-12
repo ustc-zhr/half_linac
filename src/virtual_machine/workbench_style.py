@@ -98,7 +98,7 @@ QLabel#resultNotice[tone="warning"] { color: %(metric_warning_fg)s; }
 QLabel#resultNotice[tone="info"] { color: %(button_running_border)s; }
 QLabel#frameError { color: %(error_fg)s; }
 QFrame#screenReadout { background: transparent; border: none; border-radius: 0px; }
-QLabel#screenValue { color: %(window_fg)s; font-size: 21px; font-weight: 600; }
+QLabel#screenValue { color: %(window_fg)s; font-size: 18px; font-weight: 600; }
 QSplitter::handle { background: transparent; }
 QSplitter::handle:hover { background: %(frame_border)s; }
 QScrollArea { border: none; }

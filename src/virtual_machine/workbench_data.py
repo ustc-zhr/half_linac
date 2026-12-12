@@ -6,10 +6,36 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 import hashlib
 import json
+import math
+from numbers import Real
 from pathlib import Path
 
 from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state
 from half_linac.src.shared.tracking.results import occurrences, columns, collect_results, tracked_twiss
+
+
+def format_number(value, *, signed=False):
+    """Six significant digits for readouts only; preserve small nonzero values."""
+    if not isinstance(value, Real) or not math.isfinite(value):
+        return '—'
+    if value == 0:
+        return '0'
+    return format(value, '+.6g' if signed else '.6g')
+
+
+def gaussian_width_summary(screen):
+    profiles = screen.get('beam_profiles', {})
+    if not profiles:
+        return ''
+    widths = []
+    for plane in ('x', 'y'):
+        fit = profiles.get(plane, {})
+        if fit.get('status') == 'fitted':
+            warning = '' if fit['quality']['usable'] else f" ({fit['quality']['status'].replace('_', ' ')})"
+            widths.append(f"{plane.upper()} {format_number(fit['sigma_mm'])}{warning}")
+        else:
+            widths.append(f'{plane.upper()} unavailable')
+    return 'Gaussian σ (mm): ' + ' · '.join(widths)
 
 
 def format_timestamp(value):

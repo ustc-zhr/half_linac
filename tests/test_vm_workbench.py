@@ -22,6 +22,15 @@ def state():
 
 
 class ResultTests(unittest.TestCase):
+    def test_readout_format_preserves_small_values_and_distinguishes_missing(self):
+        for value in (0, -0.0):
+            self.assertEqual(data.format_number(value, signed=True), '0')
+        for value in (None, float('nan'), float('inf')):
+            self.assertEqual(data.format_number(value), '—')
+        self.assertEqual(data.format_number(1.23456789), '1.23457')
+        self.assertEqual(data.format_number(-1.23456789e-12), '-1.23457e-12')
+        self.assertEqual(data.format_number(12345678, signed=True), '+1.23457e+07')
+
     def test_repeated_elements_have_distinct_positions(self):
         elements = data.occurrences(state())
         self.assertEqual([item['index'] for item in elements], [0, 1, 2])

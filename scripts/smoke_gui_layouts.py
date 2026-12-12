@@ -205,7 +205,16 @@ def _run_child(app_name: str) -> None:
 
         module.PV = SmokePV
     window_type = getattr(module, spec.window_class)
-    window = window_type()
+    view_directory = None
+    if app_name.startswith('virtual_machine'):
+        from unittest.mock import patch
+        from PyQt5.QtCore import QSettings
+        view_directory = tempfile.TemporaryDirectory()
+        settings = QSettings(str(Path(view_directory.name) / 'view.ini'), QSettings.IniFormat)
+        with patch('half_linac.src.virtual_machine.workbench_preferences.view_settings', return_value=settings):
+            window = window_type()
+    else:
+        window = window_type()
     window.show()
     qt_app.processEvents()
 
@@ -737,6 +746,8 @@ def _run_child(app_name: str) -> None:
 
     window.close()
     qt_app.processEvents()
+    if view_directory is not None:
+        view_directory.cleanup()
     print(f"PASS {app_name}")
 
 

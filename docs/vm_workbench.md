@@ -28,6 +28,15 @@ In profile, phase-space and time–energy views, a caption identifies the readou
 X–Y screen statistics from the same run. Missing or non-finite RMS values show a dash
 and a specific explanation; available values remain visible. X/Y particle profiles
 use the same plane colors as the beam-parameter curves.
+Manual plot zoom and pan survive result refreshes, theme changes and baseline
+overlays for the same metric and diagnostic location. **Home** fits the latest
+data, including a visible baseline. Changing metric, projection, diagnostic
+location or plotted route resets the view. Plots left at Home continue to autoscale.
+Readouts use six significant digits, scientific notation for small/large values,
+and `0` for signed zero; unavailable values remain a dash. Hover over numeric
+readouts or restore-table cells for full precision. PV and model values are
+aligned with explicit units. Editable targets keep their complete input text;
+display rounding does not change submitted values or validation.
 
 The device list opens on **Adjustable** magnets. Choose **Diagnostics** to find
 configured diagnostic devices, or **All elements** to inspect the whole line.
@@ -42,6 +51,18 @@ opens enough inspector space for its controls; a manually adjusted split is reta
 Magnet drafts show **Not applied** and a change from the original setting in display
 units. Model details follow the editor and remain expandable. Beam-source actions
 stay at the bottom of their tab, with a short explanation when calculation is disabled.
+Device rows mark unapplied drafts with a dot and conflicting drafts with a diamond;
+hover for the state. Repeated occurrences of the same magnet share the marker.
+Discarding or successfully applying a draft clears its marker. An empty search
+explains how to recover; the search field's clear button restores the current filter.
+
+On close, the workbench saves display preferences in each machine runtime directory's
+`.vm-workbench/view.ini`: window geometry, splitter sizes, plot mode, theme, curve and
+screen choices (including emittance options). Screen identity uses name and occurrence,
+so reordered elements retain the selection. Missing screens fall back to an available
+image; unavailable saved projections fall back to X–Y. Preferences do not restore
+magnet drafts, baselines or machine inputs. Curve legends sit above the data area,
+including baseline traces; exported plot images retain these legends.
 
 On HALF, choose **BEAMLINE → IMPACT-T** to inspect the nominal P0 injector
 before starting either engine. Distances are measured from the cathode. The

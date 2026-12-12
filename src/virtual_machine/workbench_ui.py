@@ -14,13 +14,14 @@ import uuid
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 
-from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtCore import Qt, QTimer, QPoint
+from PyQt5.QtGui import QColor, QIcon, QPainter, QPixmap, QPolygon
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QTabWidget,
     QScrollArea, QTreeWidget, QTreeWidgetItem, QLineEdit, QLabel, QComboBox, QPlainTextEdit,
     QToolButton, QSizePolicy, QPushButton, QGroupBox, QBoxLayout, QFrame, QHeaderView, QAbstractItemView,
     QCheckBox, QLayout)
 from half_linac.src.shared.tracking.view import (
-    Plot, PROFILE_AXES, PROJECTIONS, draw_curve, draw_screen, gaussian_width_summary, screen_summary,
+    Plot, PROFILE_AXES, PROJECTIONS, draw_curve, draw_screen, screen_summary,
 )
 from half_linac.src.shared.tracking.export_button import ExportRunButton
 
@@ -28,10 +29,12 @@ from half_linac.src.shared.elegant_backend import build_vm_publish_plan
 from half_linac.src.shared.runtime_state import read_runtime_state
 from half_linac.src.virtual_machine.beam_source import bootstrap_runtime_state
 from half_linac.src.virtual_machine.magnet_panel import MagnetPanel
+from half_linac.src.virtual_machine.workbench_preferences import ViewPreferencesMixin
 from half_linac.src.virtual_machine.beamline_view import BeamlineView
 from half_linac.src.virtual_machine.lattice_usedline import format_usedline_context, infer_usedline_context
 from half_linac.src.virtual_machine.workbench_data import (
     display_result, input_version, observation_dir, occurrences, format_timestamp as _format_completed_at,
+    format_number, gaussian_width_summary,
 )
 
 
@@ -75,6 +78,38 @@ class WorkbenchPlot(Plot):
         self.placeholder.setAlignment(Qt.AlignCenter)
         self.placeholder.setWordWrap(True)
         self.layout().addWidget(self.placeholder, 1)
+        self._view_identity = None
+        self._home_view = None
+        self._held_view = None
+        self._has_data = False
+        for action in self.toolbar.actions():
+            if action.text() == 'Home':
+                action.setToolTip('Fit the latest data to the full view')
+
+    def begin_draw(self, identity):
+        if identity != self._view_identity:
+            self._held_view = None
+        elif self._has_data:
+            view = (self.ax.get_xlim(), self.ax.get_ylim())
+            at_home = all(math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)
+                          for limits, home in zip(view, self._home_view)
+                          for a, b in zip(limits, home))
+            self._held_view = None if at_home else view
+        self._view_identity = identity
+        self._has_data = False
+        self.ax.clear()
+
+    def finish_draw(self):
+        # Home always refers to the current data, even while a user-selected
+        # view survives a refresh. Rebuild toolbar history with that full view.
+        self._home_view = (self.ax.get_xlim(), self.ax.get_ylim())
+        self.toolbar.update()
+        self.toolbar.push_current()
+        if self._held_view is not None:
+            self.ax.set_xlim(self._held_view[0])
+            self.ax.set_ylim(self._held_view[1])
+            self.toolbar.push_current()
+        self._has_data = True
 
     def set_empty(self, message):
         self.placeholder.setText(message)
@@ -125,7 +160,7 @@ class WorkbenchPlot(Plot):
         self.canvas.draw_idle()
 
 
-class WorkbenchMixin:
+class WorkbenchMixin(ViewPreferencesMixin):
     @staticmethod
     def _workbench_card():
         card = QFrame()
@@ -247,6 +282,11 @@ class WorkbenchMixin:
         self.devices.header().setSectionResizeMode(2, QHeaderView.ResizeToContents)
         self.device_count = QLabel('No devices loaded')
         self.device_count.setProperty('role', 'field')
+        self.device_empty = QLabel()
+        self.device_empty.setWordWrap(True)
+        self.device_empty.setProperty('role', 'field')
+        self.device_empty.hide()
+        self._device_draft_signature = None
         self.details = QPlainTextEdit()
         self.details.setReadOnly(True)
         self.details.setMaximumHeight(150)
@@ -255,6 +295,7 @@ class WorkbenchMixin:
         search_row.addWidget(self.device_search, 1)
         dl.addLayout(search_row)
         dl.addWidget(self.device_count)
+        dl.addWidget(self.device_empty)
         self.device_splitter = QSplitter(Qt.Vertical)
         self.device_splitter.setChildrenCollapsible(False)
         self.device_splitter.setHandleWidth(6)
@@ -441,14 +482,16 @@ class WorkbenchMixin:
         for key, label in (('sx', 'RMS X · mm'), ('sy', 'RMS Y · mm')):
             card = QFrame()
             card.setObjectName('screenReadout')
-            layout = QHBoxLayout(card)
-            layout.setContentsMargins(10, 6, 10, 6)
+            layout = QVBoxLayout(card)
+            layout.setContentsMargins(6, 3, 6, 3)
+            layout.setSpacing(2)
             caption = QLabel(label)
             caption.setProperty('role', 'field')
             value = QLabel('—')
             value.setObjectName('screenValue')
+            value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            value.setTextInteractionFlags(Qt.TextSelectableByMouse)
             layout.addWidget(caption)
-            layout.addStretch()
             layout.addWidget(value)
             self.screen_widths[key] = value
             readouts.addWidget(card, 1)
@@ -466,7 +509,7 @@ class WorkbenchMixin:
         self.screen_comparison = QLabel()
         self.screen_comparison.setObjectName('screenComparison')
         self.screen_comparison.setTextFormat(Qt.RichText)
-        self.screen_comparison.setWordWrap(True)
+        self.screen_comparison.setWordWrap(False)
         self.screen_comparison.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.screen_comparison.hide()
         sl.addWidget(self.screen_comparison)
@@ -559,12 +602,13 @@ class WorkbenchMixin:
         self.emittance_corrected.toggled.connect(self._draw_curve)
         self.screen_choice.currentIndexChanged.connect(self._draw_screen)
         self.screen_projection.currentIndexChanged.connect(self._draw_screen)
+        self._restore_view_preferences()
         self._apply_theme()
         self._draw_curve()
         self._draw_screen()
 
     def _set_plot_layout(self, index):
-        if self.curve_page.isVisible() and self.screen_page.isVisible():
+        if not self.curve_page.isHidden() and not self.screen_page.isHidden():
             self._both_plot_sizes = self.main_splitter.sizes()
         self.curve_page.setVisible(index != 2)
         self.screen_page.setVisible(index != 1)
@@ -638,6 +682,43 @@ class WorkbenchMixin:
         if self.devices.currentItem() and self.devices.currentItem().isHidden():
             self.devices.setCurrentItem(None)
         self.device_count.setText(f'{visible} shown / {total} lattice elements')
+        self.device_empty.setText('No matching devices. Clear the search or choose another filter.'
+                                  if total else 'Devices will appear when the lattice is available.')
+        self.device_empty.setVisible(not visible)
+
+    def _refresh_device_drafts(self):
+        panel = getattr(self, 'magnet_panel', None)
+        if panel is None:
+            return
+        states = {m.element_id: ('conflict' if panel.drafts[m.pv]['conflict'] else 'draft')
+                  for m in panel.magnets if m.pv in panel.drafts}
+        signature = (tuple(sorted(states.items())), self.current_theme, self.devices.topLevelItemCount())
+        if signature == self._device_draft_signature:
+            return
+        self._device_draft_signature = signature
+        icons = {}
+        for state, color in (('draft', '#b7a8ff' if self.current_theme == 'dark' else '#5b47ae'),
+                             ('conflict', '#ef8a7e' if self.current_theme == 'dark' else '#b91c1c')):
+            pixmap = QPixmap(12, 12)
+            pixmap.fill(Qt.transparent)
+            painter = QPainter(pixmap)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(color))
+            if state == 'conflict':
+                painter.drawPolygon(QPolygon([QPoint(6, 0), QPoint(12, 6), QPoint(6, 12), QPoint(0, 6)]))
+            else:
+                painter.drawEllipse(3, 3, 6, 6)
+            painter.end()
+            icons[state] = QIcon(pixmap)
+        for index in range(self.devices.topLevelItemCount()):
+            item = self.devices.topLevelItem(index)
+            state = states.get(item.text(0), '')
+            description = {'draft': 'Not applied', 'conflict': 'External change · review and discard to reload'}.get(state, '')
+            item.setData(0, Qt.UserRole + 2, state)
+            item.setIcon(0, icons.get(state, QIcon()))
+            item.setToolTip(0, item.text(0) + (' · ' + description if description else ''))
+            item.setData(0, Qt.AccessibleDescriptionRole, description)
 
     def _select_device(self, current, previous=None):
         if current is None:
@@ -694,7 +775,6 @@ class WorkbenchMixin:
 
     def _draw_curve(self, *args):
         ax = self.curve_plot.ax
-        ax.clear()
         name = self.curve_choice.currentText()
         emittance = name == 'Emittance'
         self.emittance_type.setVisible(emittance and bool(self._result))
@@ -719,6 +799,8 @@ class WorkbenchMixin:
         self.curve_plot.setToolTip(tooltip)
 
         data = (self._result or {}).get('curves', {}).get(name, {'error': f'No saved {name} for this run'})
+        route = tuple((element['name'], element['s']) for element in (self._result or {}).get('elements', []))
+        self.curve_plot.begin_draw((name, data.get('unit'), route))
         empty = ('Waiting for first simulation' if not self._result else
                  'Unavailable: ' + data['error'] if 'error' in data else '')
         self.curve_plot.set_empty(empty)
@@ -738,13 +820,18 @@ class WorkbenchMixin:
             if baseline and 'error' not in baseline:
                 draw_curve(ax, name, baseline, baseline=True)
         ax.set_xlabel('s (m)')
-        self.curve_plot.toolbar.update()
-        self.curve_plot.toolbar.push_current()
+        handles, labels = ax.get_legend_handles_labels()
+        if handles:
+            ax.legend(handles, labels, loc='lower left', bbox_to_anchor=(0, 1.01, 1, 0),
+                      mode='expand', ncol=1 if any(len(label) > 16 for label in labels) else 2,
+                      fontsize=8, frameon=False,
+                      borderaxespad=0, handlelength=2, columnspacing=1)
+        self.curve_plot.finish_draw()
         self.curve_plot.theme(self.current_theme == 'dark')
 
     def _set_result_screens(self, result):
         # Result keys are lattice indices. An inserted element can move a screen to another key.
-        previous = self.screen_choice.currentData(Qt.UserRole + 1)
+        previous = self.screen_choice.currentData(Qt.UserRole + 1) or self._preferred_screen
         screens = result['screens']
         occurrences_by_key = {}
         counts = Counter()
@@ -771,16 +858,29 @@ class WorkbenchMixin:
                 available = index
         self.screen_choice.setCurrentIndex(preferred if preferred >= 0 else max(available, 0))
         self.screen_choice.blockSignals(False)
+        if screens:
+            self._preferred_screen = None
+            if self._restore_projection_pending:
+                self._restore_projection_pending = False
+                screen = screens.get(self.screen_choice.currentData(), {})
+                projection = self.screen_projection.currentData()
+                available = (projection == 'Screen' or
+                    PROFILE_AXES.get(projection) in screen.get('beam_profiles', {}) or
+                    projection in screen.get('projections', {}))
+                if not available:
+                    self.screen_projection.setCurrentIndex(0)
 
     def _draw_screen(self, *args):
         ax = self.screen_plot.ax
-        ax.clear()
         screen = (self._result or {}).get('screens', {}).get(self.screen_choice.currentData(), {})
         has_screens = self.screen_choice.count() > 0
         self.screen_heading.setVisible(not has_screens)
         for widget in (self.screen_choice, self.screen_separator, self.screen_projection):
             widget.setVisible(has_screens)
         projection = self.screen_projection.currentData()
+        identity = self.screen_choice.currentData(Qt.UserRole + 1) or self.screen_choice.currentData()
+        axes = screen.get('axes', ('x (mm)', 'y (mm)')) if projection == 'Screen' else screen.get('projections', {}).get(projection, {}).get('axes')
+        self.screen_plot.begin_draw((identity, screen.get('s'), projection, tuple(axes or ())))
         if projection in PROFILE_AXES:
             available = PROFILE_AXES[projection] in screen.get('beam_profiles', {})
             reason = screen.get('error') or f'No saved {projection} for this run'
@@ -806,9 +906,10 @@ class WorkbenchMixin:
         has_image = 'image' in screen
         self.screen_readouts.setVisible(has_image)
         for key, label in self.screen_widths.items():
-            label.setText(f'{screen[key]:.4g}' if has_image and finite(key) else '—')
+            label.setText(format_number(screen.get(key)) if has_image else '—')
+            label.setToolTip(repr(screen[key]) + ' mm' if has_image and finite(key) else 'Unavailable')
         if has_image:
-            values = [f'{screen[key]:.4g}' if finite(key) else '—' for key in ('cx', 'cy')]
+            values = [format_number(screen.get(key)) for key in ('cx', 'cy')]
             centroid = f'Centroid · X {values[0]} · Y {values[1]} mm'
             summary = '\n'.join(filter(None, (centroid, gaussian_width_summary(screen))))
             missing = [plane for key, plane in (('sx', 'X'), ('sy', 'Y')) if not finite(key)]
@@ -821,13 +922,17 @@ class WorkbenchMixin:
             self.screen_readouts.hide()
             summary = gaussian_width_summary(screen)
         self.screen_metrics.setText(summary)
+        exact_statistics = [f'{key}: {screen[key]!r} mm' for key in ('cx', 'cy', 'sx', 'sy') if finite(key)]
+        for plane, profile in screen.get('beam_profiles', {}).items():
+            if profile.get('status') == 'fitted':
+                exact_statistics.append(f"Gaussian σ {plane.upper()}: {profile['sigma_mm']!r} mm")
+        self.screen_metrics.setToolTip('\n'.join(exact_statistics))
         self.screen_metrics.setVisible(bool(summary and screen and ('image' in screen or comparison)))
         self.screen_statistics_note.setVisible(
             projection != 'Screen' and bool('image' in screen or comparison))
         if empty:
             return
-        self.screen_plot.toolbar.update()
-        self.screen_plot.toolbar.push_current()
+        self.screen_plot.finish_draw()
         self.screen_plot.theme(self.current_theme == 'dark')
 
     def _refresh_process_state(self):
@@ -863,6 +968,7 @@ class WorkbenchMixin:
                         self.magnet_panel.selected = None
                         self._elements = elements
                         self.devices.clear()
+                        self._device_draft_signature = None
                         self.device_summary.setText('Device inspector')
                         for element in elements:
                             item = QTreeWidgetItem([element['name'], element['kind'], f"{element['s']:.3f}"])
@@ -1060,6 +1166,7 @@ class WorkbenchMixin:
             self.magnet_panel.controller.close()
         self.process_timer.stop()
         self._executor.shutdown(wait=False, cancel_futures=True)
+        self._save_view_preferences()
         event.accept()
 
     def _handle_shutdown_signal(self, signum, frame):

@@ -1076,6 +1076,7 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
                 getattr(self, name).theme(dark)
         if hasattr(self, 'beamline'):
             self._draw_beamline()
+            self._refresh_device_drafts()
         self._update_theme_toggle_button()
 
     def _update_theme_toggle_button(self):

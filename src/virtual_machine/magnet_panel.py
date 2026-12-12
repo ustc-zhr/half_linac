@@ -14,7 +14,7 @@ from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLa
 
 from half_linac.src.shared.runtime_state import read_runtime_state
 from half_linac.src.shared.machine_profile.loader import machine_root
-from half_linac.src.virtual_machine.workbench_data import observation_dir, input_version, format_timestamp
+from half_linac.src.virtual_machine.workbench_data import observation_dir, input_version, format_timestamp, format_number
 from half_linac.src.virtual_machine.magnet_control import (
     magnets_for, model_value, capture_baseline, MagnetOperation,
 )
@@ -128,8 +128,26 @@ class MagnetPanel(QWidget):
         self.title = QLabel('Select a writable magnet')
         self.title.setWordWrap(True)
         self.title.setProperty('role', 'field')
-        self.values = QLabel('PV: Unavailable · Model: Unavailable')
-        self.values.setWordWrap(True)
+        self.values = QWidget()
+        readings = QGridLayout(self.values)
+        readings.setContentsMargins(0, 0, 0, 0)
+        readings.setVerticalSpacing(2)
+        readings.setColumnStretch(1, 1)
+        self.readbacks = {}
+        self.readback_units = []
+        for row, name in enumerate(('PV', 'Model')):
+            label = QLabel(name)
+            label.setProperty('role', 'field')
+            value = QLabel('—')
+            value.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            value.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            unit = QLabel()
+            unit.setProperty('role', 'field')
+            readings.addWidget(label, row, 0)
+            readings.addWidget(value, row, 1)
+            readings.addWidget(unit, row, 2)
+            self.readbacks[name] = value
+            self.readback_units.append(unit)
         layout.addWidget(self.title)
         layout.addWidget(self.values)
         grid = QGridLayout()
@@ -311,7 +329,7 @@ class MagnetPanel(QWidget):
             value = float(self.value_edit.text())
             if not math.isfinite(step) or step <= 0:
                 raise ValueError()
-            self._edit(format(value + direction*step, '.12g'))
+            self._edit(repr(value + direction*step))
         except ValueError:
             self.message.setText('Step must be finite and positive; enter a numeric value')
 
@@ -332,6 +350,7 @@ class MagnetPanel(QWidget):
         valid = False
         warning = bool(draft and draft['conflict'])
         draft_summary = ''
+        self.draft_summary.setToolTip('')
         if magnet:
             repeat = self.state['usedline'].count(magnet.element_id)
             note = f' · Shared across {repeat} occurrences' if repeat > 1 else ''
@@ -339,12 +358,18 @@ class MagnetPanel(QWidget):
             self.value_label.setText(f'Target ({magnet.unit})')
             pv = self.pv_values.get(magnet.pv)
             model = model_value(self.state, magnet)*magnet.scale
-            self.values.setText(f"PV: {pv*magnet.scale:.12g} · Model: {model:.12g}" if pv is not None else f'PV: Disconnected · Model: {model:.12g}')
+            for name, value in (('PV', pv*magnet.scale if pv is not None else None), ('Model', model)):
+                self.readbacks[name].setText(format_number(value))
+                self.readbacks[name].setToolTip('Disconnected' if value is None else f'{value!r} {magnet.unit}')
+            for unit in self.readback_units:
+                unit.setText(magnet.unit)
             self.values.setToolTip(magnet.pv)
             limits = 'Limits not configured' if magnet.low is None and magnet.high is None else (
-                f"Limits: {magnet.low*magnet.scale if magnet.low is not None else '-∞'} to "
-                f"{magnet.high*magnet.scale if magnet.high is not None else '∞'} {magnet.unit}")
-            text = draft['text'] if draft else format(pv*magnet.scale, '.12g') if pv is not None else ''
+                f"Limits: {format_number(magnet.low*magnet.scale) if magnet.low is not None else '-∞'} to "
+                f"{format_number(magnet.high*magnet.scale) if magnet.high is not None else '∞'} {magnet.unit}")
+            self.message.setToolTip(f'Limits: {magnet.low*magnet.scale if magnet.low is not None else "−∞"} to '
+                                    f'{magnet.high*magnet.scale if magnet.high is not None else "∞"} {magnet.unit}')
+            text = draft['text'] if draft else repr(pv*magnet.scale) if pv is not None else ''
             if self.value_edit.text() != text:
                 self.value_edit.setText(text)
             if not self.step_edit.hasFocus():
@@ -357,14 +382,17 @@ class MagnetPanel(QWidget):
                     valid = not draft['conflict'] and not magnet.close(target, draft['anchor'])
                     if not draft['conflict']:
                         delta = (target - draft['anchor']) * magnet.scale
-                        draft_summary += f' · Δ {delta:+.6g} {magnet.unit}'
+                        draft_summary += f' · Δ {format_number(delta, signed=True)} {magnet.unit}'
+                        self.draft_summary.setToolTip(f'{delta!r} {magnet.unit}')
                 except ValueError as exc:
                     warning = True
                     if not draft['conflict']:
                         self.message.setText(str(exc))
         else:
             self.title.setText('Select a writable magnet')
-            self.values.setText('PV: Unavailable · Model: Unavailable')
+            for value in self.readbacks.values():
+                value.setText('—')
+            self.message.setToolTip('')
             self.value_edit.clear()
             self.message.setText('Choose a device from the list or beamline.'
                                  if self.window._selected_index is None else 'Read-only device · View model parameters below.')
@@ -423,6 +451,7 @@ class MagnetPanel(QWidget):
         if self.baseline_note.property('tone') != tone:
             self.baseline_note.setProperty('tone', tone)
             self.window._refresh_widget_style(self.baseline_note)
+        self.window._refresh_device_drafts()
 
     def baseline_identity(self):
         if not self.baseline:
@@ -577,12 +606,14 @@ class MagnetPanel(QWidget):
         table.setHorizontalHeaderLabels(['Magnet', 'Field', 'Current', 'Target', 'Δ', 'Unit'])
         table.verticalHeader().hide()
         for row, (magnet, old, target) in enumerate(payload['items']):
-            for col, text in enumerate((magnet.element_id, magnet.field, f'{old*magnet.scale:.12g}',
-                                       f'{target*magnet.scale:.12g}', f'{(target-old)*magnet.scale:+.12g}', magnet.unit)):
+            numbers = (old*magnet.scale, target*magnet.scale, (target-old)*magnet.scale)
+            for col, text in enumerate((magnet.element_id, magnet.field, format_number(numbers[0]),
+                                       format_number(numbers[1]), format_number(numbers[2], signed=True), magnet.unit)):
                 item = QTableWidgetItem(text)
                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                 if col in (2, 3, 4):
                     item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    item.setToolTip(f'{numbers[col-2]!r} {magnet.unit}')
                 table.setItem(row, col, item)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         layout.addWidget(table)
@@ -635,10 +666,14 @@ class MagnetPanel(QWidget):
                 '<tr><th align="left">Metric · mm</th><th align="right">Current</th>'
                 '<th align="right">Baseline</th><th align="right">Δ</th></tr>']
         finite = lambda value: isinstance(value, (float, int)) and math.isfinite(value)
+        full_values = ['Values in mm (full precision) · Δ = current − baseline']
         for label, name in (('Centroid X', 'cx'), ('Centroid Y', 'cy'), ('RMS X', 'sx'), ('RMS Y', 'sy')):
             current, reference = screen.get(name), base.get(name)
-            values = [f'{value:.4g}' if finite(value) else '—' for value in (current, reference)]
+            values = [format_number(value) for value in (current, reference)]
             delta = current - reference if finite(current) and finite(reference) else None
-            values.append(('0' if delta == 0 else f'{delta:+.4g}') if finite(delta) else '—')
+            values.append(format_number(delta, signed=True))
+            exact = [repr(value) if finite(value) else '—' for value in (current, reference, delta)]
+            full_values.append(f'{label}: current {exact[0]} · baseline {exact[1]} · Δ {exact[2]}')
             rows.append(f'<tr><td>{label}</td>' + ''.join(f'<td align="right">{value}</td>' for value in values) + '</tr>')
+        self.window.screen_comparison.setToolTip('\n'.join(full_values))
         return ''.join(rows) + '</table><div>Δ = current − baseline · — = unavailable</div>'

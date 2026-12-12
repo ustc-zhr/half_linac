@@ -3,6 +3,8 @@ import copy
 import os
 import sys
 import unittest
+import tempfile
+from itertools import count
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,9 +14,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from repo_bootstrap import ensure_repo_import_path
 ensure_repo_import_path(__file__)
 
-from PyQt5.QtCore import QLibraryInfo, Qt
+from PyQt5.QtCore import QLibraryInfo, Qt, QSettings
 from PyQt5.QtGui import QTextDocument
-from PyQt5.QtWidgets import QApplication, QDialog, QTableWidget, QDialogButtonBox
+from PyQt5.QtWidgets import QApplication, QDialog, QTableWidget, QDialogButtonBox, QTreeWidgetItem
 from half_linac.src.virtual_machine.common.mainVM import myWindow
 from half_linac.src.virtual_machine.beam_source import bootstrap_runtime_state
 from half_linac.src.virtual_machine.workbench_data import occurrences, input_version
@@ -35,6 +37,15 @@ class FakeClient:
 
 
 class GuiTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        sequence = count()
+        factory = patch('half_linac.src.virtual_machine.workbench_preferences.view_settings',
+            side_effect=lambda runtime: QSettings(str(Path(directory.name) / f'{next(sequence)}.ini'), QSettings.IniFormat))
+        factory.start()
+        self.addCleanup(factory.stop)
+
     @classmethod
     def setUpClass(cls):
         plugin = Path(QLibraryInfo.location(QLibraryInfo.PluginsPath))/'platforms/libqoffscreen.so'
@@ -99,7 +110,8 @@ class GuiTests(unittest.TestCase):
         version = input_version(state)
         result = dict(session='s', calculation=1, input_version=version, input_state=copy.deepcopy(state),
             curves={'Orbit': dict(s=[0, 1], x=[0, 1], y=[0, 2], unit='mm')},
-            screens={'screen': dict(cx=1., cy=2., sx=3., sy=4.)})
+            screens={'screen': dict(name='Screen', s=0, image=[[1]], extent=[-1, 1, -1, 1],
+                                    cx=1., cy=2., sx=3., sy=4.)})
         status = dict(session='s', calculation=1, phase='Ready', result_version=version)
         p.baseline = capture_baseline(result, state, status, 's', p.magnets, p.profile_key, p.controller.client.read)
         p.compatible = True
@@ -109,11 +121,29 @@ class GuiTests(unittest.TestCase):
         p.show_baseline.setChecked(True)
         w._draw_curve()
         self.assertEqual(len(w.curve_plot.ax.lines), 4)
+        w.curve_plot.canvas.draw()
+        legend = w.curve_plot.ax.get_legend()
+        renderer = w.curve_plot.canvas.get_renderer()
+        self.assertGreaterEqual(legend.get_window_extent(renderer).y0, w.curve_plot.ax.get_window_extent(renderer).y1)
+        self.assertLessEqual(legend.get_window_extent(renderer).y1, w.curve_plot.figure.bbox.y1)
         self.assertIn('+0.5', w.screen_comparison.text())
         for theme in ('light', 'dark'):
             w.current_theme = theme
             w._apply_theme()
             p.redraw()
+        w._result['screens']['screen'].update(cx=-.123456789, sx=1.23456789e-12, sy=1.23456789e8)
+        w.resize(1050, 768)
+        p.redraw()
+        self.app.processEvents()
+        w.screen_plot.canvas.draw()
+        self.app.processEvents()
+        self.assertEqual(w.width(), 1050)
+        self.assertGreaterEqual(w.screen_comparison.width(), w.screen_comparison.minimumSizeHint().width())
+        plot_bottom = w.screen_plot.mapTo(w, w.screen_plot.rect().bottomLeft()).y()
+        comparison_top = w.screen_comparison.mapTo(w, w.screen_comparison.rect().topLeft()).y()
+        self.assertGreater(comparison_top, plot_bottom)
+        renderer = w.screen_plot.canvas.get_renderer()
+        self.assertGreaterEqual(w.screen_plot.ax.xaxis.label.get_window_extent(renderer).y0, 0)
         changed = copy.deepcopy(state)
         changed['control']['run_setup']['random_number_seed'] = '99999'
         p.refresh(changed, status, result, False)
@@ -124,6 +154,35 @@ class GuiTests(unittest.TestCase):
         self.assertIn('Simulation settings changed', p.baseline_note.text())
         self.assertIn('Capture a new baseline', p.baseline_note.text())
         w.close()
+
+    def test_device_draft_markers_survive_selection_and_clear_after_apply(self):
+        w, p, state = self.window()
+        w.devices.clear()
+        q, c = (next(m for m in p.magnets if m.kind == kind) for kind in ('quad', 'corr'))
+        items = [QTreeWidgetItem([m.element_id, m.kind, '0']) for m in (q, c, q)]
+        w.devices.addTopLevelItems(items)
+        self.choose(w, p, q)
+        p._edit(str(model_value(state, q) + .01))
+        self.choose(w, p, c)
+        for item in (items[0], items[2]):
+            self.assertEqual(item.data(0, Qt.UserRole + 2), 'draft')
+            self.assertFalse(item.icon(0).isNull())
+            self.assertIn('Not applied', item.toolTip(0))
+        p._pv_changed(q.pv, model_value(state, q) + .02)
+        self.assertEqual(items[0].data(0, Qt.UserRole + 2), 'conflict')
+        self.choose(w, p, q)
+        p.discard()
+        self.assertTrue(items[0].icon(0).isNull())
+        p._edit(str(model_value(state, q) + .03))
+        with patch.object(w, '_refresh_process_state'):
+            p._event('operation', dict(phase='Applied', items=[dict(pv=q.pv, element=q.element_id, status='Applied')]))
+        self.assertTrue(items[0].icon(0).isNull())
+        w.device_scope.setCurrentText('All elements')
+        w.device_search.setText('no_such_device')
+        self.assertTrue(w.device_empty.isVisible())
+        self.assertIn('No matching devices', w.device_empty.text())
+        w.device_search.clear()
+        self.assertTrue(w.device_empty.isHidden())
 
     def test_restore_confirmation_cannot_be_blocked_by_background_poll(self):
         w, p, state = self.window()
@@ -200,6 +259,31 @@ class GuiTests(unittest.TestCase):
             p._confirm_restore(payload)
             start.assert_not_called()
         self.assertFalse(p.busy)
+
+    def test_compact_readouts_keep_full_input_and_submission_precision(self):
+        w, p, state = self.window()
+        magnet = next(m for m in p.magnets if m.kind == 'corr')
+        self.choose(w, p, magnet)
+        pv = .001234567891234567
+        p._pv_changed(magnet.pv, pv)
+        self.assertEqual(p.readbacks['PV'].text(), '1.23457')
+        self.assertIn(repr(pv * magnet.scale), p.readbacks['PV'].toolTip())
+        self.assertEqual(float(p.value_edit.text()), pv * magnet.scale)
+        precise = '1.23456789123456789'
+        p._edit(precise)
+        self.assertEqual(p.value_edit.text(), precise)
+        p._edit('2.23456789123456789')
+        p.controller.pending = False
+        p._render()
+        with patch.object(p, '_start') as start:
+            p.apply()
+        with patch.object(p, '_operation') as operation:
+            start.call_args.args[1]()
+        self.assertEqual(operation.call_args.args[0][0][2], float('2.23456789123456789') / magnet.scale)
+        p.discard()
+        p._pv_changed(magnet.pv, None)
+        self.assertEqual(p.readbacks['PV'].text(), '—')
+        self.assertEqual(p.readbacks['PV'].toolTip(), 'Disconnected')
 
     def test_external_change_stays_visible_for_invalid_draft(self):
         w, p, state = self.window()

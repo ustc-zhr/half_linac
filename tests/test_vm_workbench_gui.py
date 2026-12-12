@@ -3,6 +3,7 @@ import os
 import sys
 import time
 import tempfile
+from itertools import count
 from dataclasses import replace
 import unittest
 from concurrent.futures import Future
@@ -14,15 +15,25 @@ os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('MPLCONFIGDIR', '/tmp/vm-workbench-test-mpl')
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from PyQt5.QtCore import QLibraryInfo
+from PyQt5.QtCore import QLibraryInfo, QSettings, Qt
 from PyQt5.QtGui import QPalette
 from PyQt5.QtWidgets import QApplication, QTreeWidgetItem
 from half_linac.src.virtual_machine.common.mainVM import myWindow
 from half_linac.src.virtual_machine.workbench_ui import load_observation
+from half_linac.src.virtual_machine.workbench_preferences import view_settings
 from half_linac.src.virtual_machine.workbench_data import observation_dir, save_observation
 
 
 class WorkbenchGuiTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        sequence = count()
+        factory = patch('half_linac.src.virtual_machine.workbench_preferences.view_settings',
+            side_effect=lambda runtime: QSettings(str(Path(directory.name) / f'{next(sequence)}.ini'), QSettings.IniFormat))
+        factory.start()
+        self.addCleanup(factory.stop)
+
     @classmethod
     def setUpClass(cls):
         plugin = Path(QLibraryInfo.location(QLibraryInfo.PluginsPath))/'platforms/libqoffscreen.so'
@@ -242,6 +253,59 @@ class WorkbenchGuiTests(unittest.TestCase):
         self.assertIn('Unavailable', window.curve_plot.placeholder.text())
         self.assertTrue(window.curve_plot.canvas.isHidden())
 
+    def test_curve_zoom_survives_refresh_theme_and_baseline_home_fits_latest_data(self):
+        w = self.make_window()
+        self.offline_observations(w)
+        w._result = dict(curves={'Orbit': dict(s=[0, 1], x=[0, 1], y=[0, 2], unit='mm'),
+                                'Twiss': dict(s=[0, 1], x=[10, 20], y=[20, 30], unit='m')})
+        w.curve_choice.setCurrentText('Orbit')
+        w._draw_curve()
+        ax = w.curve_plot.ax
+        ax.set_xlim(.2, .6)
+        ax.set_ylim(.1, .8)
+        view = (ax.get_xlim(), ax.get_ylim())
+        w._result['curves']['Orbit'].update(s=[0, 2], x=[0, 3], y=[0, 4])
+        w._draw_curve()
+        self.assertEqual((ax.get_xlim(), ax.get_ylim()), view)
+        w._toggle_theme()
+        self.assertEqual((ax.get_xlim(), ax.get_ylim()), view)
+        baseline = dict(s=[0, 4], x=[0, 100], y=[0, 200], unit='mm')
+        with patch.object(w.magnet_panel, 'baseline_curve', return_value=baseline):
+            w._draw_curve()
+            self.assertEqual((ax.get_xlim(), ax.get_ylim()), view)
+            w.curve_plot.toolbar.home()
+            self.assertGreaterEqual(ax.get_xlim()[1], 4)
+            self.assertGreaterEqual(ax.get_ylim()[1], 200)
+        w._draw_curve()
+        self.assertLess(ax.get_ylim()[1], 10)
+        w.curve_choice.setCurrentText('Twiss')
+        self.assertGreaterEqual(ax.get_ylim()[1], 30)
+        self.assertNotEqual(ax.get_xlim(), view[0])
+
+    def test_screen_zoom_tracks_identity_and_resets_for_projection_or_location(self):
+        w = self.make_window()
+        self.offline_observations(w)
+        w._result = dict(curves={}, screens={
+            '3': dict(name='A', s=1, image=[[1]], extent=[-1, 1, -1, 1],
+                      projections={'X phase space': dict(image=[[1]], extent=[-3, 3, -4, 4], axes=['x (mm)', "x′ (mrad)"])}),
+            '7': dict(name='B', s=2, image=[[1]], extent=[-5, 5, -5, 5])})
+        w._set_result_screens(w._result)
+        w._draw_screen()
+        ax = w.screen_plot.ax
+        ax.set_xlim(-.2, .3)
+        ax.set_ylim(-.4, .5)
+        view = (ax.get_xlim(), ax.get_ylim())
+        w._result['screens']['3']['extent'] = [-2, 2, -2, 2]
+        w._draw_screen()
+        self.assertEqual((ax.get_xlim(), ax.get_ylim()), view)
+        w.screen_plot.toolbar.home()
+        self.assertEqual(ax.get_xlim(), (-2, 2))
+        w.screen_projection.setCurrentText('X phase space')
+        self.assertEqual(ax.get_ylim(), (-4, 4))
+        w.screen_projection.setCurrentIndex(0)
+        w.screen_choice.setCurrentIndex(1)
+        self.assertEqual(ax.get_xlim(), (-5, 5))
+
     def test_plot_focus_preserves_screen_and_handles_missing_widths(self):
         w = self.make_window()
         w.resize(1366, 768)
@@ -285,6 +349,7 @@ class WorkbenchGuiTests(unittest.TestCase):
             self.assertEqual(w.screen_plot.ax.patches[0].get_edgecolor(), to_rgba(color))
         w.screen_projection.setCurrentIndex(0)
         self.assertTrue(w.screen_statistics_note.isHidden())
+
         w._result['screens']['3']['sy'] = float('nan')
         w._draw_screen()
         self.assertEqual(w.screen_widths['sx'].text(), '0')
@@ -296,6 +361,65 @@ class WorkbenchGuiTests(unittest.TestCase):
         self.assertTrue(w.screen_plot.canvas.isHidden())
         self.assertEqual(w.screen_widths['sx'].text(), '—')
         self.assertTrue(w.screen_statistics_note.isHidden())
+
+    def test_display_preferences_reopen_and_missing_diagnostic_fallback(self):
+        window = self.make_window()
+        self.offline_observations(window)
+        settings = window._view_settings
+        window.resize(1366, 768)
+        window.current_theme = 'dark'
+        window.emittance_type.setCurrentText('Geometric')
+        window.emittance_corrected.setChecked(True)
+        window.workspace_splitter.setSizes([410, 900])
+        window.device_splitter.setSizes([180, 280])
+        window.main_splitter.setSizes([460, 360])
+        window._result = dict(curves={}, screens={
+            '3': dict(name='PRF08', s=2, image=[[1]], extent=[-1, 1, -1, 1]),
+            '7': dict(name='PRF09', s=3, image=[[1]], extent=[-1, 1, -1, 1])})
+        window._set_result_screens(window._result)
+        window.screen_choice.setCurrentIndex(1)
+        window.screen_projection.setCurrentText('Time–energy')
+        self.app.processEvents()
+        widths = window.main_splitter.sizes()
+        sidebar = window.workspace_splitter.sizes()[0]
+        inspector = window.device_splitter.sizes()
+        window.plot_layout.setCurrentIndex(2)
+        window.close()
+        with patch('half_linac.src.virtual_machine.workbench_preferences.view_settings', return_value=settings):
+            restored = self.make_window()
+        self.offline_observations(restored)
+        self.assertEqual(restored.current_theme, 'dark')
+        self.assertEqual(restored.emittance_type.currentText(), 'Geometric')
+        self.assertTrue(restored.emittance_corrected.isChecked())
+        self.assertEqual((restored.width(), restored.height()), (1366, 768))
+        self.assertEqual(restored.plot_layout.currentIndex(), 2)
+        self.assertAlmostEqual(restored.workspace_splitter.sizes()[0], sidebar, delta=3)
+        restored._result = dict(curves={}, screens={
+            '13': window._result['screens']['3'], '17': window._result['screens']['7']})
+        restored._set_result_screens(restored._result)
+        self.assertEqual(restored.screen_choice.currentData(), '17')
+        self.assertEqual(restored.screen_projection.currentData(), 'Screen')
+        restored.plot_layout.setCurrentIndex(0)
+        self.app.processEvents()
+        for actual, expected in zip(restored.main_splitter.sizes(), widths):
+            self.assertAlmostEqual(actual, expected, delta=3)
+        self.assertTrue(restored._device_split_adjusted)
+        self.assertAlmostEqual(restored.device_splitter.sizes()[0] / sum(restored.device_splitter.sizes()),
+                               inspector[0] / sum(inspector), delta=.02)
+        restored._set_result_screens(dict(screens={'9': dict(name='NEW', s=1, image=[[1]])}))
+        self.assertEqual(restored.screen_choice.currentData(), '9')
+        self.assertFalse(restored.magnet_panel.drafts)
+
+    def test_view_settings_are_separate_for_machine_runtime_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def runtime(machine):
+                return SimpleNamespace(vm=SimpleNamespace(runtime_json=Path(tmp) / machine / 'runtime.json'))
+            half = view_settings(runtime('half'))
+            half.setValue('theme', 'dark')
+            half.sync()
+            irfel = view_settings(runtime('irfel'))
+            self.assertIsNone(irfel.value('theme'))
+            self.assertEqual(view_settings(runtime('half')).value('theme'), 'dark')
 
     def test_result_freshness_selection_and_publication_warning(self):
         window = self.make_window()
