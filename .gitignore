@@ -79,6 +79,9 @@ src/virtual_machine/*_elegant/elegant/*.mag
 src/virtual_machine/*_elegant/elegant/*.out
 src/virtual_machine/*_elegant/elegant/*.twi
 
+# Local HALF IMPACT-T benchmark inputs and executable
+/src/virtual_machine/half_impact_t/p0/
+
 # softIOC build outputs
 src/softIOC/halflinac/bin/
 src/softIOC/halflinac/db/halflinac.substitutions

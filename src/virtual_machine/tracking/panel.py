@@ -1,6 +1,8 @@
 """VM beam-source controls for a configured tracking chain."""
+from pathlib import Path
+
 from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtWidgets import QCheckBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QToolButton, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import QCheckBox, QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QToolButton, QVBoxLayout, QWidget
 
 from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state
 from half_linac.src.virtual_machine.workbench_data import observation_dir
@@ -59,9 +61,13 @@ class TrackingPanel(QWidget):
                 break
             self.adapters[key] = adapter
             defaults = resolve_settings(stage)
+            numerical_form = None
             for name, label, default, kind in getattr(adapter, "fields", lambda: [])():
                 saved = draft.get(key, {})
-                edit = QLineEdit(str(saved.get(name, defaults.get(name, default))))
+                value = saved.get(name, defaults.get(name, default))
+                if kind == "directory" and not value:
+                    value = defaults.get(name, default)
+                edit = QLineEdit(str(value))
                 if kind != "directory":
                     edit.setAlignment(Qt.AlignRight)
                     edit.setMinimumWidth(100)
@@ -77,6 +83,16 @@ class TrackingPanel(QWidget):
                     browse.clicked.connect(lambda _, e=edit: self.browse(e))
                     row.addWidget(browse)
                     resources.addLayout(row)
+                elif kind == "numerical":
+                    if numerical_form is None:
+                        numerical = QGroupBox("Numerical settings")
+                        numerical_form = QFormLayout(numerical)
+                        numerical_form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+                        numerical_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+                        self.form.addRow(numerical)
+                    edit.setPlaceholderText(str(default))
+                    edit.setToolTip("2–40,000 input macroparticles. Lower counts increase statistical noise; total source charge is preserved.")
+                    numerical_form.addRow(label, edit)
                 else:
                     if key not in self.overrides:
                         override = QCheckBox("Custom working point")
@@ -107,8 +123,10 @@ class TrackingPanel(QWidget):
                         widget.setVisible(toggle.isChecked())
                         toggle.toggled.connect(widget.setVisible)
                     toggle.toggled.connect(self.layout_changed)
-        self.resources_toggle.setChecked(any(not edit.text().strip() for (index, name), edit in self.edits.items()
-                                             if name in self.config["stages"][int(index)].get("resources", {})))
+        self.resources_toggle.setChecked(any(
+            not edit.text().strip() or not Path(edit.text().strip()).expanduser().is_dir()
+            for (index, name), edit in self.edits.items()
+            if name in self.config["stages"][int(index)].get("resources", {})))
         self.resources.setVisible(self.resources_toggle.isChecked())
         self.status_widget = QWidget()
         self.status_widget.setObjectName("trackingStatus")

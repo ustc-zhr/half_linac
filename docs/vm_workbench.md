@@ -223,9 +223,11 @@ ones. Export stays disabled while a ZIP is being prepared, including during GUI 
 
 ## HALF staged tracking
 
-Start the virtual IOC and VM, select the full `ALL_MAIN` line, then choose **Beam Source → IMPACT-T → ELEGANT**. Select the P0 benchmark and IMPACT-T library directories. The panel also accepts the existing `HALF_IMPACT_BENCHMARK` and `HALF_IMPACT_LIB_DIR` environment defaults.
+Start the virtual IOC and VM, select the full `ALL_MAIN` line, then choose **Beam Source → IMPACT-T → ELEGANT**. The default P0 benchmark is `src/virtual_machine/half_impact_t/p0/` in this checkout. For a new checkout, copy the P0 `impact-t/input/`, `impact-t/inputs.sha256`, `impact-t/engine/`, and `comparison/impact-elegant-offline/` handoff JSON, entrance JSON and its referenced particle NPZ into that directory, preserving the relative paths. These local files are ignored by Git. `HALF_IMPACT_BENCHMARK` can select a different copy. Set **IMPACT-T library directory** in the panel or use `HALF_IMPACT_LIB_DIR`.
 
 Click **Compute upstream** for the P0 nominal case. For an altered case, enable **Custom working point** and enter the gun voltage magnitude in kV, all five coil currents in A, or both. The five currents use the HALF measured excitation curves. Editing saves a local draft. Submission freezes the inputs and starts one cancellable job. The current beam continues to drive the VM during the calculation. Once the new beam is ready, the VM tracks the latest downstream settings and switches the active beam after successful diagnostic publication. Select **Generated Bunch** or **SDDS Beam** and apply to leave staged tracking.
+
+**Numerical settings → Macroparticles** controls simulation sampling independently of **Custom working point**. The default is 40,000; integers from 2 to 40,000 are accepted. Smaller counts retain the first reference particle and sample the remaining P0 particles without replacement using a fixed seed. The source current and total initial charge are preserved, and the macrocharge and diagnostic count use the selected count. The original 40,000-particle case keeps its inputs byte-for-byte. The job summary shows the input count, while the handoff tooltip reports surviving particles. Requests, manifests, selected source particle IDs and cache keys record the numerical choice. Lower counts increase sampling noise; the existing 72×72×64 PIC mesh and 1 ps time step still contribute to runtime, so speedup must be measured. Changing the count requires a new **Compute upstream** submission.
 
 The nominal handoff sends particles from IMPACT-T plane 264 at 9.2994809 m to `ALL_MAIN / C#1 entrance`. IMPACT-T includes the last 100 mm of drift. ELEGANT applies zero additional drift and uses the exported charge, reference momentum and absolute clock. The mechanical reference remains provisional. [Physics and regression reference](DT/IMPACT_ELEGANT_DIGITAL_SHADOW_HANDOFF_20261119.md)
 
@@ -235,7 +237,7 @@ After a staged beam becomes active, **Active beam** shows the model chain, worki
 
 ### Adding an engine
 
-Add an adapter module under `src/virtual_machine/tracking/` and use its module name as the stage `kind` in the machine's `virtual_machine.json`. List the stages in beam order with their start and end boundary IDs. A stage's optional `resources` map accepts repository-relative paths, absolute paths or a single `$ENV_NAME` per resource. The panel uses the same path rules for overrides. Submission stores the resolved paths for the worker. The HALF entry is a two-stage example. Each adapter provides the following interfaces.
+Add an adapter module under `src/virtual_machine/tracking/` and use its module name as the stage `kind` in the machine's `virtual_machine.json`. List the stages in beam order with their start and end boundary IDs. A stage's optional `resources` map accepts repository-relative paths, absolute paths or a single `$ENV_NAME` per resource. An object with `env` and `default` keys allows an environment variable to override a default path. The panel uses the same path rules for overrides. Submission stores the resolved paths for the worker. The HALF entry is a two-stage example. Each adapter provides the following interfaces.
 
 | Interface | Responsibility |
 | --- | --- |

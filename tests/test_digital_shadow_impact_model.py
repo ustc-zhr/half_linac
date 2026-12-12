@@ -177,6 +177,83 @@ def test_probe_patches_only_staged_deck_amplitude_and_archives_it(benchmark, tmp
         read_archive(run, verify_particle_inputs=True)
 
 
+@pytest.mark.parametrize('count', [True, False, 0, 1, -5, 40001, 3.5, '5000'])
+def test_reject_invalid_macroparticle_counts(benchmark, count):
+    with pytest.raises(ValueError, match='macroparticles must be an integer'):
+        replace(benchmark, impact_macroparticles=count)
+
+
+def test_macroparticle_request_scope_and_legacy_defaults(benchmark, tmp_path):
+    assert 'impact_macroparticles' not in benchmark.as_metadata()
+    assert ParticleModelRequest.from_dict(benchmark.as_metadata(), base=tmp_path).impact_macroparticles is None
+    request = replace(benchmark, impact_macroparticles=5000)
+    assert ParticleModelRequest.from_dict(request.as_metadata(), base=tmp_path) == request
+    with pytest.raises(ValueError, match='IMPACT-T scope'):
+        ParticleModelRequest(impact_macroparticles=5000)
+
+
+def test_particle_sampling_and_handoff_charge_are_reproducible(benchmark, tmp_path):
+    source = Path(benchmark.impact_benchmark_dir) / 'impact-t'
+    inputs = source / 'input'
+    lines = (inputs / 'ImpactT.in').read_text().splitlines(keepends=True)
+    lines[4] = '16 0 0 1200 1.2e-9\n'
+    (inputs / 'ImpactT.in').write_text(''.join(lines))
+    (inputs / 'partcl.data').write_text('40000\n' + ''.join(f'{i * 1e-8} 0 0 0 0 0.01\n' for i in range(40000)))
+    (inputs / 'sc-window.in').write_text('40000\n')
+    hashes = {p.name: file_digest(p) for p in inputs.iterdir() if p.is_file()}
+    (source / 'inputs.sha256').write_text(''.join(f'{sha}  input/{name}\n' for name, sha in hashes.items()))
+    point = read_runtime_state(impact_model.WORKING_POINT)
+    point['inputs_manifest_sha256'] = file_digest(source / 'inputs.sha256')
+    write_runtime_state(impact_model.WORKING_POINT, point)
+
+    full = run_particle_model(None, replace(benchmark, impact_macroparticles=40000), tmp_path / 'runs')
+    full_run = Path(full['run_dir'])
+    assert all(file_digest(full_run / 'impact' / name) == sha for name, sha in hashes.items())
+    request = replace(benchmark, impact_macroparticles=800)
+    results = [run_particle_model(None, request, tmp_path / 'runs') for _ in range(2)]
+    first, second = (Path(result['run_dir']) for result in results)
+    selected = read_runtime_state(first / 'particle-selection.json')['source_particle_ids']
+    assert len(selected) == len(set(selected)) == 800 and selected[0] == 1
+    assert selected[-1] > 39000  # Sampling spans the source, instead of taking its first N rows.
+    assert file_digest(first / 'impact/partcl.data') == file_digest(second / 'impact/partcl.data')
+    assert results[0]['input_hash'] == results[1]['input_hash'] != full['input_hash']
+    data = (first / 'impact/partcl.data').read_text().splitlines()
+    original = (inputs / 'partcl.data').read_text().splitlines()
+    assert int(data[0]) == len(data) - 1 == 800
+    assert data[1:] == [original[i] for i in selected]
+    assert (first / 'impact/sc-window.in').read_text() == '800\n'
+    deck = (first / 'impact/ImpactT.in').read_text()
+    assert deck == (inputs / 'ImpactT.in').read_text().replace('6 40000', '6 800', 1)
+    handoff = read_runtime_state(first / 'handoff.json')
+    assert handoff['per_macro_pC'] * 800 == pytest.approx(1.4919 / 2856e6 * 1e12)
+    beam = load_beam_state(first / 'entrance.json')
+    assert -beam.bunch_charge_c == pytest.approx(2 * 1.4919 / 2856e6 / 800)
+    assert '800 input macroparticles' in beam.provenance.model_version
+    assert 'Subsample of' in beam.reference.bunch_id
+    archive = read_archive(first, verify_particle_inputs=True)
+    assert archive['request']['impact_macroparticles'] == 800
+    assert archive['manifest']['numerical_settings'] == results[0]['numerical_settings']
+    assert handoff['upstream']['numerical_settings']['macroparticles'] == 800
+    assert all(file_digest(inputs / name) == sha for name, sha in hashes.items())
+
+
+def test_vm_particle_count_changes_cache_fingerprint(benchmark, monkeypatch):
+    from types import SimpleNamespace
+    from half_linac.src.virtual_machine.tracking import impact_t
+
+    _, beam = impact_model.load_impact_reference(Path(benchmark.impact_benchmark_dir),
+                                               read_runtime_state(impact_model.WORKING_POINT))
+    stage = SimpleNamespace(ports=SimpleNamespace(exit=SimpleNamespace(
+        boundary=beam.boundary, clock=beam.reference.clock_id)))
+    monkeypatch.setattr(impact_t.subprocess, 'check_output', lambda *args, **kwargs: '')
+    settings = dict(benchmark=benchmark.impact_benchmark_dir, library=benchmark.impact_library_dir)
+    default = impact_t.fingerprint(stage, settings, None)
+    reduced = impact_t.fingerprint(stage, dict(settings, macroparticles='5000'), None)
+    assert default['macroparticles'] == 40000 and reduced['macroparticles'] == 5000
+    assert default != reduced
+    assert '5000 input macroparticles' in impact_t.summary(dict(settings, macroparticles='5000'))
+
+
 def test_real_gun_readback_and_offline_replay(benchmark, tmp_path, monkeypatch):
     from scripts.run_digital_shadow import main
     from half_linac.src.shared.machine_state import load_snapshot

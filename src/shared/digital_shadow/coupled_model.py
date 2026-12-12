@@ -107,6 +107,7 @@ def run_coupled(context, request, output_root, *, progress=None, prepare_only=Fa
             impact_library_dir=request.impact_library_dir, model_timeout_s=request.model_timeout_s,
             impact_variant=request.impact_variant, solenoid_currents_a=request.solenoid_currents_a,
             gun_voltage_kv=request.gun_voltage_kv, gun_voltage_snapshot=request.gun_voltage_snapshot,
+            impact_macroparticles=request.impact_macroparticles,
             parameter_source="snapshot" if binding else "design", snapshot_path=str(snapshot_path) if binding else None,
             capture_evidence_path=str(directory / EVIDENCE_FILE) if binding else None)
         active = stages["upstream"]

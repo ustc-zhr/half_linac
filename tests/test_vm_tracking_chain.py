@@ -248,7 +248,13 @@ def test_resource_defaults_frozen_on_submit(setup_jobs, tmp_path, monkeypatch):
     manager, _, _ = setup_jobs
     spec = manager.config["stages"][0]
     before = chain.chain_signature(manager.config)
-    spec["resources"] = {"library": "$VM_FIXTURE_LIB", "benchmark": str(tmp_path / "default")}
+    spec["resources"] = {"library": "$VM_FIXTURE_LIB",
+                         "benchmark": {"env": "VM_FIXTURE_BENCHMARK", "default": "models/p0"}}
+    monkeypatch.setattr(chain, "repo_root", lambda: tmp_path)
+    monkeypatch.delenv("VM_FIXTURE_BENCHMARK", raising=False)
+    assert chain.resolve_settings(spec)["benchmark"] == str(tmp_path / "models/p0")
+    monkeypatch.setenv("VM_FIXTURE_BENCHMARK", str(tmp_path / "override"))
+    assert chain.resolve_settings(spec)["benchmark"] == str(tmp_path / "override")
     monkeypatch.setenv("VM_FIXTURE_LIB", str(tmp_path / "first"))
     jobs.submit(manager.runtime, {"0": {"benchmark": str(tmp_path / "selected")}})
     monkeypatch.setenv("VM_FIXTURE_LIB", str(tmp_path / "second"))

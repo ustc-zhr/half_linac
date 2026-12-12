@@ -261,6 +261,7 @@ def test_coupled_uses_current_upstream_and_prefrozen_snapshot(model, engine, ent
         assert request.impact_variant == variant
         assert request.solenoid_currents_a == currents
         assert request.gun_voltage_kv == 82
+        assert request.impact_macroparticles == 5000
         assert load_snapshot(output_root / "machine_snapshot.json") == snapshot
         source.unlink()
         directory.mkdir()
@@ -287,7 +288,8 @@ def test_coupled_uses_current_upstream_and_prefrozen_snapshot(model, engine, ent
     request = ParticleModelRequest(scope="coupled", parameter_source="snapshot", snapshot_path=str(source),
                                    impact_benchmark_dir=str(tmp_path / "benchmark"),
                                    impact_library_dir=str(tmp_path / "lib"), model_timeout_s=30, elegant_timeout_s=6,
-                                   impact_variant=variant, solenoid_currents_a=currents, gun_voltage_kv=82)
+                                   impact_variant=variant, solenoid_currents_a=currents, gun_voltage_kv=82,
+                                   impact_macroparticles=5000)
     runs = tmp_path / "runs"
     if downstream_outcome == "failed":
         with pytest.raises(RuntimeError, match="downstream fixture error"):

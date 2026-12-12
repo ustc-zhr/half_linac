@@ -91,6 +91,8 @@ def resolve_settings(spec, overrides=None):
     """Freeze configured and operator-supplied resource paths relative to the repository."""
     result = dict(overrides or {})
     for name, default in spec.get("resources", {}).items():
+        if isinstance(default, dict):
+            default = os.getenv(default["env"]) or default["default"]
         location = result.pop(name, default)
         if location and re.fullmatch(r"\$[A-Za-z_][A-Za-z0-9_]*", os.fspath(location)):
             location = os.getenv(os.fspath(location)[1:], "")

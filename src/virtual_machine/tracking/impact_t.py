@@ -24,7 +24,7 @@ def fields():
             ("library", "IMPACT-T library directory", "", "directory"),
             ("gun_kv", "Gun voltage magnitude [kV]", "", "value")] + [
         (name, f"{name} current [A]", "", "value") for name in solenoid_map.COILS
-    ]
+    ] + [("macroparticles", "Macroparticles", str(impact_model.P0_MACROPARTICLES), "numerical")]
 
 
 def describe(spec, config, runtime):
@@ -42,10 +42,19 @@ def request(settings):
     if currents:
         solenoid_map.coil_settings(currents)
     gun = settings.get("gun_kv")
+    count = settings.get("macroparticles")
+    if count in (None, ""):
+        count = impact_model.P0_MACROPARTICLES
+    if isinstance(count, str):
+        try:
+            count = int(count)
+        except ValueError:
+            raise ValueError("IMPACT-T macroparticles must be an integer from 2 to 40,000") from None
     return ParticleModelRequest(scope="preinjector", impact_benchmark_dir=str(Path(settings["benchmark"]).expanduser().resolve()),
                                 impact_library_dir=str(Path(settings["library"]).expanduser().resolve()),
                                 gun_voltage_kv=float(gun) if gun not in ("", None) else None,
                                 solenoid_currents_a=currents or None,
+                                impact_macroparticles=count,
                                 impact_variant=impact_model.IMPACT_SOLENOIDS if currents else impact_model.IMPACT_NOMINAL)
 
 
@@ -60,7 +69,9 @@ def summary(settings):
     for name in solenoid_map.COILS:
         if settings.get(name):
             values.append(f"{name} {settings[name]} A")
-    return ", ".join(values) or "P0 nominal"
+    physical = ", ".join(values) or "P0 nominal"
+    count = settings.get("macroparticles") or impact_model.P0_MACROPARTICLES
+    return f"{physical} · {count} input macroparticles"
 
 
 def fingerprint(stage, settings, context):
@@ -89,6 +100,7 @@ def fingerprint(stage, settings, context):
                              solenoid_calibration.default_calibration_path()])
         dependencies.extend(solenoid_map.FIELD_DIR / name for name, _ in set(solenoid_map.COILS.values()))
     return {"point": point["id"], "numpy": np.__version__, "gun_kv": req.gun_voltage_kv, "currents": req.solenoid_currents_a,
+            "macroparticles": req.impact_macroparticles,
             "dependencies": {p.name: file_digest(p) for p in dependencies}}
 
 

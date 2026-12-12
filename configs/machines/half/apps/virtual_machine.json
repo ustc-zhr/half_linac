@@ -24,7 +24,10 @@
     "stages": [
       {
         "kind": "impact_t", "start": "CATHODE", "end": "ELEGANT_ENTRANCE",
-        "resources": {"benchmark": "$HALF_IMPACT_BENCHMARK", "library": "$HALF_IMPACT_LIB_DIR"}
+        "resources": {
+          "benchmark": {"env": "HALF_IMPACT_BENCHMARK", "default": "src/virtual_machine/half_impact_t/p0"},
+          "library": "$HALF_IMPACT_LIB_DIR"
+        }
       },
       {"kind": "elegant", "start": "ELEGANT_ENTRANCE", "end": "LINE_END"}
     ]

@@ -24,6 +24,7 @@ from .solenoid_map import MAP_NAME, write_peak_field_map, write_solenoid_map
 
 WORKING_POINT = Path(__file__).resolve().parents[3] / "configs/machines/half/benchmarks/digital_shadow_p1.json"
 DECK = Path("ImpactT.in")
+P0_MACROPARTICLES = 40000
 IMPACT_NOMINAL = "nominal"
 IMPACT_L01B_PROBE = "l01b-amplitude-plus1pct"
 IMPACT_SOLENOIDS = "solenoid-currents"
@@ -130,6 +131,51 @@ def apply_dc_gun_voltage(impact, voltage_kv):
     deck.write_text("".join(lines))
     return {"voltage_magnitude_kv": voltage_kv, "map": field.name, "map_sha256": file_digest(field),
             "unscaled_axis_integral_kv": reference_kv, "field_scale": scale}
+
+
+def validate_macroparticles(count):
+    if isinstance(count, bool) or not isinstance(count, int) or not 2 <= count <= P0_MACROPARTICLES:
+        raise ValueError(f"IMPACT-T macroparticles must be an integer from 2 to {P0_MACROPARTICLES:,}")
+
+
+def prepare_macroparticles(impact, requested):
+    """Subsample a private P0 input copy, keeping its total current and reference particle."""
+    deck = impact / DECK
+    lines = deck.read_text().splitlines(keepends=True)
+    tokens = list(re.finditer(r"\S+", lines[2]))
+    source_count = int(tokens[1].group())
+    count = source_count if requested is None else requested
+    validate_macroparticles(count)
+    _require(count <= source_count, f"P0 input contains only {source_count:,} macroparticles")
+    settings = {"macroparticles": count, "source_macroparticles": source_count, "sampling": "original"}
+    if count == source_count:
+        return settings
+    _require(lines[4].split()[0] == "16", "Particle sampling requires the P0 external distribution (type 16)")
+    particle_file = impact / "partcl.data"
+    particles = particle_file.read_text().splitlines(keepends=True)
+    _require(int(particles[0]) == source_count and len(particles) == source_count + 1,
+             "P0 particle file count differs from ImpactT.in")
+    sc_window = impact / "sc-window.in"
+    if sc_window.is_file():
+        _require(int(sc_window.read_text()) == source_count, "SC diagnostic count differs from ImpactT.in")
+    # Particle 1 is the on-axis reference. Sample the rest without replacement,
+    # then retain source ordering and exact numeric text for reproducible inputs.
+    seed = 0
+    rng = np.random.Generator(np.random.PCG64(seed))
+    selected = np.sort(rng.choice(source_count - 1, count - 1, replace=False) + 2)
+    source_ids = [1, *selected.tolist()]
+    particle_file.write_text(f"{count}\n" + "".join(particles[index] for index in source_ids))
+    lo, hi = tokens[1].span()
+    lines[2] = lines[2][:lo] + str(count) + lines[2][hi:]
+    deck.write_text("".join(lines))
+    if sc_window.is_file():
+        sc_window.write_text(f"{count}\n")
+    selection = impact.parent / "particle-selection.json"
+    write_runtime_state(selection, {"source_particle_ids": source_ids, "seed": seed,
+                                   "source_macroparticles": source_count})
+    settings.update(sampling="reference-plus-random-without-replacement", seed=seed,
+                    particle_file_sha256=file_digest(particle_file), selection_sha256=file_digest(selection))
+    return settings
 
 
 def _wait_for_impact(process, log_path, deadline, progress, stop_requested=None):
@@ -302,6 +348,8 @@ def run_preinjector(request, output_root, *, progress=None, directory=None, prep
                             capture_source=binding["source"], captured_at=binding["captured_at"])
         reference_deck = IMPACT_L01B_PROBE if variant == IMPACT_L01B_PROBE else IMPACT_NOMINAL
         impact = stage_impact(benchmark, directory, working_point, variant=reference_deck)
+        numerical = prepare_macroparticles(impact, request.impact_macroparticles)
+        manifest["numerical_settings"] = numerical
         if prepare_only:
             manifest["reference_inputs"] = {path.name: sha for path, sha in
                 _input_checksums(directory / "inputs.sha256", working_point).items()
@@ -325,6 +373,7 @@ def run_preinjector(request, output_root, *, progress=None, directory=None, prep
         inputs = {
             "working_point_sha256": file_digest(WORKING_POINT),
             "request": request.as_metadata(), "implementation": file_digest(__file__), "deck_sha256": deck_sha256,
+            "numerical_settings": numerical,
         }
         if "solenoid_field" in manifest:
             inputs["solenoid_field"] = manifest["solenoid_field"]
@@ -347,10 +396,20 @@ def run_preinjector(request, output_root, *, progress=None, directory=None, prep
             detail += f" {IMPACT_VARIANT_LABELS[variant]}."
         if voltage is not None:
             detail += f" DC gun {voltage:g} kV ({manifest['dc_gun']['source']})."
+        sampled = numerical["sampling"] != "original"
+        if sampled:
+            detail += f" {numerical['macroparticles']:,} input macroparticles sampled from P0 (seed {numerical['seed']})."
         beam, handoff = beam_at_boundary(impact, handoff, frozen, detail,
                                         stage="Digital Shadow pre-injector tracking")
-        if variant != IMPACT_NOMINAL or voltage is not None:
+        handoff["input_macroparticles"] = numerical["macroparticles"]
+        if sampled:
+            beam = replace(beam, provenance=replace(beam.provenance,
+                model_version=f"{working_point['impact_version']} · {numerical['macroparticles']} input macroparticles"),
+                reference=replace(beam.reference,
+                    bunch_id=f"Subsample of {frozen.reference.bunch_id}: {numerical['macroparticles']} input macroparticles"))
+        if variant != IMPACT_NOMINAL or voltage is not None or sampled:
             handoff["upstream"] = {"working_point": working_point["id"], "variant": variant, "deck_sha256": deck_sha256}
+            handoff["upstream"]["numerical_settings"] = numerical
             if binding:
                 handoff["upstream"].update(snapshot_id=binding["snapshot_id"], snapshot_hash=binding["snapshot_hash"],
                                            evidence_hash=binding["evidence_hash"])
@@ -367,6 +426,7 @@ def run_preinjector(request, output_root, *, progress=None, directory=None, prep
             "predictions": [], "comparisons": [],
             "beam_path": beam_path.name, "handoff_path": handoff_path.name,
             "beam_statistics": {"forward_particles": handoff["forward_particles"], **beam_stats(beam)},
+            "numerical_settings": numerical,
         }
         artifacts = _artifacts(directory)
         write_runtime_state(result_path, result)
