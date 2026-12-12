@@ -1,5 +1,5 @@
 """VM beam-source controls for a configured tracking chain."""
-from PyQt5.QtCore import pyqtSignal
+from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import QCheckBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QToolButton, QVBoxLayout, QWidget
 
 from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state
@@ -30,6 +30,8 @@ class TrackingPanel(QWidget):
         self.form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         self.resources_toggle = QToolButton()
         self.resources_toggle.setText("Model resource directories")
+        self.resources_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.resources_toggle.setArrowType(Qt.RightArrow)
         self.resources_toggle.setCheckable(True)
         self.resources = QWidget()
         resources = QVBoxLayout(self.resources)
@@ -37,6 +39,8 @@ class TrackingPanel(QWidget):
         self.form.addRow(self.resources_toggle)
         self.form.addRow(self.resources)
         self.resources_toggle.toggled.connect(self.resources.setVisible)
+        self.resources_toggle.toggled.connect(
+            lambda opened: self.resources_toggle.setArrowType(Qt.DownArrow if opened else Qt.RightArrow))
         self.resources_toggle.toggled.connect(self.layout_changed)
         self.edits = {}
         self.overrides = {}
@@ -58,6 +62,9 @@ class TrackingPanel(QWidget):
             for name, label, default, kind in getattr(adapter, "fields", lambda: [])():
                 saved = draft.get(key, {})
                 edit = QLineEdit(str(saved.get(name, defaults.get(name, default))))
+                if kind != "directory":
+                    edit.setAlignment(Qt.AlignRight)
+                    edit.setMinimumWidth(100)
                 self.edits[key, name] = edit
                 edit.editingFinished.connect(self.save_draft)
                 if kind == "directory":
@@ -81,7 +88,7 @@ class TrackingPanel(QWidget):
                         custom.setVisible(override.isChecked())
                         custom_form = QFormLayout(custom)
                         custom_form.setContentsMargins(0, 0, 0, 0)
-                        custom_form.setRowWrapPolicy(QFormLayout.WrapAllRows)
+                        custom_form.setRowWrapPolicy(QFormLayout.WrapLongRows)
                         custom_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
                         custom_forms[key] = custom_form
                         self.form.addRow(custom)
@@ -91,6 +98,10 @@ class TrackingPanel(QWidget):
                     toggle.toggled.connect(edit.setEnabled)
                     edit.setPlaceholderText("Use model default")
                     field_label = QLabel(label)
+                    field_label.setWordWrap(True)
+                    field_label.setMinimumWidth(130)
+                    field_label.setMaximumWidth(145)
+                    field_label.setBuddy(edit)
                     custom_forms[key].addRow(field_label, edit)
                     for widget in (field_label, edit):
                         widget.setVisible(toggle.isChecked())

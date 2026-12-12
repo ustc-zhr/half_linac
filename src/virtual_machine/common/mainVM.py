@@ -859,6 +859,8 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
         else:
             message = "Particles loaded from an Elegant SDDS file."
         self.beam_source_status.setText(message)
+        if hasattr(self, 'beam_apply_hint'):
+            self._refresh_beam_source_availability()
         self._schedule_layout_refresh()
 
     def _browse_sdds_beam(self):
@@ -920,6 +922,25 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
             if self.beam_source_combo.currentData() == "tracking":
                 can_apply = editable and available and self._is_running("vm")
         self.apply_beam_source_button.setEnabled(can_apply)
+        if hasattr(self, 'beam_apply_hint'):
+            if handoff:
+                hint = 'Return to a full usedline to edit the source.'
+            elif config_running:
+                hint = 'Wait for the current operation to finish.'
+            elif self.beam_source_combo.currentData() == 'tracking':
+                if self.tracking_panel.load_error:
+                    hint = 'Tracking model unavailable. See the status above.'
+                elif not self._is_running('vm'):
+                    hint = 'Start the VM to compute an upstream beam.'
+                elif self.tracking_panel.token:
+                    hint = 'Upstream job pending. Wait or cancel it above.'
+                elif not available:
+                    hint = f"Select {self.tracking_panel.config['line']} in Lattice to compute."
+                else:
+                    hint = 'Edits are saved as a draft. Compute to apply.'
+            else:
+                hint = 'Edits take effect when you apply beam settings.'
+            self.beam_apply_hint.setText(hint)
         if handoff:
             self.beam_source_status.setText("Segment handoff (pre.bun) — return to a full usedline to edit.")
 
@@ -1037,7 +1058,7 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
             self._refresh_widget_style(button)
 
     def _apply_theme(self):
-        from half_linac.src.virtual_machine.workbench_style import apply_palette, palette_for, stylesheet
+        from half_linac.src.virtual_machine.workbench_style import apply_palette, palette_for, stylesheet, status_stylesheet
 
         dark = self.current_theme == "dark"
         palette = palette_for(DARK_THEME if dark else LIGHT_THEME, dark)
@@ -1049,9 +1070,12 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
         self.setStyleSheet(build_mainvm_theme(palette) + stylesheet(palette))
         if hasattr(self, "status_panel"):
             self.status_panel.apply_theme(palette)
+            self.status_panel.setStyleSheet(self.status_panel.styleSheet() + status_stylesheet())
         for name in ("curve_plot", "screen_plot"):
             if hasattr(self, name):
                 getattr(self, name).theme(dark)
+        if hasattr(self, 'beamline'):
+            self._draw_beamline()
         self._update_theme_toggle_button()
 
     def _update_theme_toggle_button(self):

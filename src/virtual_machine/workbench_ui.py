@@ -11,16 +11,14 @@ import sys
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from zoneinfo import ZoneInfo
 
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QTabWidget,
     QScrollArea, QTreeWidget, QTreeWidgetItem, QLineEdit, QLabel, QComboBox, QPlainTextEdit,
     QToolButton, QSizePolicy, QPushButton, QGroupBox, QBoxLayout, QFrame, QHeaderView, QAbstractItemView,
-    QCheckBox)
+    QCheckBox, QLayout)
 from half_linac.src.shared.tracking.view import (
     Plot, PROFILE_AXES, PROJECTIONS, draw_curve, draw_screen, gaussian_width_summary, screen_summary,
 )
@@ -32,24 +30,9 @@ from half_linac.src.virtual_machine.beam_source import bootstrap_runtime_state
 from half_linac.src.virtual_machine.magnet_panel import MagnetPanel
 from half_linac.src.virtual_machine.beamline_view import BeamlineView
 from half_linac.src.virtual_machine.lattice_usedline import format_usedline_context, infer_usedline_context
-from half_linac.src.virtual_machine.workbench_data import display_result, input_version, observation_dir, occurrences
-
-
-_BEIJING_TZ = ZoneInfo('Asia/Shanghai')
-
-
-def _format_completed_at(value):
-    """Format the VM completion timestamp in Beijing time for the summary bar."""
-    if not value:
-        return ''
-    try:
-        completed = datetime.fromisoformat(value.replace('Z', '+00:00'))
-        if completed.tzinfo is None:
-            completed = completed.replace(tzinfo=timezone.utc)
-        return completed.astimezone(_BEIJING_TZ).strftime('%Y-%m-%d %H:%M:%S BJT')
-    except (TypeError, ValueError):
-        return ''
-
+from half_linac.src.virtual_machine.workbench_data import (
+    display_result, input_version, observation_dir, occurrences, format_timestamp as _format_completed_at,
+)
 
 
 def load_observation(runtime_json, initial_state=None):
@@ -86,7 +69,6 @@ class WorkbenchPlot(Plot):
     def __init__(self):
         super().__init__()
         self.canvas.setMinimumHeight(160)
-        self.setMinimumHeight(205)
         self.figure.set_layout_engine('tight', pad=.6)
         self.placeholder = QLabel()
         self.placeholder.setObjectName('plotPlaceholder')
@@ -99,15 +81,47 @@ class WorkbenchPlot(Plot):
         self.placeholder.setVisible(bool(message))
         self.toolbar.setVisible(not message)
         self.canvas.setVisible(not message)
+        self._fit_minimum_height()
+
+    def _fit_minimum_height(self):
+        # Splitters can otherwise shrink the wrapper below its canvas + toolbar,
+        # letting the readout footer cover axis labels when the log is expanded.
+        self.layout().invalidate()
+        self.setMinimumHeight(self.layout().minimumSize().height())
 
     def theme(self, dark):
         super().theme(dark)
         bg, fg = ('#191f2e', '#edf0fa') if dark else ('#ffffff', '#20283b')
+        muted = '#abb6cd' if dark else '#53617a'
+        border = '#45516a' if dark else '#d5dbe7'
         self.figure.set_facecolor(bg)
         self.ax.set_facecolor(bg)
+        self.ax.tick_params(colors=muted, labelsize=9, width=.6)
+        for spine in self.ax.spines.values():
+            spine.set_color(border)
+            spine.set_linewidth(.6)
+        for line in self.ax.get_lines():
+            if line.get_label().endswith(' baseline'):
+                line.set_alpha(.5)
+                line.set_linewidth(1.2)
+        legend = self.ax.get_legend()
+        if legend:
+            legend.get_frame().set_facecolor(bg)
+            legend.get_frame().set_edgecolor(border)
+            for label in legend.get_texts():
+                label.set_color(fg)
+            for handle, label in zip(legend.get_lines(), legend.get_texts()):
+                if label.get_text().endswith(' baseline'):
+                    handle.set_alpha(.5)
+                    handle.set_linewidth(1.2)
+        for grid in (*self.ax.get_xgridlines(), *self.ax.get_ygridlines()):
+            grid.set_color(muted)
+            grid.set_alpha(.16)
         self.toolbar.setStyleSheet(
-            f'QToolButton {{ color: {fg}; background: {bg}; border: none; padding: 5px 8px; }}'
+            f'QToolBar {{ background: {bg}; border: none; spacing: 2px; }}'
+            f'QToolButton {{ color: {muted}; background: transparent; border: none; padding: 3px 8px; font-weight: normal; }}'
             'QToolButton:checked { background: #5b47ae; color: white; }')
+        self._fit_minimum_height()
         self.canvas.draw_idle()
 
 
@@ -117,6 +131,7 @@ class WorkbenchMixin:
         card = QFrame()
         card.setObjectName('workbenchCard')
         layout = QVBoxLayout(card)
+        layout.setSizeConstraint(QLayout.SetMinimumSize)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
         return card, layout
@@ -142,13 +157,14 @@ class WorkbenchMixin:
         central = QWidget(self)
         central.setObjectName('vmWorkspace')
         outer = QVBoxLayout(central)
+        outer.setSizeConstraint(QLayout.SetMinimumSize)
         outer.setContentsMargins(16, 12, 16, 10)
-        outer.setSpacing(12)
+        outer.setSpacing(10)
         summary = QFrame()
         summary.setObjectName('summaryPanel')
         summary_layout = QVBoxLayout(summary)
         summary_layout.setContentsMargins(14, 10, 14, 10)
-        summary_layout.setSpacing(8)
+        summary_layout.setSpacing(6)
         header = QHBoxLayout()
         header.setSpacing(12)
         title = QLabel(f'{self.machine_profile.machine.display_name} · Virtual accelerator')
@@ -160,13 +176,17 @@ class WorkbenchMixin:
                 widget.setStyleSheet('min-height: 26px; padding: 3px 10px;')
             header.addWidget(widget)
         summary_layout.addLayout(header)
-        self.status_panel._items['connection'][0].findChildren(QLabel)[0].setText('IOC STATUS')
-        self.status_panel._items['mode'][0].findChildren(QLabel)[0].setText('SIMULATION STATUS')
+        self.status_panel._items['connection'][0].findChildren(QLabel)[0].setText('IOC')
+        self.status_panel._items['mode'][0].findChildren(QLabel)[0].setText('VM')
         self.status_panel._items['config'][0].findChildren(QLabel)[0].setText('LATTICE')
-        self.status_panel._items['current'][0].findChildren(QLabel)[0].setText('LAST SUCCESS')
-        self.status_panel._items['current'][0].setMinimumWidth(190)
-        self.status_panel.setMinimumHeight(54)
-        self.status_panel.setMaximumHeight(80)
+        # Result time belongs with the displayed frame, not the process state.
+        self.status_panel._items['current'][0].hide()
+        for key in ('connection', 'mode', 'config'):
+            item = self.status_panel._items[key][0]
+            item.layout().setDirection(QBoxLayout.LeftToRight)
+            item.layout().setSpacing(8)
+        self.status_panel.setMinimumHeight(30)
+        self.status_panel.setMaximumHeight(40)
         summary_layout.addWidget(self.status_panel)
         if self.tracking_panel:
             self.tracking_panel.form.removeWidget(self.tracking_panel.status_widget)
@@ -235,11 +255,28 @@ class WorkbenchMixin:
         search_row.addWidget(self.device_search, 1)
         dl.addLayout(search_row)
         dl.addWidget(self.device_count)
-        dl.addWidget(self.devices, 1)
-        self.device_summary = QLabel('Select a device to view its parameters')
+        self.device_splitter = QSplitter(Qt.Vertical)
+        self.device_splitter.setChildrenCollapsible(False)
+        self.device_splitter.setHandleWidth(6)
+        self.devices.setMinimumHeight(110)
+        self.device_splitter.addWidget(self.devices)
+        self.device_inspector = QScrollArea()
+        self.device_inspector.setWidgetResizable(True)
+        self.device_inspector.setFrameShape(QFrame.NoFrame)
+        self.device_inspector.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.device_inspector.setMinimumHeight(160)
+        inspector = QWidget()
+        inspector.setObjectName('deviceInspector')
+        inspector_layout = QVBoxLayout(inspector)
+        inspector_layout.setContentsMargins(0, 4, 6, 0)
+        inspector_layout.setSpacing(5)
+        self.device_summary = QLabel('Device inspector')
+        self.device_summary.setObjectName('deviceSummary')
         self.device_summary.setWordWrap(True)
         self.device_summary.setProperty('role', 'cardTitle')
-        dl.addWidget(self.device_summary)
+        inspector_layout.addWidget(self.device_summary)
+        self.magnet_panel = MagnetPanel(self)
+        inspector_layout.addWidget(self.magnet_panel)
         self.details.setMaximumHeight(140)
         self.details.hide()
         details_toggle = QToolButton()
@@ -251,10 +288,17 @@ class WorkbenchMixin:
         details_toggle.setCheckable(True)
         details_toggle.toggled.connect(self.details.setVisible)
         details_toggle.toggled.connect(lambda opened: details_toggle.setArrowType(Qt.DownArrow if opened else Qt.RightArrow))
-        dl.addWidget(details_toggle)
-        dl.addWidget(self.details)
-        self.magnet_panel = MagnetPanel(self)
-        dl.addWidget(self.magnet_panel)
+        inspector_layout.addWidget(details_toggle)
+        inspector_layout.addWidget(self.details)
+        inspector_layout.addStretch(1)
+        self.device_inspector.setWidget(inspector)
+        self.device_splitter.addWidget(self.device_inspector)
+        self.device_splitter.setSizes([350, 170])
+        self.device_splitter.setStretchFactor(0, 1)
+        self.device_splitter.setStretchFactor(1, 0)
+        self._device_split_adjusted = False
+        self.device_splitter.splitterMoved.connect(self._remember_device_split)
+        dl.addWidget(self.device_splitter, 1)
         self.tabs.addTab(device_page, 'Devices')
         for widget, label in ((self.beam_source_group, 'Beam Source'),
                               (self.groupBox_2, 'Lattice'), (self.groupBox_3, 'Errors')):
@@ -320,7 +364,18 @@ class WorkbenchMixin:
         bg.addWidget(self.beam_source_status, 1, 0, 1, 2)
         bg.addWidget(self.reference_label, 2, 0, 1, 2)
         bg.addWidget(self.reference_edit, 3, 0, 1, 2)
-        beam_page_layout.addWidget(self.apply_beam_source_button)
+        beam_actions = QWidget()
+        beam_actions.setObjectName('beamActions')
+        actions_layout = QVBoxLayout(beam_actions)
+        actions_layout.setContentsMargins(12, 8, 12, 10)
+        actions_layout.setSpacing(6)
+        self.beam_apply_hint = QLabel()
+        self.beam_apply_hint.setWordWrap(True)
+        self.beam_apply_hint.setProperty('role', 'field')
+        actions_layout.addWidget(self.beam_apply_hint)
+        actions_layout.addWidget(self.apply_beam_source_button)
+        self.apply_beam_source_button.setProperty('nextAction', True)
+        beam_page_layout.addWidget(beam_actions)
         self.beam_source_group.layout().insertLayout(0, bg)
         self._compact_configuration_pages()
         self._beam_source_mode_changed()
@@ -342,12 +397,13 @@ class WorkbenchMixin:
         emittance_options = QHBoxLayout()
         self.emittance_type = QComboBox()
         self.emittance_type.addItems(['Normalized', 'Geometric'])
-        self.emittance_corrected = QCheckBox('Remove dispersion contribution')
+        self.emittance_corrected = QCheckBox('Remove dispersion')
+        self.emittance_corrected.setToolTip('Remove the dispersion contribution from projected RMS emittance')
         emittance_options.addWidget(self.emittance_type)
         emittance_options.addWidget(self.emittance_corrected)
         emittance_options.addStretch()
-        cl.addLayout(emittance_options)
         cl.addWidget(self.curve_plot, 1)
+        cl.addLayout(emittance_options)
         self.main_splitter.addWidget(curve_page)
         screen_page, sl = self._workbench_card()
         self.screen_page = screen_page
@@ -358,12 +414,14 @@ class WorkbenchMixin:
         self.screen_plot = WorkbenchPlot()
         self.screen_metrics = QLabel('Unavailable: no simulation result')
         self.screen_metrics.setWordWrap(True)
+        self.screen_metrics.setProperty('role', 'field')
         screen_header = QHBoxLayout()
         self.screen_projection = QComboBox()
         for projection in PROJECTIONS:
             self.screen_projection.addItem('X–Y' if projection == 'Screen' else projection, projection)
         self.screen_heading = QLabel('Choose a screen after the first calculation')
         self.screen_heading.setWordWrap(True)
+        self.screen_heading.setMinimumHeight(32)
         self.screen_heading.setProperty('role', 'field')
         self.screen_separator = QLabel('·')
         screen_header.addWidget(self.screen_heading)
@@ -395,17 +453,33 @@ class WorkbenchMixin:
             self.screen_widths[key] = value
             readouts.addWidget(card, 1)
         self.screen_readouts.hide()
-        sl.addWidget(self.screen_readouts)
+        self.screen_statistics_note = QLabel('Readouts below: X–Y screen statistics')
+        self.screen_statistics_note.setProperty('role', 'field')
+        self.screen_statistics_note.setWordWrap(True)
+        self.screen_statistics_note.setToolTip(
+            'RMS, centroids and Gaussian widths describe the saved X–Y screen from this run, '
+            'independently of the selected projection. They are not phase-space or energy widths.')
+        self.screen_statistics_note.hide()
         sl.addWidget(self.screen_plot, 1)
+        sl.addWidget(self.screen_statistics_note)
+        sl.addWidget(self.screen_readouts)
+        self.screen_comparison = QLabel()
+        self.screen_comparison.setObjectName('screenComparison')
+        self.screen_comparison.setTextFormat(Qt.RichText)
+        self.screen_comparison.setWordWrap(True)
+        self.screen_comparison.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.screen_comparison.hide()
+        sl.addWidget(self.screen_comparison)
         sl.addWidget(self.screen_metrics)
         self.main_splitter.addWidget(screen_page)
         self.main_splitter.setSizes([570, 430])
         results_area = QWidget()
         results_layout = QVBoxLayout(results_area)
+        results_layout.setSizeConstraint(QLayout.SetMinimumSize)
         results_layout.setContentsMargins(0, 0, 0, 0)
         self.result_status = QLabel()
         self.result_status.setWordWrap(True)
-        self.result_status.setObjectName('resultIdentity')
+        self.result_status.setObjectName('resultStatus')
         self.result_status.setTextInteractionFlags(Qt.TextSelectableByMouse)
         results_header = QHBoxLayout()
         results_header.addWidget(self.result_status, 1)
@@ -418,6 +492,19 @@ class WorkbenchMixin:
         self.export_run_button = ExportRunButton(lambda: (self._result or {}).get('archive'))
         results_header.addWidget(self.export_run_button)
         results_layout.addLayout(results_header)
+        results_layout.setSpacing(5)
+        self.result_metadata = QLabel()
+        self.result_metadata.setObjectName('resultIdentity')
+        self.result_metadata.setWordWrap(True)
+        self.result_metadata.setTextFormat(Qt.PlainText)
+        self.result_metadata.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        results_layout.addWidget(self.result_metadata)
+        self.result_notice = QLabel()
+        self.result_notice.setObjectName('resultNotice')
+        self.result_notice.setWordWrap(True)
+        self.result_notice.setTextFormat(Qt.PlainText)
+        self.result_notice.hide()
+        results_layout.addWidget(self.result_notice)
         results_layout.addWidget(self.main_splitter, 1)
         self.body_splitter.addWidget(results_area)
         self._compact_beamline_fraction = .20
@@ -433,6 +520,7 @@ class WorkbenchMixin:
         outer.addWidget(self.workspace_splitter, 1)
         self.frame_error = QLabel()
         self.frame_error.setWordWrap(True)
+        self.frame_error.setObjectName('frameError')
         result_row = QHBoxLayout()
         result_row.addWidget(self.frame_error, 1)
         self.session_hint = QLabel()
@@ -446,6 +534,7 @@ class WorkbenchMixin:
         result_row.addWidget(self.log_toggle)
         outer.addLayout(result_row)
         self.textEdit.setMaximumHeight(140)
+        self.textEdit.setMinimumHeight(52)
         outer.addWidget(self.textEdit)
         self.textEdit.hide()
         old = self.takeCentralWidget()
@@ -490,7 +579,7 @@ class WorkbenchMixin:
         fraction = max(.44, self._compact_beamline_fraction) if expanded else self._compact_beamline_fraction
         height = round(total * fraction)
         self.body_splitter.setSizes([height, total - height])
-        self.beamline.expand_button.setText('Compact beamline' if expanded else 'Expand beamline')
+        self.beamline.expand_button.setText('Compact' if expanded else 'Expand')
 
     def _compact_configuration_pages(self):
         for page in (self.beam_source_group, self.groupBox_2, self.groupBox_3):
@@ -553,7 +642,7 @@ class WorkbenchMixin:
     def _select_device(self, current, previous=None):
         if current is None:
             self._selected_index = None
-            self.device_summary.setText('Select a device to view its parameters')
+            self.device_summary.setText('Device inspector')
             self.magnet_panel.select(None)
             self._draw_curve()
             self._draw_beamline()
@@ -567,8 +656,26 @@ class WorkbenchMixin:
         self.device_summary.setText(f"{element['name']} · {element['kind']} · s = {element['s']:.3f} m")
         self.details.setPlainText(json.dumps(element['parameters'], indent=2))
         self.magnet_panel.select(element)
+        if self.magnet_panel.selected and not self._device_split_adjusted:
+            QTimer.singleShot(0, self._reveal_device_editor)
         self._draw_curve()
         self._draw_beamline()
+
+    def _reveal_device_editor(self):
+        if not self.magnet_panel.selected or self._device_split_adjusted:
+            return
+        total = sum(self.device_splitter.sizes())
+        self.magnet_panel.layout().activate()
+        self.device_inspector.widget().layout().activate()
+        needed = self.device_inspector.widget().sizeHint().height() + 8
+        # Keep several device rows available; longer inspectors remain scrollable.
+        height = min(needed, max(160, total * .62), total - self.devices.minimumHeight())
+        height = max(0, round(height))
+        self.device_splitter.setSizes([total - height, height])
+        self._device_split_adjusted = True
+
+    def _remember_device_split(self, *args):
+        self._device_split_adjusted = True
 
     def _beamline_select(self, index):
         item = self.devices.topLevelItem(index)
@@ -611,7 +718,7 @@ class WorkbenchMixin:
         self.curve_choice.setToolTip(tooltip)
         self.curve_plot.setToolTip(tooltip)
 
-        data = (self._result or {}).get('curves', {}).get(name, {'error': 'No simulation result'})
+        data = (self._result or {}).get('curves', {}).get(name, {'error': f'No saved {name} for this run'})
         empty = ('Waiting for first simulation' if not self._result else
                  'Unavailable: ' + data['error'] if 'error' in data else '')
         self.curve_plot.set_empty(empty)
@@ -624,7 +731,8 @@ class WorkbenchMixin:
             positions = [element['s'] for element in self._result.get('elements', [])
                          if element['name'] == name_at_selection]
             if ordinal < len(positions):
-                ax.axvline(positions[ordinal], color='#b79964', linestyle=':')
+                ax.axvline(positions[ordinal], color='#b7a8ff' if self.current_theme == 'dark' else '#5b47ae',
+                           linestyle=':', linewidth=1)
         if hasattr(self, 'magnet_panel'):
             baseline = self.magnet_panel.baseline_curve(name)
             if baseline and 'error' not in baseline:
@@ -675,32 +783,47 @@ class WorkbenchMixin:
         projection = self.screen_projection.currentData()
         if projection in PROFILE_AXES:
             available = PROFILE_AXES[projection] in screen.get('beam_profiles', {})
-            reason = screen.get('error', 'No saved profile for this run')
+            reason = screen.get('error') or f'No saved {projection} for this run'
         else:
             data = screen if projection == 'Screen' else screen.get('projections', {}).get(projection, {})
             available = 'image' in data
-            reason = data.get('error') or screen.get('error', 'No projection output')
+            reason = data.get('error') or screen.get('error') or (
+                'No X–Y image saved for this run' if projection == 'Screen' else
+                f'No projection output: {projection} was not saved for this run')
         empty = ('Waiting for first simulation' if not self._result else
                  '' if available else reason if screen else 'No screen output for this run')
         self.screen_plot.set_empty(empty)
         if not empty:
             draw_screen(ax, screen, projection)
+            if projection in PROFILE_AXES:
+                color = '#45bfa9' if PROFILE_AXES[projection] == 'x' else '#609fea'
+                for patch in ax.patches:
+                    if patch.get_label() == 'Particle counts':
+                        patch.set_edgecolor(color)
+                ax.legend(fontsize=8)
         summary = screen_summary(screen)
-        has_widths = 'image' in screen and all(
-            isinstance(screen.get(key), (float, int)) and math.isfinite(screen[key])
-            for key in self.screen_widths)
-        self.screen_readouts.setVisible(has_widths)
+        finite = lambda key: isinstance(screen.get(key), (float, int)) and math.isfinite(screen[key])
+        has_image = 'image' in screen
+        self.screen_readouts.setVisible(has_image)
         for key, label in self.screen_widths.items():
-            label.setText(f'{screen[key]:.4g}' if has_widths else '—')
-        if has_widths:
-            centroid = (f"Centroid · X {screen['cx']:.4g} · Y {screen['cy']:.4g} mm"
-                        if 'cx' in screen and 'cy' in screen else '')
+            label.setText(f'{screen[key]:.4g}' if has_image and finite(key) else '—')
+        if has_image:
+            values = [f'{screen[key]:.4g}' if finite(key) else '—' for key in ('cx', 'cy')]
+            centroid = f'Centroid · X {values[0]} · Y {values[1]} mm'
             summary = '\n'.join(filter(None, (centroid, gaussian_width_summary(screen))))
+            missing = [plane for key, plane in (('sx', 'X'), ('sy', 'Y')) if not finite(key)]
+            if missing:
+                summary += '\nRMS unavailable: ' + ', '.join(missing) + ' statistics were not saved or are non-finite'
         comparison = self.magnet_panel.screen_comparison(self.screen_choice.currentData(), screen)
+        self.screen_comparison.setText(comparison or '')
+        self.screen_comparison.setVisible(bool(comparison))
         if comparison:
-            summary = '\n'.join(filter(None, (comparison, gaussian_width_summary(screen))))
+            self.screen_readouts.hide()
+            summary = gaussian_width_summary(screen)
         self.screen_metrics.setText(summary)
-        self.screen_metrics.setVisible(bool(screen and ('image' in screen or comparison)))
+        self.screen_metrics.setVisible(bool(summary and screen and ('image' in screen or comparison)))
+        self.screen_statistics_note.setVisible(
+            projection != 'Screen' and bool('image' in screen or comparison))
         if empty:
             return
         self.screen_plot.toolbar.update()
@@ -740,7 +863,7 @@ class WorkbenchMixin:
                         self.magnet_panel.selected = None
                         self._elements = elements
                         self.devices.clear()
-                        self.device_summary.setText('Select a device to view its parameters')
+                        self.device_summary.setText('Device inspector')
                         for element in elements:
                             item = QTreeWidgetItem([element['name'], element['kind'], f"{element['s']:.3f}"])
                             item.setData(0, Qt.UserRole, element['index'])
@@ -802,26 +925,52 @@ class WorkbenchMixin:
         result = self._result or {}
         completed = _format_completed_at(result.get('completed_at'))
         self.status_panel.set_item('current', completed or ('Time unknown' if result else '—'))
+        notices = []
+        tone = 'normal'
         if result:
             fresh = (vm and phase == 'Ready' and result.get('input_version') == self._version
                      and result.get('session') == self._session and result.get('calculation') == status.get('calculation'))
-            label = 'Latest Result' if fresh else 'Last Successful Result'
-            if not fresh and vm and phase in ('Calculating', 'Pending'):
-                label += ' · Out of Date'
-            label += f" · {completed or 'Time unknown'} · {frame_source(result)}"
+            self.result_status.setText('Latest Result' if fresh else 'Last Successful Result')
+            if self._stopping:
+                notices.append('Stopping VM · displayed result retained')
+            elif not fresh and vm and phase in ('Calculating', 'Pending'):
+                notices.append('Out of Date · ' + (
+                    'Computing new settings; displaying previous result' if phase == 'Calculating'
+                    else 'Settings changed; waiting for calculation'))
+            elif not fresh and phase == 'Failed':
+                notices.append('Calculation failed · previous result retained')
+            elif not vm:
+                notices.append('VM stopped · displaying saved result')
+            elif not fresh:
+                notices.append('Waiting for a result matching the current session and settings')
+            identity = []
             if result.get('calculation') is not None:
-                label += f" · Run {result['calculation']}"
+                identity.append(f"Run {result['calculation']}")
+            identity.extend((completed or 'Time unknown', f'Displayed beam: {frame_source(result)}'))
+            self.result_metadata.setText(' · '.join(identity))
             failed = [key for key, ok in result.get('publication', status.get('publication', {}) if fresh else {}).items() if not ok]
             if failed:
-                label += ' · Publication incomplete: ' + ', '.join(failed)
-            self.result_status.setText(label)
-            tone = 'normal' if fresh and not failed else 'warning'
-            if self.result_status.property('tone') != tone:
-                self.result_status.setProperty('tone', tone)
-                self._refresh_widget_style(self.result_status)
-        if not result:
-            self.result_status.setText('Diagnostics')
-        self.export_run_button.setEnabled(bool(result.get('archive')))
+                notices.append('Publication incomplete: ' + ', '.join(failed))
+            tone = 'warning' if failed or (vm and not fresh) else 'success' if fresh else 'normal'
+        else:
+            self.result_status.setText('Waiting for First Result')
+            self.result_metadata.clear()
+            if vm:
+                notices.append(phase)
+                tone = 'warning' if phase == 'Failed' else 'info'
+        pending = (self._model_state or {}).get('tracking_request')
+        if vm and pending:
+            notices.append(f"Upstream job {pending['id'][:8]} pending · not active in the displayed result")
+            if tone != 'warning':
+                tone = 'info'
+        self.result_metadata.setVisible(bool(result))
+        self.result_notice.setText('\n'.join(notices))
+        self.result_notice.setVisible(bool(notices))
+        for label in (self.result_status, self.result_notice):
+            if label.property('tone') != tone:
+                label.setProperty('tone', tone)
+                self._refresh_widget_style(label)
+        self.export_run_button.setEnabled(bool(result.get('archive')) and self.export_run_button.future is None)
         if self._model_state is not None:
             self.magnet_panel.refresh(self._model_state, status, self._result,
                 ioc and vm and bool(self._session) and status.get('session') == self._session
@@ -926,6 +1075,5 @@ class WorkbenchMixin:
     def _toggle_theme(self):
         self.current_theme = 'light' if self.current_theme == 'dark' else 'dark'
         self._apply_theme()
-        self._draw_beamline()
         self._draw_curve()
         self._draw_screen()

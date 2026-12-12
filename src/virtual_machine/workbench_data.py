@@ -2,12 +2,27 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 import hashlib
 import json
 from pathlib import Path
 
 from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state
 from half_linac.src.shared.tracking.results import occurrences, columns, collect_results, tracked_twiss
+
+
+def format_timestamp(value):
+    """Display observation and baseline timestamps in Beijing time."""
+    if not value:
+        return ''
+    try:
+        completed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        if completed.tzinfo is None:
+            completed = completed.replace(tzinfo=timezone.utc)
+        return completed.astimezone(ZoneInfo('Asia/Shanghai')).strftime('%Y-%m-%d %H:%M:%S BJT')
+    except (TypeError, ValueError):
+        return ''
 
 
 def input_version(state):

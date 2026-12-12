@@ -265,11 +265,37 @@ class WorkbenchGuiTests(unittest.TestCase):
             self.assertTrue(w.tabs.isVisible())
         for actual, previous in zip(w.main_splitter.sizes(), widths):
             self.assertAlmostEqual(actual, previous, delta=2)
+        w._result['screens']['3']['projections'] = {'Time–energy': dict(
+            image=[[1]], extent=[-2, 2, -1, 1], axes=['t (ps)', 'ΔE (MeV)'])}
+        w.screen_projection.setCurrentText('Time–energy')
+        self.assertEqual(w.screen_plot.ax.get_xlabel(), 't (ps)')
+        self.assertEqual(w.screen_plot.ax.get_ylabel(), 'ΔE (MeV)')
+        self.assertTrue(w.screen_statistics_note.isVisible())
+        self.assertIn('X–Y screen statistics', w.screen_statistics_note.text())
+        self.assertEqual(w.screen_widths['sy'].text(), '0.25')
+        w.screen_projection.setCurrentText('Y profile')
+        self.assertIn('No saved Y profile', w.screen_plot.placeholder.text())
+        self.assertTrue(w.screen_statistics_note.isVisible())
+        from matplotlib.colors import to_rgba
+        w._result['screens']['3']['beam_profiles'] = {
+            plane: dict(bin_edges_mm=[-1, 0, 1], counts=[1, 2], status='fit_failed', error='Too few particles')
+            for plane in ('x', 'y')}
+        for projection, color in (('X profile', '#45bfa9'), ('Y profile', '#609fea')):
+            w.screen_projection.setCurrentText(projection)
+            self.assertEqual(w.screen_plot.ax.patches[0].get_edgecolor(), to_rgba(color))
+        w.screen_projection.setCurrentIndex(0)
+        self.assertTrue(w.screen_statistics_note.isHidden())
+        w._result['screens']['3']['sy'] = float('nan')
+        w._draw_screen()
+        self.assertEqual(w.screen_widths['sx'].text(), '0')
+        self.assertEqual(w.screen_widths['sy'].text(), '—')
+        self.assertIn('RMS unavailable: Y', w.screen_metrics.text())
         w._result['screens']['3'] = dict(name='PRF08', s=2, error='Disabled')
         w._draw_screen()
         self.assertTrue(w.screen_readouts.isHidden())
         self.assertTrue(w.screen_plot.canvas.isHidden())
         self.assertEqual(w.screen_widths['sx'].text(), '—')
+        self.assertTrue(w.screen_statistics_note.isHidden())
 
     def test_result_freshness_selection_and_publication_warning(self):
         window = self.make_window()
@@ -291,7 +317,7 @@ class WorkbenchGuiTests(unittest.TestCase):
             window._refresh_process_state()
         refresh()
         self.assertIn('Latest Result', window.result_status.text())
-        self.assertIn('Publication incomplete', window.result_status.text())
+        self.assertIn('Publication incomplete', window.result_notice.text())
         self.assertEqual(window.screen_choice.currentData(), '1')
         window.screen_choice.setCurrentIndex(0)
         selection = window.screen_choice.currentData()
@@ -301,7 +327,7 @@ class WorkbenchGuiTests(unittest.TestCase):
         result = dict(result, calculation=2)
         refresh('b')
         self.assertEqual(window.screen_choice.currentData(), selection)
-        self.assertIn('Out of Date', window.result_status.text())
+        self.assertIn('Out of Date', window.result_notice.text())
         refresh('a', dict(status, session='old'))
         self.assertNotIn('Latest Result', window.result_status.text())
         refresh('a', dict(status, phase='Failed', error='Elegant failed'))
@@ -374,13 +400,15 @@ class WorkbenchGuiTests(unittest.TestCase):
     def test_staged_job_and_archived_frame_have_independent_identities(self):
         window = self.make_window()
         refresh = self.offline_observations(window)
+        # This scenario starts from a generated source, regardless of the machine default.
+        window.beam_source_combo.setCurrentIndex(window.beam_source_combo.findData('bunched_beam'))
         state = dict(lattice={}, usedline=[], control={'bunched_beam': {}})
         old = dict(session='previous', calculation=4, input_version='old', curves={}, screens={},
                    completed_at='2026-12-01T19:00:00Z', input_state={'control': {'sdds_beam': {}}})
         refresh(state, 'a', {}, old)
         self.assertIn('Last Successful Result', window.result_status.text())
-        self.assertIn('2026-12-02 03:00:00 BJT', window.result_status.text())
-        self.assertIn('SDDS beam', window.result_status.text())
+        self.assertIn('2026-12-02 03:00:00 BJT', window.result_metadata.text())
+        self.assertIn('SDDS beam', window.result_metadata.text())
         self.assertEqual(window.tracking_panel.source_label.text(), 'Configured source')
         self.assertIn('Generated bunch', window.tracking_panel.active.text())
         self.assertTrue(window.magnet_panel.baseline_bar.isHidden())
@@ -391,6 +419,9 @@ class WorkbenchGuiTests(unittest.TestCase):
         first = dict(old, session='live', calculation=1, input_version='a', input_state=state)
         candidate = dict(id='candidate123', settings={})
         refresh(dict(state, tracking_request=candidate), 'a', status, first)
+        self.assertEqual(window.result_status.text(), 'Latest Result')
+        self.assertIn('Upstream job candidat pending', window.result_notice.text())
+        self.assertIn('Displayed beam: Generated bunch', window.result_metadata.text())
         panel = window.tracking_panel
         self.assertIn('Generated bunch', panel.active.text())
         self.assertIn('candidat', panel.pending.text())
@@ -400,7 +431,7 @@ class WorkbenchGuiTests(unittest.TestCase):
                 refresh(state, 'a', status, first)
                 self.assertIn(phase, panel.pending.text())
                 self.assertIn('Generated bunch', panel.active.text())
-                self.assertIn('Run 1', window.result_status.text())
+                self.assertIn('Run 1', window.result_metadata.text())
                 self.assertTrue(panel.cancel.isHidden())
 
         active = dict(state, tracking_beam=candidate)
@@ -412,8 +443,27 @@ class WorkbenchGuiTests(unittest.TestCase):
         self.assertIn('candidat', panel.active.text())
         self.assertTrue(panel.pending.isHidden())
         self.assertIn('Latest Result', window.result_status.text())
-        self.assertIn('IMPACT-T → ELEGANT · candidat', window.result_status.text())
-        self.assertNotIn('Publication incomplete', window.result_status.text())
+        self.assertIn('IMPACT-T → ELEGANT · candidat', window.result_metadata.text())
+        self.assertNotIn('Publication incomplete', window.result_notice.text())
+        self.assertTrue(window.result_notice.isHidden())
+
+    def test_refresh_does_not_reenable_an_export_in_progress(self):
+        window = self.make_window()
+        refresh = self.offline_observations(window)
+        state = dict(lattice={}, usedline=[], control={})
+        result = dict(session='old', calculation=1, curves={}, screens={}, archive='/tmp/saved-run')
+        refresh(state, 'a', {}, result)
+        button = window.export_run_button
+        self.assertTrue(button.isEnabled())
+        button.future = Future()
+        refresh(state, 'a', {}, result)
+        self.assertFalse(button.isEnabled())
+        button.future.set_result('/tmp/export.zip')
+        refresh(state, 'a', {}, result)
+        self.assertFalse(button.isEnabled())
+        button.future = None
+        refresh(state, 'a', {}, result)
+        self.assertTrue(button.isEnabled())
 
     def test_process_start_failure_exit_and_stop_timeout(self):
         window = self.make_window()

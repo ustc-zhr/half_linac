@@ -16,15 +16,32 @@ choose the diagnostic layout. Returning to both plots restores their previous
 widths and selected screen. The screen readouts show finite population RMS X/Y
 in mm from the displayed result. Missing screen data clears these readouts.
 The result identity and export action sit above the plots.
+The compact header separates IOC/VM process state from result identity. Completion
+time appears with the displayed result. Pending and failed calculations explicitly
+identify the retained previous result; a stopped VM's saved result is neutral unless
+publication was incomplete. Plot selectors and toolbars share an aligned top edge,
+with screen readouts and emittance options below their plots.
+Result state has its own heading; the metadata line identifies the displayed run,
+completion time and beam. An upstream request is explicitly marked as pending and
+not active in the displayed result, even when that result is current for the active beam.
+In profile, phase-space and time–energy views, a caption identifies the readouts as
+X–Y screen statistics from the same run. Missing or non-finite RMS values show a dash
+and a specific explanation; available values remain visible. X/Y particle profiles
+use the same plane colors as the beam-parameter curves.
 
 The device list opens on **Adjustable** magnets. Choose **Diagnostics** to find
 configured diagnostic devices, or **All elements** to inspect the whole line.
 Search applies within the chosen filter. Click a symbol on the beamline to
 reveal that occurrence in the list. Scroll to zoom, drag to pan, or use **Fit
-Line** to see the full route. **Expand beamline** gives the schematic more
-room. Compacting it restores the previous split. Model parameters are
+Line** to see the full route. **Expand** gives the schematic more room;
+**Compact** restores the previous split. Model parameters are
 read-only. Select a writable magnet to open its VM editor. Beam source,
 usedline, segment and error controls are in separate tabs.
+The device list and inspector have a draggable divider. The first editable magnet
+opens enough inspector space for its controls; a manually adjusted split is retained.
+Magnet drafts show **Not applied** and a change from the original setting in display
+units. Model details follow the editor and remain expandable. Beam-source actions
+stay at the bottom of their tab, with a short explanation when calculation is disabled.
 
 On HALF, choose **BEAMLINE → IMPACT-T** to inspect the nominal P0 injector
 before starting either engine. Distances are measured from the cathode. The
@@ -127,6 +144,21 @@ The workbench unit tests run offline. For an interactive check, adjust a beam se
 verify the pending/ready transition and refreshed curves/screens, and check the
 consumer apps receive their diagnostic PVs. Beam Size becomes available after a new successful
 run produces sigma output.
+
+**Set Baseline** captures the latest successful result and verified magnet settings
+in memory for this session. The bar identifies its Run and capture time in Beijing
+time; hover for the result completion time and session. **Replace Baseline** captures
+a new reference. Screen comparison aligns current, baseline and signed difference
+in mm; zero is a real zero and a dash means unavailable. Curves and screen comparisons
+require a compatible displayed result, so an unrelated saved frame is never overlaid.
+Incompatible baselines explain the changed route, source, model or configuration and
+point to a new capture after a successful run.
+
+**Restore Magnets** previews each changed magnet, field, current value, target,
+signed change and unit before confirmation. Its delta is target minus current;
+screen comparison uses current minus baseline. Restoration keeps the existing
+per-write checks. Cancellation stops subsequent writes without undoing confirmed
+ones. Export stays disabled while a ZIP is being prepared, including during GUI refresh.
 
 ## HALF staged tracking
 

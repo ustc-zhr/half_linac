@@ -188,6 +188,23 @@ class BaselineTests(unittest.TestCase):
                                     lambda m: model_value(source, m))
         return baseline, source, status
 
+    def test_incompatibility_explains_changes_without_relaxing_the_check(self):
+        base, current, _ = self.capture()
+        self.assertTrue(base.captured_at.endswith('+00:00'))
+        self.assertEqual(base.incompatibility_reason(current, [Q, C], 'profile'), '')
+        cases = (
+            (lambda s: s['usedline'].append('C'), 'Beamline route changed'),
+            (lambda s: s['control'].update(sdds_beam={'input': 'other.bun'}), 'Beam source changed'),
+            (lambda s: s['control']['run_setup'].update(random_number_seed='456'), 'Simulation settings changed'),
+            (lambda s: s['lattice']['Q'].update(DX='1e-6'), 'Lattice or error parameters changed'),
+        )
+        for modify, reason in cases:
+            changed = copy.deepcopy(current)
+            modify(changed)
+            self.assertFalse(base.compatible(changed, [Q, C], 'profile'))
+            self.assertEqual(base.incompatibility_reason(changed, [Q, C], 'profile'), reason)
+        self.assertEqual(base.incompatibility_reason(current, [Q, C], 'changed'), 'Machine configuration changed')
+
     def test_only_supported_magnet_fields_can_change(self):
         base, current, _ = self.capture()
         current['lattice']['Q']['K1'] = '3'

@@ -23,6 +23,7 @@ def palette_for(base, dark):
     for key in ('status_title_fg', 'metric_label_fg', 'field_fg'):
         p[key] = muted
     p.update(input_selection_bg=tint, button_hover_bg=tint, toggle_hover_bg=tint,
+             error_fg='#ef8a7e' if dark else '#b91c1c',
              button_disabled_fg='#77839b' if dark else '#68748b',
              button_running_bg=accent, button_running_border=accent, button_running_fg=on_accent)
     return p
@@ -46,9 +47,11 @@ def stylesheet(p):
 QWidget { font-family: "Inter", "DejaVu Sans", sans-serif; font-size: 12px; }
 QWidget#vmWorkspace { background: %(window_bg)s; }
 QLabel { border: none; background: transparent; font-size: 12px; }
-QLabel#summaryTitle { font-size: 22px; font-weight: 600; }
+QLabel#summaryTitle { font-size: 19px; font-weight: 600; letter-spacing: 0px; }
+QFrame#summaryPanel { border: none; border-radius: 6px; }
 QWidget#trackingStatus { background: transparent; }
-QPushButton, QToolButton { min-height: 22px; border-radius: 5px; padding: 4px 10px; }
+QWidget#trackingStatus QLabel { color: %(field_fg)s; font-weight: normal; }
+QPushButton, QToolButton { min-height: 22px; border-radius: 5px; padding: 4px 10px; font-weight: 500; }
 QPushButton[nextAction="true"]:enabled {
     background: %(button_running_bg)s; border: 1px solid %(button_running_border)s;
     color: %(button_running_fg)s; font-weight: bold;
@@ -65,7 +68,7 @@ QHeaderView::section {
 QTreeWidget::item { min-height: 27px; padding: 1px 5px; }
 QTreeWidget::item:selected { background: %(input_selection_bg)s; color: %(window_fg)s; }
 QFrame#workbenchCard, QTabWidget::pane {
-    background: %(frame_bg)s; border: 1px solid %(frame_border)s; border-radius: 8px;
+    background: %(frame_bg)s; border: 1px solid %(frame_border)s; border-radius: 6px;
 }
 QTabBar::tab {
     background: transparent; color: %(field_fg)s; padding: 9px 9px;
@@ -74,19 +77,35 @@ QTabBar::tab {
 QTabBar::tab:selected { color: %(button_running_border)s; border-bottom-color: %(button_running_border)s; }
 QTabBar::tab:hover { background: %(input_selection_bg)s; }
 QLabel[role="cardTitle"] { font-size: 14px; font-weight: 600; }
-QLabel[role="field"] { color: %(field_fg)s; font-size: 11px; }
+QLabel[role="field"] { color: %(field_fg)s; font-size: 11px; font-weight: normal; }
+QLabel[role="field"][warning="true"] { color: %(error_fg)s; }
+QLabel[role="field"][tone="warning"] { color: %(metric_warning_fg)s; }
+QLabel#deviceSummary { color: %(button_running_border)s; }
+QLabel#draftSummary { color: %(button_running_border)s; font-size: 11px; }
+QWidget#baselineBar { background: %(frame_bg)s; border-radius: 5px; }
+QLabel#screenComparison { font-size: 11px; color: %(window_fg)s; }
+QWidget#deviceInspector { background: %(frame_bg)s; }
+QWidget#beamActions { background: %(frame_bg)s; border-top: 1px solid %(frame_border)s; }
+QWidget#beamActions QLabel { border: none; }
 QLabel#plotPlaceholder { color: %(field_fg)s; font-size: 14px; padding: 24px; }
-QLabel#resultIdentity { color: %(field_fg)s; padding: 5px 0px; font-size: 11px; }
-QLabel#resultIdentity[tone="warning"] { color: %(metric_warning_fg)s; }
-QFrame#screenReadout { background: %(input_bg)s; border: 1px solid %(frame_border)s; border-radius: 6px; }
-QLabel#screenValue { color: %(metric_active_fg)s; font-size: 21px; font-weight: 600; }
+QLabel#resultStatus { color: %(window_fg)s; font-size: 13px; font-weight: 600; padding: 3px 8px; border-left: 3px solid %(frame_border)s; border-radius: 0px; }
+QLabel#resultStatus[tone="success"] { border-left-color: %(metric_active_fg)s; }
+QLabel#resultStatus[tone="info"] { border-left-color: %(button_running_border)s; }
+QLabel#resultStatus[tone="warning"] { border-left-color: %(metric_warning_fg)s; }
+QLabel#resultIdentity { color: %(field_fg)s; font-size: 11px; }
+QLabel#resultNotice { color: %(field_fg)s; font-size: 11px; }
+QLabel#resultNotice[tone="warning"] { color: %(metric_warning_fg)s; }
+QLabel#resultNotice[tone="info"] { color: %(button_running_border)s; }
+QLabel#frameError { color: %(error_fg)s; }
+QFrame#screenReadout { background: transparent; border: none; border-radius: 0px; }
+QLabel#screenValue { color: %(window_fg)s; font-size: 21px; font-weight: 600; }
 QSplitter::handle { background: transparent; }
 QSplitter::handle:hover { background: %(frame_border)s; }
 QScrollArea { border: none; }
 QTabWidget#configurationTabs QStackedWidget { background: %(frame_bg)s; border: none; border-radius: 0px; }
 QTabWidget#configurationTabs QGroupBox#configurationPage { border: none; background: transparent; padding: 0px; margin: 0px; }
-QTabWidget#configurationTabs QGroupBox { border-radius: 6px; padding-top: 26px; font-size: 12px; }
-QTabWidget#configurationTabs QGroupBox::title { left: 10px; top: 5px; }
+QTabWidget#configurationTabs QGroupBox { border: none; border-top: 1px solid %(frame_border)s; border-radius: 0px; padding-top: 26px; font-size: 12px; }
+QTabWidget#configurationTabs QGroupBox::title { left: 0px; top: 7px; }
 QLineEdit, QComboBox { min-height: 24px; padding: 3px 8px; border-radius: 5px; }
 QTabWidget#configurationTabs QPushButton { min-height: 27px; padding: 3px 8px; }
 QTabWidget#configurationTabs QToolButton {
@@ -102,3 +121,13 @@ QScrollBar::handle:vertical { background: %(input_border)s; border-radius: 4px; 
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
 QToolTip { color: %(window_fg)s; background: %(frame_bg)s; border: 1px solid %(frame_border)s; padding: 5px; }
 """ % p
+
+
+def status_stylesheet():
+    """Flatten the VM's process strip without changing other operator apps."""
+    return """
+QWidget#statusStrip { background: transparent; border: none; border-radius: 0px; }
+QFrame#statusItem { border-left-width: 2px; }
+QLabel[role="title"] { font-size: 10px; font-weight: 500; }
+QLabel[role="value"] { font-size: 12px; font-weight: 600; }
+"""

@@ -4,7 +4,8 @@ from __future__ import annotations
 import copy
 import math
 import time
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
+from datetime import datetime, timezone
 
 from half_linac.src.shared.machine_profile import resolve_write_target
 from half_linac.src.shared.control_point import control_defaults_from_profile
@@ -70,11 +71,15 @@ def model_value(state, magnet):
     return float(element.get('KICK', 0) if magnet.field == 'KICK' else element[magnet.field])
 
 
-def compatibility_key(state, magnets, profile_key):
+def _comparison_state(state, magnets):
     other = copy.deepcopy(state)
     for magnet in magnets:
         other['lattice'][magnet.element_id][magnet.field] = '<magnet-setting>'
-    return input_version({'state': other, 'profile': profile_key,
+    return other
+
+
+def compatibility_key(state, magnets, profile_key):
+    return input_version({'state': _comparison_state(state, magnets), 'profile': profile_key,
                           'channels': [asdict(magnet) for magnet in magnets]})
 
 
@@ -84,9 +89,37 @@ class Baseline:
     magnets: tuple
     profile_key: str
     key: str
+    captured_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
     def compatible(self, state, magnets, profile_key):
         return self.key == compatibility_key(state, magnets, profile_key)
+
+    def incompatibility_reason(self, state, magnets, profile_key):
+        """Explain the existing compatibility check without relaxing its rules."""
+        if self.compatible(state, magnets, profile_key):
+            return ''
+        if self.profile_key != profile_key:
+            return 'Machine configuration changed'
+        before = _comparison_state(self.result['input_state'], self.magnets)
+        after = _comparison_state(state, magnets)
+        if before.get('usedline') != after.get('usedline'):
+            return 'Beamline route changed'
+        if self.magnets != tuple(magnets):
+            return 'Writable magnet channels changed'
+        source_keys = ('bunched_beam', 'sdds_beam')
+        old_control, new_control = before.get('control', {}), after.get('control', {})
+        if (before.get('tracking_beam') != after.get('tracking_beam') or
+                any(old_control.get(k) != new_control.get(k) for k in source_keys) or
+                any(old_control.get('run_setup', {}).get(k) != new_control.get('run_setup', {}).get(k)
+                    for k in ('p_central', 'p_central_mev'))):
+            return 'Beam source changed'
+        if before.get('lattice') != after.get('lattice'):
+            return 'Lattice or error parameters changed'
+        if old_control != new_control:
+            return 'Simulation settings changed'
+        if before.get('tracking_request') != after.get('tracking_request'):
+            return 'Upstream request changed'
+        return 'Model inputs changed'
 
 
 def capture_baseline(result, state, status, session, magnets, profile_key, read):

@@ -272,6 +272,9 @@ def _run_child(app_name: str) -> None:
             raise AssertionError(f"{app_name} allows beam edits during a segment handoff.")
         window._beam_source_is_segment_handoff = original_handoff_probe
         window._refresh_beam_source_availability()
+        # Reference momentum validation belongs to Generated Bunch. The machine
+        # default may be tracking, whose submission does not use this field.
+        window.beam_source_combo.setCurrentIndex(window.beam_source_combo.findData('bunched_beam'))
         window.reference_edit.clear()
         window._apply_beam_source()
         if not window.beam_source_status.text().startswith("Invalid settings:"):

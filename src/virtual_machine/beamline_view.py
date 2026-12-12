@@ -67,6 +67,7 @@ class BeamlineView(QWidget):
             self.stage_tabs = QTabBar()
             self.stage_tabs.setAccessibleName('Beamline stage')
             self.stage_tabs.setDrawBase(False)
+            self.stage_tabs.setUsesScrollButtons(False)
             self.stage_tabs.addTab('IMPACT-T')
             self.stage_tabs.addTab('ELEGANT')
             self.stage_tabs.setCurrentIndex(1)
@@ -74,12 +75,14 @@ class BeamlineView(QWidget):
             self.stage_tabs.setTabToolTip(1, 'View the current downstream lattice')
             self.stage_tabs.currentChanged.connect(self._stage_changed)
             row.addWidget(self.stage_tabs)
-        self.caption = QLabel('Schematic · Not to scale · Long drifts compressed')
+        self.caption = QLabel('Not to scale')
+        self.caption.setToolTip('Schematic layout · Long drifts are compressed; hover over a device for its physical position.')
         self.caption.setStyleSheet('font-size: 11px; border: none; background: transparent;')
         row.addWidget(self.caption)
         row.addStretch()
         self.expand_button = QToolButton()
-        self.expand_button.setText('Expand beamline')
+        self.expand_button.setText('Expand')
+        self.expand_button.setToolTip('Expand or compact the beamline view')
         self.expand_button.setCheckable(True)
         row.addWidget(self.expand_button)
         for text, slot in [('Fit Line', self.fit_line), ('Zoom to Selection', self.zoom_selection)]:
@@ -97,6 +100,7 @@ class BeamlineView(QWidget):
         self.ax = self.figure.add_subplot(111)
         layout.addWidget(self.canvas, 1)
         self.hint = QLabel('Scroll to zoom · Drag to pan · Hover for position · Click to select')
+        self.hint.setWordWrap(True)
         self.hint.setStyleSheet('font-size: 11px; border: none; background: transparent;')
         layout.addWidget(self.hint)
         self.canvas.setMinimumHeight(45)
@@ -128,8 +132,11 @@ class BeamlineView(QWidget):
         self.show_injector = index == 0
         self._press = None
         QToolTip.hideText()
-        self.caption.setText('P0 model · z from cathode (m)' if self.show_injector else
-                             'Schematic · Not to scale · Long drifts compressed')
+        self.caption.setText('P0 · z (m)' if self.show_injector else
+                             'Not to scale')
+        self.caption.setToolTip('P0 model · Longitudinal positions measured from the cathode; vertical sizes are schematic.'
+                                if self.show_injector else
+                                'Schematic layout · Long drifts are compressed; hover over a device for its physical position.')
         selection = self.injector_selected if self.show_injector else self.selected
         self.zoom_button.setEnabled(selection is not None)
         if self.show_injector in self.saved_limits:
@@ -268,8 +275,9 @@ class BeamlineView(QWidget):
             x, w = (a+b)/2, b-a
             selected = i == self.selected
             if selected:
-                self.ax.axvspan(a-.06, b+.06, color=self.colors['Quadrupole'], alpha=.18)
-                self.ax.plot([x,x], [-.65,.62], color=fg, lw=.8, linestyle=':')
+                accent = '#b7a8ff' if self.dark else '#5b47ae'
+                self.ax.axvspan(a-.06, b+.06, color=accent, alpha=.18)
+                self.ax.plot([x,x], [-.65,.62], color=accent, lw=1, linestyle=':')
             if kind == 'Drift':
                 if compressed and w*px >= 14:
                     self.ax.text(x, 0, '//', color=fg, ha='center', va='center', fontsize=9,

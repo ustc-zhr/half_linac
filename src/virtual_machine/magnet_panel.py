@@ -14,7 +14,7 @@ from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLa
 
 from half_linac.src.shared.runtime_state import read_runtime_state
 from half_linac.src.shared.machine_profile.loader import machine_root
-from half_linac.src.virtual_machine.workbench_data import observation_dir, input_version
+from half_linac.src.virtual_machine.workbench_data import observation_dir, input_version, format_timestamp
 from half_linac.src.virtual_machine.magnet_control import (
     magnets_for, model_value, capture_baseline, MagnetOperation,
 )
@@ -114,6 +114,7 @@ class MagnetPanel(QWidget):
         self.drafts = {}
         self.baseline = None
         self.compatible = False
+        self.baseline_reason = ''
         self.busy = False
         self.enabled_session = False
         self._profile_stamp = None
@@ -123,21 +124,24 @@ class MagnetPanel(QWidget):
         self._calculation_started = None
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
+        layout.setSpacing(5)
         self.title = QLabel('Select a writable magnet')
         self.title.setWordWrap(True)
+        self.title.setProperty('role', 'field')
         self.values = QLabel('PV: Unavailable · Model: Unavailable')
         self.values.setWordWrap(True)
         layout.addWidget(self.title)
         layout.addWidget(self.values)
         grid = QGridLayout()
         self.editor_grid = grid
-        grid.setVerticalSpacing(6)
+        grid.setVerticalSpacing(4)
         self.value_edit = QLineEdit()
+        self.value_edit.setAlignment(Qt.AlignRight)
         self.value_edit.setPlaceholderText('Enter target value')
         self.value_label = QLabel('Target')
         self.value_label.setBuddy(self.value_edit)
         self.step_edit = QLineEdit('0.01')
+        self.step_edit.setAlignment(Qt.AlignRight)
         self.step_edit.setMaximumWidth(95)
         self.minus = QPushButton('−')
         self.plus = QPushButton('+')
@@ -152,12 +156,18 @@ class MagnetPanel(QWidget):
         layout.addLayout(grid)
         actions = QHBoxLayout()
         self.apply_button = QPushButton('Apply')
+        self.apply_button.setProperty('nextAction', True)
         self.discard_button = QPushButton('Discard')
         actions.addWidget(self.apply_button)
         actions.addWidget(self.discard_button)
+        self.draft_summary = QLabel()
+        self.draft_summary.setWordWrap(True)
+        self.draft_summary.setObjectName('draftSummary')
+        layout.addWidget(self.draft_summary)
         layout.addLayout(actions)
         self.message = QLabel('Read-only')
         self.message.setWordWrap(True)
+        self.message.setProperty('role', 'field')
         layout.addWidget(self.message)
         self.operation_label = QLabel('')
         self.operation_label.setWordWrap(True)
@@ -170,17 +180,27 @@ class MagnetPanel(QWidget):
         self.discard_button.clicked.connect(self.discard)
         # This compact row lives above the plots, not inside the scrolling device pane.
         self.baseline_bar = QWidget()
-        row = QHBoxLayout(self.baseline_bar)
+        self.baseline_bar.setObjectName('baselineBar')
+        baseline_layout = QVBoxLayout(self.baseline_bar)
+        baseline_layout.setContentsMargins(8, 4, 8, 4)
+        baseline_layout.setSpacing(3)
+        row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         self.set_baseline_button = QPushButton('Set Baseline')
         self.show_baseline = QCheckBox('Show Baseline')
         self.restore_button = QPushButton('Restore Magnets')
         self.cancel_button = QPushButton('Cancel Operation')
         self.baseline_label = QLabel('No baseline')
+        self.baseline_label.setWordWrap(True)
         for widget in (self.set_baseline_button, self.show_baseline, self.restore_button,
                        self.cancel_button, self.baseline_label):
             row.addWidget(widget)
-        row.addStretch(1)
+        row.setStretch(row.count() - 1, 1)
+        baseline_layout.addLayout(row)
+        self.baseline_note = QLabel()
+        self.baseline_note.setWordWrap(True)
+        self.baseline_note.setProperty('role', 'field')
+        baseline_layout.addWidget(self.baseline_note)
         for button in self.baseline_bar.findChildren(QPushButton):
             button.setStyleSheet('min-height: 22px; padding: 3px 8px; font-size: 11px;')
         self.set_baseline_button.clicked.connect(self.set_baseline)
@@ -220,6 +240,14 @@ class MagnetPanel(QWidget):
             self._profile_changed = True
         self.compatible = bool(not getattr(self, '_profile_changed', False) and self.baseline and self.baseline.result.get('session') == status.get('session')
                                and self.baseline.compatible(state, self.magnets, self.profile_key))
+        self.baseline_reason = ''
+        if self.baseline and not self.compatible:
+            if getattr(self, '_profile_changed', False):
+                self.baseline_reason = 'Machine configuration changed · restart this workbench'
+            elif self.baseline.result.get('session') != status.get('session'):
+                self.baseline_reason = 'VM session changed or stopped'
+            else:
+                self.baseline_reason = self.baseline.incompatibility_reason(state, self.magnets, self.profile_key)
         if not self.compatible:
             self.show_baseline.setChecked(False)
         if old != self.compatible:
@@ -302,10 +330,13 @@ class MagnetPanel(QWidget):
             widget.setEnabled(bool(editable))
         self.discard_button.setEnabled(bool(draft and not self.busy))
         valid = False
+        warning = bool(draft and draft['conflict'])
+        draft_summary = ''
         if magnet:
             repeat = self.state['usedline'].count(magnet.element_id)
             note = f' · Shared across {repeat} occurrences' if repeat > 1 else ''
-            self.title.setText(f'{magnet.element_id} · {magnet.field} ({magnet.unit}){note}')
+            self.title.setText(f'{magnet.field} ({magnet.unit}){note}')
+            self.value_label.setText(f'Target ({magnet.unit})')
             pv = self.pv_values.get(magnet.pv)
             model = model_value(self.state, magnet)*magnet.scale
             self.values.setText(f"PV: {pv*magnet.scale:.12g} · Model: {model:.12g}" if pv is not None else f'PV: Disconnected · Model: {model:.12g}')
@@ -320,21 +351,32 @@ class MagnetPanel(QWidget):
                 self.step_edit.setText(self.steps.get(magnet.pv, '0.01'))
             self.message.setText('External Change · Discard to reload' if draft and draft['conflict'] else limits)
             if draft:
+                draft_summary = 'Not applied'
                 try:
                     target = magnet.validate(float(draft['text'])/magnet.scale)
                     valid = not draft['conflict'] and not magnet.close(target, draft['anchor'])
+                    if not draft['conflict']:
+                        delta = (target - draft['anchor']) * magnet.scale
+                        draft_summary += f' · Δ {delta:+.6g} {magnet.unit}'
                 except ValueError as exc:
+                    warning = True
                     if not draft['conflict']:
                         self.message.setText(str(exc))
         else:
             self.title.setText('Select a writable magnet')
             self.values.setText('PV: Unavailable · Model: Unavailable')
             self.value_edit.clear()
-            self.message.setText('Select a magnet to edit its VM setting.'
-                                 if self.window._selected_index is None else 'Read-only device · View model parameters above.')
+            self.message.setText('Choose a device from the list or beamline.'
+                                 if self.window._selected_index is None else 'Read-only device · View model parameters below.')
         if getattr(self, '_profile_changed', False):
+            warning = True
             self.message.setText('Machine configuration changed · Restart this workbench')
+        if self.message.property('warning') != warning:
+            self.message.setProperty('warning', warning)
+            self.window._refresh_widget_style(self.message)
         self.title.setVisible(magnet is not None)
+        self.draft_summary.setText(draft_summary)
+        self.draft_summary.setVisible(bool(draft_summary) and not self.busy)
         self.values.setVisible(magnet is not None)
         for index in range(self.editor_grid.count()):
             self.editor_grid.itemAt(index).widget().setVisible(magnet is not None)
@@ -353,6 +395,7 @@ class MagnetPanel(QWidget):
             and self.status.get('result_version') == self.result.get('input_version') == self._context_version
         )
         self.set_baseline_button.setEnabled(can_capture and not self.controller.pending)
+        self.set_baseline_button.setText('Replace Baseline' if self.baseline else 'Set Baseline')
         self.restore_button.setEnabled(bool(self.enabled_session and self.compatible and not self.busy and not self.controller.pending))
         self.show_baseline.setEnabled(self.compatible)
         self.cancel_button.setEnabled(self.busy)
@@ -361,7 +404,51 @@ class MagnetPanel(QWidget):
             widget.setVisible(self.baseline is not None)
         self.cancel_button.setVisible(self.busy)
         self.baseline_bar.setVisible(self.baseline is not None or can_capture or self.busy)
-        self.baseline_label.setText('Baseline active' if self.compatible else 'Baseline incompatible' if self.baseline else 'No baseline')
+        if self.baseline:
+            self.baseline_label.setText(self.baseline_identity())
+            completed = format_timestamp(self.baseline.result.get('completed_at'))
+            self.baseline_label.setToolTip(f'Result completed: {completed or "Time unknown"}\nSession: {self.baseline.result.get("session", "Unknown")}')
+            if not self.compatible:
+                note = f'Incompatible: {self.baseline_reason or "Model context changed"}. Capture a new baseline after a successful run.'
+            elif not self._display_matches_baseline():
+                note = 'Displayed result differs from baseline context. Wait for a matching result to compare.'
+            else:
+                note = ''
+        else:
+            self.baseline_label.setText('No baseline')
+            note = ''
+        self.baseline_note.setText(note)
+        self.baseline_note.setVisible(bool(note))
+        tone = 'warning' if self.baseline and not self.compatible else 'normal'
+        if self.baseline_note.property('tone') != tone:
+            self.baseline_note.setProperty('tone', tone)
+            self.window._refresh_widget_style(self.baseline_note)
+
+    def baseline_identity(self):
+        if not self.baseline:
+            return 'No baseline'
+        run = self.baseline.result.get('calculation', '?')
+        captured = format_timestamp(self.baseline.captured_at) or 'Time unknown'
+        return f'Baseline · Run {run} · Captured {captured}'
+
+    def _display_matches_baseline(self):
+        result = self.window._result or {}
+        source = result.get('input_state')
+        if not self.baseline or source is None or result.get('session') != self.baseline.result.get('session'):
+            return False
+        # Observation frames are immutable. Avoid hashing the whole lattice for
+        # every PV callback while the same frame is on screen.
+        channels = tuple(self.magnets)
+        cached = getattr(self, '_display_compatibility', None)
+        if (cached and cached[0] is self.baseline and cached[1] is result
+                and cached[2] == channels and cached[3] == self.profile_key):
+            return cached[4]
+        try:
+            matches = self.baseline.compatible(source, self.magnets, self.profile_key)
+        except (KeyError, TypeError, ValueError):
+            matches = False
+        self._display_compatibility = (self.baseline, result, channels, self.profile_key, matches)
+        return matches
 
     def _start(self, name, function):
         if self.controller.submit(name, function):
@@ -425,7 +512,8 @@ class MagnetPanel(QWidget):
                     raise ValueError(f'{magnet.element_id}: PV/model mismatch')
                 if not magnet.close(current, target):
                     items.append((magnet, current, target))
-            return dict(items=items, initial=initial, session=self.window._session)
+            return dict(items=items, initial=initial, session=self.window._session,
+                        baseline_identity=self.baseline_identity())
         self._start('restore_preview', prepare)
 
     def _event(self, name, payload):
@@ -477,21 +565,39 @@ class MagnetPanel(QWidget):
         dialog = QDialog(self.window)
         dialog.setWindowTitle('Restore Magnets')
         layout = QVBoxLayout(dialog)
-        layout.addWidget(QLabel('Restore these virtual PV settings? Other model settings remain unchanged.'))
-        table = QTableWidget(len(payload['items']), 4)
-        table.setHorizontalHeaderLabels(['Magnet', 'Current', 'Baseline', 'Unit'])
+        identity = QLabel(payload.get('baseline_identity', self.baseline_identity()))
+        identity.setWordWrap(True)
+        layout.addWidget(identity)
+        explanation = QLabel(f"Restore {len(payload['items'])} VM magnets. Δ = target − current.\n"
+                             'Source and other model settings remain unchanged.')
+        explanation.setWordWrap(True)
+        layout.addWidget(explanation)
+        table = QTableWidget(len(payload['items']), 6)
+        table.setObjectName('restorePreview')
+        table.setHorizontalHeaderLabels(['Magnet', 'Field', 'Current', 'Target', 'Δ', 'Unit'])
+        table.verticalHeader().hide()
         for row, (magnet, old, target) in enumerate(payload['items']):
-            for col, text in enumerate((magnet.element_id, f'{old*magnet.scale:.12g}', f'{target*magnet.scale:.12g}', magnet.unit)):
+            for col, text in enumerate((magnet.element_id, magnet.field, f'{old*magnet.scale:.12g}',
+                                       f'{target*magnet.scale:.12g}', f'{(target-old)*magnet.scale:+.12g}', magnet.unit)):
                 item = QTableWidgetItem(text)
                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                if col in (2, 3, 4):
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 table.setItem(row, col, item)
         table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         layout.addWidget(table)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText('Restore magnets')
+        buttons.button(QDialogButtonBox.Cancel).setDefault(True)
+        buttons.button(QDialogButtonBox.Cancel).setFocus()
         buttons.accepted.connect(dialog.accept)
         buttons.rejected.connect(dialog.reject)
+        cancellation = QLabel('Cancellation stops remaining writes; confirmed changes are not rolled back.')
+        cancellation.setWordWrap(True)
+        cancellation.setProperty('role', 'field')
+        layout.addWidget(cancellation)
         layout.addWidget(buttons)
-        dialog.resize(570, 360)
+        dialog.resize(710, 380)
         # Keep configuration actions locked while the user reviews the concrete list.
         self.busy = True
         if dialog.exec_() == QDialog.Accepted:
@@ -517,19 +623,22 @@ class MagnetPanel(QWidget):
         self.window._draw_screen()
 
     def baseline_curve(self, name):
-        if not self.compatible or not self.show_baseline.isChecked():
+        if not self.compatible or not self.show_baseline.isChecked() or not self._display_matches_baseline():
             return None
         return self.baseline.result.get('curves', {}).get(name)
 
     def screen_comparison(self, key, screen):
-        if not self.compatible or not self.show_baseline.isChecked():
+        if not self.compatible or not self.show_baseline.isChecked() or not self._display_matches_baseline():
             return None
         base = self.baseline.result.get('screens', {}).get(key, {})
-        rows = ['Metric (mm) | Current | Baseline | Δ']
-        for label, name in (('Cx', 'cx'), ('Cy', 'cy'), ('RMS X', 'sx'), ('RMS Y', 'sy')):
+        rows = ['<table width="100%" cellspacing="0" cellpadding="2">'
+                '<tr><th align="left">Metric · mm</th><th align="right">Current</th>'
+                '<th align="right">Baseline</th><th align="right">Δ</th></tr>']
+        finite = lambda value: isinstance(value, (float, int)) and math.isfinite(value)
+        for label, name in (('Centroid X', 'cx'), ('Centroid Y', 'cy'), ('RMS X', 'sx'), ('RMS Y', 'sy')):
             current, reference = screen.get(name), base.get(name)
-            if current is None or reference is None:
-                rows.append(f'{label}: Unavailable')
-            else:
-                rows.append(f'{label}: {current:.4g} | {reference:.4g} | {current-reference:+.4g}')
-        return '\n'.join(rows)
+            values = [f'{value:.4g}' if finite(value) else '—' for value in (current, reference)]
+            delta = current - reference if finite(current) and finite(reference) else None
+            values.append(('0' if delta == 0 else f'{delta:+.4g}') if finite(delta) else '—')
+            rows.append(f'<tr><td>{label}</td>' + ''.join(f'<td align="right">{value}</td>' for value in values) + '</tr>')
+        return ''.join(rows) + '</table><div>Δ = current − baseline · — = unavailable</div>'
