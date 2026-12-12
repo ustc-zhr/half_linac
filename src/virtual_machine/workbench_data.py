@@ -12,6 +12,7 @@ from pathlib import Path
 
 from half_linac.src.shared.runtime_state import read_runtime_state, write_runtime_state
 from half_linac.src.shared.tracking.results import occurrences, columns, collect_results, tracked_twiss
+from half_linac.src.shared.tracking.stages import attach_stage_results
 
 
 def format_number(value, *, signed=False):
@@ -90,8 +91,8 @@ def _archive_frame(directory):
     if (manifest.get('artifacts', {}).get('result.json') != checksum
             or frame.get('input_version') != manifest.get('input_version')):
         return None
-    return dict(frame, archive=str(directory), completed_at=manifest.get('finished_at'),
-                publication=manifest.get('publication', {}))
+    return attach_stage_results(dict(frame, archive=str(directory), completed_at=manifest.get('finished_at'),
+                                    publication=manifest.get('publication', {})), directory)
 
 
 @lru_cache(maxsize=2)
@@ -128,8 +129,8 @@ def display_result(directory, status):
             manifest = read_runtime_state(archived / 'manifest.json')
             if (manifest.get('status') == 'complete' and manifest.get('input_version') == frame.get('input_version')
                     and manifest.get('artifacts', {}).get('result.json') == checksum):
-                return dict(frame, archive=str(archived), completed_at=manifest.get('finished_at'),
-                            publication=manifest.get('publication', {}))
+                return attach_stage_results(dict(frame, archive=str(archived), completed_at=manifest.get('finished_at'),
+                                                publication=manifest.get('publication', {})), archived)
         elif (status.get('result') and frame.get('session') and frame['session'] == status.get('session')
                 and frame.get('input_version') and frame['input_version'] == status.get('result_version')
                 and frame['calculation'] <= status.get('calculation', 0)):

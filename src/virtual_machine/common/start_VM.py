@@ -261,6 +261,8 @@ def _prepare_archived_frame(runtime, jobs, state, record, parser, publisher, pla
                 raise ValueError("Cached upstream has no complete archive; resubmit the source")
             sha = file_digest(source / "manifest.json")
         dependencies.append(dict(directory=str(source), manifest_sha256=sha))
+    from half_linac.src.shared.tracking.stages import upstream_results
+    output.workbench['stage_results'] = upstream_results(archive, record, dependencies)
     output.workbench.update(archive=str(archive), stages=[
         dict(name=stage.spec["kind"], status="complete") for stage in chain.stages])
     save_observation(archive / "tracking-view.json", output.workbench)

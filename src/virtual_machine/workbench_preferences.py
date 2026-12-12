@@ -1,4 +1,5 @@
 """Local display preferences, separate from VM inputs and magnet drafts."""
+import json
 from PyQt5.QtCore import QByteArray, QSettings, Qt
 
 from half_linac.src.virtual_machine.workbench_data import observation_dir
@@ -61,8 +62,25 @@ class ViewPreferencesMixin:
         except (TypeError, ValueError):
             pass
 
+        try:
+            choices = json.loads(settings.value('stage_choices', '{}'))
+            if isinstance(choices, dict):
+                self._stage_choices = {key: value for key, value in choices.items()
+                                       if key in ('elegant', 'impact_t') and isinstance(value, dict)}
+        except (TypeError, ValueError):
+            pass
+        if self.beamline.stage_tabs and settings.value('display_stage') == 'impact_t':
+            # Do not let the initial ELEGANT widgets overwrite its stored choices.
+            saved = dict(self._stage_choices)
+            self.beamline.stage_tabs.setCurrentIndex(0)
+            if 'elegant' in saved:
+                self._stage_choices['elegant'] = saved['elegant']
+
     def _save_view_preferences(self):
         settings = self._view_settings
+        self._remember_stage_choices()
+        settings.setValue('stage_choices', json.dumps(self._stage_choices))
+        settings.setValue('display_stage', self._display_kind)
         settings.setValue('geometry', self.saveGeometry())
         settings.setValue('theme', self.current_theme)
         for name in ('workspace_splitter', 'body_splitter', 'device_splitter'):

@@ -1,6 +1,7 @@
 """Manual upstream submissions; only a successful downstream commit activates a beam."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
+from datetime import datetime, timezone
 from threading import Event
 from uuid import uuid4
 
@@ -136,7 +137,10 @@ class TrackingJobs:
             output = chain.run(context, workdir, settings, start=index, stop=index + 1, beam=inlet)
             inlet = output.beam
             stage_dir = workdir / f"{index + 1}-{stage.spec['kind']}"
-            seal_run(stage_dir, status="complete", stage=stage.spec, parameters=parameters, fingerprint=inputs)
+            if output.workbench is not None:
+                write_runtime_state(stage_dir / 'tracking-view.json', output.workbench)
+            seal_run(stage_dir, status="complete", stage=stage.spec, parameters=parameters, fingerprint=inputs,
+                     finished_at=datetime.now(timezone.utc).isoformat())
             entry = {"key": key, "beam": str(inlet.relative_to(self.root)), "sha256": file_digest(inlet),
                      "directory": str(stage_dir.relative_to(self.root)),
                      "manifest_sha256": file_digest(stage_dir / "manifest.json")}

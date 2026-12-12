@@ -74,6 +74,27 @@ to see its center, length and longitudinal range. Plane 264 at 9.2994809 m is
 the handoff to the ELEGANT `ALL_MAIN / C#1` entrance at s = 0 m. Use the **ELEGANT** tab to return to
 the downstream layout. Each view remembers its zoom and selection.
 
+On HALF, the beamline stage tabs also select the diagnostic stage. **IMPACT-T**
+opens Beam Source and shows **Exit statistics**, the plane-264 image, X/Y profiles,
+X/Y phase spaces and time–energy. These use the phase-gated handoff particles
+actually supplied to ELEGANT. Exit statistics include particle count, charge,
+reference momentum, mean kinetic energy, RMS energy spread, transverse RMS sizes,
+RMS bunch duration and normalized emittances, with explicit units. Phase-space
+angles use transverse momentum divided by longitudinal momentum. The stage identity
+shows its upstream job, completion time and whether preparation reused a cache.
+
+Both stages follow the displayed successful calculation. A pending or failed
+upstream request retains the previous matching chain. Missing or damaged IMPACT-T
+data shows an unavailable message while ELEGANT results remain usable. Selecting
+**Devices** returns to ELEGANT; magnet drafts remain intact. Magnet baselines and
+restore controls belong to ELEGANT. Each stage remembers its metric, screen,
+projection and manual plot view; stage and selector preferences persist per machine.
+
+New upstream archives include a bounded diagnostic record. Old archives are
+converted read-only in the background after checking the active beam and source
+checksums; no solver runs and no original artifacts are changed. Export includes
+both stages and their dependencies, which remain resolvable after moving the ZIP.
+
 The screen selector also offers X/Y phase space and time–energy projections for
 new runs. **Export run…** saves the displayed calculation, raw outputs, logs,
 inputs and upstream dependencies to a checksummed ZIP in the background. Runs
@@ -82,7 +103,7 @@ Old plot-only observations require a new calculation to obtain raw artifacts.
 See [shared tracking and portable archives](DT/SHARED_TRACKING_RUNTIME.md) for
 the result contract, DT viewer, export layout and offline verification commands.
 
-The center **Beam Parameters** plot offers Orbit (mm), beta functions (m),
+For ELEGANT, the center **Beam Parameters** plot offers Orbit (mm), beta functions (m),
 dispersion (m), tracked RMS Beam Size (mm), Orbit Angle and RMS Divergence (mrad),
 and the following parameters:
 
@@ -97,7 +118,7 @@ and the following parameters:
 - Transmission (%): surviving macroparticles relative to the first recorded
   position, reflecting only losses represented by the simulation model.
 
-All curves support baseline overlays. Existing `.cen`, `.sig`, and `.twi` files
+ELEGANT curves support baseline overlays. Existing `.cen`, `.sig`, and `.twi` files
 are each loaded once per collection, with no extra tracking or particle analysis.
 Changing the plot selection uses the stored snapshot. New parameters become
 available after restarting the updated VM runtime and completing a calculation.

@@ -10,6 +10,7 @@ from half_linac.src.shared.digital_shadow import beam_state, impact_model, solen
 from half_linac.src.shared.digital_shadow.particle_model import ParticleModelRequest, _read_impact_handoff
 from half_linac.src.shared.digital_shadow.session import file_digest
 from half_linac.src.shared.runtime_state import read_runtime_state
+from half_linac.src.shared.tracking import impact as impact_view
 
 from .chain import Capabilities, Output, configured_port
 
@@ -99,4 +100,4 @@ def run(stage, context, directory, settings, beam):
     root = Path(result["run_dir"])
     path = root / result["beam_path"]
     _read_impact_handoff(root / result["handoff_path"], stage.ports.exit.check(path))
-    return Output(beam=path)
+    return Output(beam=path, workbench=impact_view.collect_archive(directory))

@@ -431,7 +431,8 @@ class MagnetPanel(QWidget):
         for widget in (self.show_baseline, self.restore_button, self.baseline_label):
             widget.setVisible(self.baseline is not None)
         self.cancel_button.setVisible(self.busy)
-        self.baseline_bar.setVisible(self.baseline is not None or can_capture or self.busy)
+        self.baseline_bar.setVisible((self.baseline is not None or can_capture or self.busy)
+                                     and getattr(self.window, '_display_kind', 'elegant') == 'elegant')
         if self.baseline:
             self.baseline_label.setText(self.baseline_identity())
             completed = format_timestamp(self.baseline.result.get('completed_at'))
@@ -654,11 +655,15 @@ class MagnetPanel(QWidget):
         self.window._draw_screen()
 
     def baseline_curve(self, name):
+        if getattr(self.window, '_display_kind', 'elegant') != 'elegant':
+            return None
         if not self.compatible or not self.show_baseline.isChecked() or not self._display_matches_baseline():
             return None
         return self.baseline.result.get('curves', {}).get(name)
 
     def screen_comparison(self, key, screen):
+        if getattr(self.window, '_display_kind', 'elegant') != 'elegant':
+            return None
         if not self.compatible or not self.show_baseline.isChecked() or not self._display_matches_baseline():
             return None
         base = self.baseline.result.get('screens', {}).get(key, {})

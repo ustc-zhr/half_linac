@@ -30,6 +30,23 @@ def _inside(root, name):
     return path
 
 
+def resolve_upstream(directory, dependency):
+    """Locate a dependency in its original location or a relocated ZIP package."""
+    root = Path(directory).resolve()
+    source = Path(dependency['directory']).resolve()
+    for ancestor in (root, *root.parents):
+        marker = ancestor / 'run-package.json'
+        if marker.is_file():
+            origins = read_runtime_state(marker).get('origins', {})
+            location = next((name for name, origin in origins.items() if origin == str(source)), None)
+            if location:
+                source = _inside(ancestor, location)
+            break
+    if file_digest(source / 'manifest.json') != dependency['manifest_sha256']:
+        raise ValueError(f'Upstream archive changed: {source}')
+    return source
+
+
 def export_run(directory, destination):
     """Export a completed archive atomically, checking manifest hashes while copying.
 
@@ -47,16 +64,7 @@ engine copies already present in a run remain part of that run.
         source = Path(dependency['directory']).resolve()
         prefix = f'dependencies/{index + 1}'
         declared_origins[prefix] = str(source)
-        for ancestor in (root, *root.parents):
-            marker = ancestor / 'run-package.json'
-            if marker.is_file():
-                origins = read_runtime_state(marker).get('origins', {})
-                location = next((name for name, origin in origins.items() if origin == str(source)), None)
-                if location:
-                    source = _inside(ancestor, location)
-                break
-        if file_digest(source / 'manifest.json') != dependency['manifest_sha256']:
-            raise ValueError(f'Upstream archive changed: {source}')
+        source = resolve_upstream(root, dependency)
         roots[prefix] = source
     if any(destination.is_relative_to(source) for source in roots.values()):
         raise ValueError('Choose an export destination outside the source run')

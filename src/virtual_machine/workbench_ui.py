@@ -30,6 +30,7 @@ from half_linac.src.shared.runtime_state import read_runtime_state
 from half_linac.src.virtual_machine.beam_source import bootstrap_runtime_state
 from half_linac.src.virtual_machine.magnet_panel import MagnetPanel
 from half_linac.src.virtual_machine.workbench_preferences import ViewPreferencesMixin
+from half_linac.src.virtual_machine.workbench_stages import StageViewMixin
 from half_linac.src.virtual_machine.beamline_view import BeamlineView
 from half_linac.src.virtual_machine.lattice_usedline import format_usedline_context, infer_usedline_context
 from half_linac.src.virtual_machine.workbench_data import (
@@ -99,6 +100,19 @@ class WorkbenchPlot(Plot):
         self._has_data = False
         self.ax.clear()
 
+    def snapshot_view(self):
+        held = self._held_view
+        if self._has_data:
+            view = (self.ax.get_xlim(), self.ax.get_ylim())
+            at_home = all(math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)
+                          for limits, home in zip(view, self._home_view) for a, b in zip(limits, home))
+            held = None if at_home else view
+        return self._view_identity, held
+
+    def restore_view(self, snapshot):
+        self._view_identity, self._held_view = snapshot or (None, None)
+        self._has_data = False
+
     def finish_draw(self):
         # Home always refers to the current data, even while a user-selected
         # view survives a refresh. Rebuild toolbar history with that full view.
@@ -160,7 +174,7 @@ class WorkbenchPlot(Plot):
         self.canvas.draw_idle()
 
 
-class WorkbenchMixin(ViewPreferencesMixin):
+class WorkbenchMixin(ViewPreferencesMixin, StageViewMixin):
     @staticmethod
     def _workbench_card():
         card = QFrame()
@@ -602,6 +616,7 @@ class WorkbenchMixin(ViewPreferencesMixin):
         self.emittance_corrected.toggled.connect(self._draw_curve)
         self.screen_choice.currentIndexChanged.connect(self._draw_screen)
         self.screen_projection.currentIndexChanged.connect(self._draw_screen)
+        self._build_stage_view(cl, results_layout)
         self._restore_view_preferences()
         self._apply_theme()
         self._draw_curve()
@@ -775,6 +790,10 @@ class WorkbenchMixin(ViewPreferencesMixin):
 
     def _draw_curve(self, *args):
         ax = self.curve_plot.ax
+        if hasattr(self, 'exit_summary') and self._show_exit_summary():
+            return
+        frame = self._plot_result()
+        upstream = getattr(self, '_display_kind', 'elegant') == 'impact_t'
         name = self.curve_choice.currentText()
         emittance = name == 'Emittance'
         self.emittance_type.setVisible(emittance and bool(self._result))
@@ -798,16 +817,16 @@ class WorkbenchMixin(ViewPreferencesMixin):
         self.curve_choice.setToolTip(tooltip)
         self.curve_plot.setToolTip(tooltip)
 
-        data = (self._result or {}).get('curves', {}).get(name, {'error': f'No saved {name} for this run'})
-        route = tuple((element['name'], element['s']) for element in (self._result or {}).get('elements', []))
-        self.curve_plot.begin_draw((name, data.get('unit'), route))
+        data = frame.get('curves', {}).get(name, {'error': frame.get('error') or f'No saved {name} for this run'})
+        route = tuple((element['name'], element['s']) for element in frame.get('elements', []))
+        self.curve_plot.begin_draw((getattr(self, '_display_kind', 'elegant'), name, data.get('unit'), route))
         empty = ('Waiting for first simulation' if not self._result else
                  'Unavailable: ' + data['error'] if 'error' in data else '')
         self.curve_plot.set_empty(empty)
         if empty:
             return
         draw_curve(ax, name, data)
-        if self._selected_index is not None and self._selected_index < len(self._elements):
+        if not upstream and self._selected_index is not None and self._selected_index < len(self._elements):
             name_at_selection = self._elements[self._selected_index]['name']
             ordinal = sum(element['name'] == name_at_selection for element in self._elements[:self._selected_index])
             positions = [element['s'] for element in self._result.get('elements', [])
@@ -815,11 +834,11 @@ class WorkbenchMixin(ViewPreferencesMixin):
             if ordinal < len(positions):
                 ax.axvline(positions[ordinal], color='#b7a8ff' if self.current_theme == 'dark' else '#5b47ae',
                            linestyle=':', linewidth=1)
-        if hasattr(self, 'magnet_panel'):
+        if not upstream and hasattr(self, 'magnet_panel'):
             baseline = self.magnet_panel.baseline_curve(name)
             if baseline and 'error' not in baseline:
                 draw_curve(ax, name, baseline, baseline=True)
-        ax.set_xlabel('s (m)')
+        ax.set_xlabel(frame.get('axis_label', 's (m)'))
         handles, labels = ax.get_legend_handles_labels()
         if handles:
             ax.legend(handles, labels, loc='lower left', bbox_to_anchor=(0, 1.01, 1, 0),
@@ -872,7 +891,9 @@ class WorkbenchMixin(ViewPreferencesMixin):
 
     def _draw_screen(self, *args):
         ax = self.screen_plot.ax
-        screen = (self._result or {}).get('screens', {}).get(self.screen_choice.currentData(), {})
+        frame = self._plot_result()
+        upstream = getattr(self, '_display_kind', 'elegant') == 'impact_t'
+        screen = frame.get('screens', {}).get(self.screen_choice.currentData(), {})
         has_screens = self.screen_choice.count() > 0
         self.screen_heading.setVisible(not has_screens)
         for widget in (self.screen_choice, self.screen_separator, self.screen_projection):
@@ -880,7 +901,7 @@ class WorkbenchMixin(ViewPreferencesMixin):
         projection = self.screen_projection.currentData()
         identity = self.screen_choice.currentData(Qt.UserRole + 1) or self.screen_choice.currentData()
         axes = screen.get('axes', ('x (mm)', 'y (mm)')) if projection == 'Screen' else screen.get('projections', {}).get(projection, {}).get('axes')
-        self.screen_plot.begin_draw((identity, screen.get('s'), projection, tuple(axes or ())))
+        self.screen_plot.begin_draw((getattr(self, '_display_kind', 'elegant'), identity, screen.get('s'), projection, tuple(axes or ())))
         if projection in PROFILE_AXES:
             available = PROFILE_AXES[projection] in screen.get('beam_profiles', {})
             reason = screen.get('error') or f'No saved {projection} for this run'
@@ -891,7 +912,7 @@ class WorkbenchMixin(ViewPreferencesMixin):
                 'No X–Y image saved for this run' if projection == 'Screen' else
                 f'No projection output: {projection} was not saved for this run')
         empty = ('Waiting for first simulation' if not self._result else
-                 '' if available else reason if screen else 'No screen output for this run')
+                 '' if available else reason if screen else frame.get('error', 'No screen output for this run'))
         self.screen_plot.set_empty(empty)
         if not empty:
             draw_screen(ax, screen, projection)
@@ -929,7 +950,9 @@ class WorkbenchMixin(ViewPreferencesMixin):
         self.screen_metrics.setToolTip('\n'.join(exact_statistics))
         self.screen_metrics.setVisible(bool(summary and screen and ('image' in screen or comparison)))
         self.screen_statistics_note.setVisible(
-            projection != 'Screen' and bool('image' in screen or comparison))
+            (upstream or projection != 'Screen') and bool('image' in screen or comparison))
+        self.screen_statistics_note.setText('Phase-gated handoff bunch · X–Y screen statistics' if upstream
+                                           else 'Readouts below: X–Y screen statistics')
         if empty:
             return
         self.screen_plot.finish_draw()
@@ -986,9 +1009,7 @@ class WorkbenchMixin(ViewPreferencesMixin):
                 self._observation = status if status.get('session') == self._session and self._session else {}
                 if result is not None and result != self._result:
                     self._result = result
-                    self._set_result_screens(result)
-                    self._draw_curve()
-                    self._draw_screen()
+                    self._update_stage_result()
             except Exception as exc:
                 self._read_error = str(exc)
                 self._version = None
