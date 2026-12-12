@@ -2,6 +2,7 @@
 
 本文保留 `5fa3541` 基线的验证记录。后续初始化修复与精度审计见[稳定性检查](EMIT_MULTIPOINT_BAX_STABILITY.md)。
 v4 的熵计算修改和对照见[信息增益审计](EMIT_MULTIPOINT_BAX_INFORMATION.md)。
+v5 增加可切换的两阶段虚拟扫描与加权重建，见[扫描对齐记录](EMIT_MULTIPOINT_BAX_SCAN_ALIGNMENT.md)；下文保留原基线的历史描述。
 
 本轮实现的是**连续域普通 GP 基线和离线验证工具**，用于后续验证物理先验的增益。
 现有固定池 InfoBAX 保留，GUI 继续使用该版本；新核心不连接 EPICS、IOC 或 elegant。

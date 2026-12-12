@@ -14,13 +14,14 @@ from .types import Config, Domain, Observation, Recommendation, Suggestion, fing
 
 
 SCHEMA = "half_multipoint_bax_v1"
-IMPLEMENTATION = "rbf-width-output-neighborhood-v4"
+IMPLEMENTATION = "rbf-width-output-neighborhood-v5"
 
 
 class MultipointBAX:
     def __init__(self, domain: Domain, objective, config: Config | None = None):
         self.domain, self.objective, self.config = domain, objective, config or Config()
         if (objective.domain != domain or len(objective.k1) != self.config.virtual_scan_points
+                or objective.backend != self.config.scan_backend
                 or objective.max_relative_emittance_error != self.config.max_relative_emittance_error):
             raise ValueError("Objective domain, scan size or fit-quality limit differs from core configuration")
         self.observations = []
@@ -80,17 +81,19 @@ class MultipointBAX:
         paths = self._paths(seed, self.config.posterior_samples*multiplier)
         outputs, supports = [], []
         for i, path in enumerate(paths):
+            gradient = (None if self.objective.value_gradient is None else
+                        lambda u: self.objective.value_gradient(path, u))
             current, _, trace = self._search(lambda u: self.objective.evaluate(path, u), self.domain.dimension,
                                              seed_for(seed, "inner", i), multiplier=multiplier,
                                              extras=self._previous_minima,
-                                             value_gradient=lambda u: self.objective.value_gradient(path, u))
+                                             value_gradient=gradient)
             outputs.append(current)
-            points = self.objective.coordinates(trace).reshape(-1, self.domain.dimension+1)
+            points = self.objective.execution_coordinates(path, trace)
             # Compression is explicit and sensitivity-tested; always include the
             # scan at the minimizer when there is one, preserving its information.
             support = support_subset(points, self.config.path_support*multiplier)
             if current is not None:
-                support = np.unique(np.vstack((support, self.objective.coordinates(current)[0])), axis=0)
+                support = np.unique(np.vstack((support, self.objective.execution_coordinates(path, current))), axis=0)
             supports.append(support)
         information = OutputInformation(self._fit(), paths, outputs, supports,
             neighbors=min(self.config.output_neighbors*multiplier, len(paths)-1),
@@ -174,14 +177,15 @@ class MultipointBAX:
     @classmethod
     def from_checkpoint(cls, objective, data):
         if data.get("schema") != SCHEMA or data.get("implementation") not in (
-                IMPLEMENTATION, "rbf-width-output-neighborhood-v2", "rbf-width-output-neighborhood-v3"):
+                IMPLEMENTATION, "rbf-width-output-neighborhood-v2", "rbf-width-output-neighborhood-v3",
+                "rbf-width-output-neighborhood-v4"):
             raise ValueError("Unsupported checkpoint engine or version")
         if data.get("objective_fingerprint") != objective.fingerprint:
             raise ValueError("Frozen transport/virtual scan differs from checkpoint")
         config = dict(data["config"])
         if data["implementation"] == "rbf-width-output-neighborhood-v2":
             config.setdefault("initial_design", "random")
-        if data["implementation"] != IMPLEMENTATION:
+        if data["implementation"] in ("rbf-width-output-neighborhood-v2", "rbf-width-output-neighborhood-v3"):
             config.setdefault("information_estimator", "analytic_marginal")
         obj = cls(Domain(**data["domain"]), objective, Config(**config))
         for row in data["observations"]:

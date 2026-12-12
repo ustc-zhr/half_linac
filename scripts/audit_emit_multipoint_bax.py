@@ -20,7 +20,7 @@ from repo_bootstrap import ensure_repo_import_path
 ROOT = ensure_repo_import_path(__file__)
 import numpy as np
 from scipy.stats import qmc, spearmanr
-from half_linac.src.apps.emit_measure.algorithms.multipoint_bax import Config, Domain, MultipointBAX, Observation, ScanObjective
+from half_linac.src.apps.emit_measure.algorithms.multipoint_bax import Config, Domain, MultipointBAX, Observation, ScanObjective, make_scan_objective
 from half_linac.src.apps.emit_measure.algorithms.multipoint_bax.benchmark import AnalyticBeam, transport
 from half_linac.src.apps.emit_measure.algorithms.multipoint_bax.types import seed_for
 
@@ -46,10 +46,8 @@ def restore_history(path, count=None, config=None):
     row = json.loads(Path(path).read_text())
     checkpoint = row['checkpoint']
     domain = Domain(**checkpoint['domain'])
-    objective = ScanObjective(domain, transport, transport_id='analytic-thin-lens-v1',
-                              scan_points=checkpoint['config']['virtual_scan_points'] if config is None else config.virtual_scan_points,
-                              max_relative_emittance_error=checkpoint['config'].get('max_relative_emittance_error')
-                              if config is None else config.max_relative_emittance_error)
+    objective = make_scan_objective(domain, transport, transport_id='analytic-thin-lens-v1',
+                                    config=config or Config(**checkpoint['config']))
     if count is None and config is None:
         return row, MultipointBAX.from_checkpoint(objective, checkpoint)
     cfg = dict(checkpoint['config'])

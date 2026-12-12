@@ -57,6 +57,8 @@ Version-v2 continuous checkpoints retain their original random initialization;
 version-v3 checkpoints store the policy explicitly. Both retain the legacy
 `analytic_marginal` information estimator. Version v4 saves the estimator and
 quadrature order; new runs default to `mixture_marginal` with order 16.
+Version v5 adds a selectable scan backend; v2–v4 checkpoints retain the fixed
+scan and their original information estimator.
 
 Two experimental options are available for controlled offline comparisons:
 
@@ -76,6 +78,29 @@ Two experimental options are available for controlled offline comparisons:
 Both options are stored in checkpoints; the quality limit also enters the
 objective fingerprint. They are not promoted to baseline defaults.
 
+An experimental scan backend is selected independently:
+
+```python
+from half_linac.src.apps.emit_measure.algorithms.multipoint_bax import make_scan_objective
+config = Config(scan_backend="adaptive_pyemittance")
+objective = make_scan_objective(domain, transport,
+    transport_id="frozen-lattice-fingerprint", config=config)
+core = MultipointBAX(domain, objective, config)
+```
+
+It uses ten coarse points, then ten fine points per plane around the fitted
+waist, and PyEmittance-style weighted reconstruction. Virtual scans return both
+required widths at each query; execution support includes the coarse and fine
+queries. The inner local search uses finite differences because the scan range
+changes with the function path. GP and information-estimator defaults are unchanged.
+`scan_backend="fixed"` remains the default. `virtual_scan_points` controls the
+fixed baseline scan and the common actual verification scan (21 by default);
+adaptive virtual counts are separately fixed at 10 + 10 per required plane.
+The adaptive weighting convention assumes 1.5% relative width error; this is
+distinct from observation noise. Its optional quality gate uses the weighted
+fit covariance; actual validation continues using the shared unweighted solver.
+See [scope, numerical checks and remaining differences](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_SCAN_ALIGNMENT.md).
+
 ## Method and explicit approximations
 
 Method reference: Miskovich et al., *Multipoint-BAX: A New Approach for Efficiently
@@ -88,8 +113,9 @@ https://arxiv.org/html/2209.04587v5#S3.
   exact-kernel Matheron correction, including the training-noise draw. Finite
   features approximate the prior covariance. Functions remain fixed inside a search.
 - Inner optimization minimizes virtual emittance over continuous currents.
-  Reconstruction is the vectorized equivalent of the shared unweighted scaled
-  beam-matrix solve. Analytic sample/objective gradients accelerate local searches.
+  The fixed backend reconstructs through the vectorized shared unweighted scaled
+  beam-matrix solve, with analytic gradients. The adaptive backend uses the
+  two-stage scan and weighted solve described above.
 - Outer optimization maximizes output-information over currents **and** K1.
   Every search uses fresh Sobol points, faces/corners and bounded local searches.
   Previous minima are extra starts, not the allowable domain.
@@ -116,9 +142,10 @@ accuracy does not remove finite-sample or path-compression bias.
 
 Deliberate local approximations requiring sensitivity checks:
 
-1. The virtual scan uses 21 points spanning the specified range, rather than the
-   paper's adaptive virtual scan. Actual queries remain continuous. The range
-   must permit reconstruction; automatic waist finding is not implemented.
+1. The default virtual scan uses 21 points spanning the specified range. The
+   experimental adaptive backend finds a waist and adjusts the range, but does
+   not implement the full PyEmittance hardware controller's symmetry extension,
+   inflection trimming or extra-point recovery. Actual queries remain continuous.
 2. Execution paths are compressed to a deterministic space-filling subset
    (`path_support`) plus the full scan at each sample minimizer. Latent path
    values condition the GP with numerical jitter, not measured-data noise.
@@ -151,6 +178,10 @@ python scripts/benchmark_emit_multipoint_bax.py --profile smoke --jobs 4 \
   --output-dir runs/multipoint-bax/smoke
 python scripts/benchmark_emit_multipoint_bax.py --profile full --jobs 4 \
   --output-dir runs/multipoint-bax/full
+python scripts/benchmark_emit_multipoint_bax.py --profile full --jobs 3 \
+  --methods bax --budget 60 --seeds 2 --seed-start 2000 --noise-levels 0.01 \
+  --config src/apps/emit_measure/configs/multipoint_bax_adaptive.json \
+  --output-dir runs/multipoint-bax/adaptive-check
 python scripts/diagnose_emit_multipoint_bax.py \
   --output runs/multipoint-bax/sensitivity.json
 python scripts/audit_emit_multipoint_bax.py initialization \

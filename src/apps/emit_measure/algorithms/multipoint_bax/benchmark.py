@@ -14,7 +14,7 @@ from scipy.stats import qmc
 
 from ..emittance_bo import optimize_currents
 from .core import MultipointBAX
-from .objective import ScanObjective
+from .objective import make_scan_objective
 from .types import Config, Domain, Observation, seed_for
 
 
@@ -60,8 +60,7 @@ class AnalyticBeam:
 def run_case(*, case, noise_std_mm, seed, method, config, dimension=3, target="x"):
     config = replace(Config(**config), seed=seed, noise_std_mm=noise_std_mm)
     domain = Domain((0.,)*dimension, (1.,)*dimension, (-1.5, 1.5), 50., target)
-    objective = ScanObjective(domain, transport, transport_id="analytic-thin-lens-v1", scan_points=config.virtual_scan_points,
-                              max_relative_emittance_error=config.max_relative_emittance_error)
+    objective = make_scan_objective(domain, transport, transport_id="analytic-thin-lens-v1", config=config)
     source = AnalyticBeam(case, dimension, noise_std_mm, seed_for(seed, "measurement"))
     # The source is deliberately not stored in the optimizer or its objective.
     core = MultipointBAX(domain, objective, config)

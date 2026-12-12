@@ -86,8 +86,11 @@ class Config:
     information_estimator: str = "mixture_marginal"
     entropy_quadrature_order: int = 16
     max_relative_emittance_error: float | None = None
+    scan_backend: str = "fixed"
 
     def __post_init__(self):
+        if self.scan_backend not in ("fixed", "adaptive_pyemittance"):
+            raise ValueError("Unknown virtual scan backend")
         if self.max_relative_emittance_error is not None and (
                 not math.isfinite(self.max_relative_emittance_error) or self.max_relative_emittance_error <= 0
                 or self.virtual_scan_points <= 3):

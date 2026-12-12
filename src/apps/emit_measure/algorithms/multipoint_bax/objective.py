@@ -13,6 +13,7 @@ class ScanObjective:
     A transport_id must describe a frozen lattice/transfer function. Only the
     sampled reconstruction matrices are needed by the current fixed virtual scan.
     """
+    backend = "fixed"
     def __init__(self, domain, transport, *, transport_id, scan_points=21, max_relative_emittance_error=None):
         self.domain = domain
         if max_relative_emittance_error is not None and (
@@ -94,6 +95,10 @@ class ScanObjective:
                   for p in self.domain.planes}
         return self.from_widths(widths)
 
+    def execution_coordinates(self, paths, currents):
+        """All virtual queries used to evaluate these current settings."""
+        return self.coordinates(currents).reshape(-1, self.domain.dimension+1)
+
     def value_gradient(self, paths, current):
         coordinates = self.coordinates(current)[0]
         values, gradients = [], []
@@ -132,3 +137,13 @@ class ScanObjective:
                     return None
             values.append(result.geometric_emittance_m_rad*1e6*self.beta_gamma)
         return float(values[0] if len(values) == 1 else np.sqrt(np.prod(values)))
+
+
+def make_scan_objective(domain, transport, *, transport_id, config):
+    """Build a checkpoint-compatible virtual objective with common validation scans."""
+    cls = ScanObjective
+    if config.scan_backend == "adaptive_pyemittance":
+        from .adaptive_scan import AdaptiveScanObjective
+        cls = AdaptiveScanObjective
+    return cls(domain, transport, transport_id=transport_id, scan_points=config.virtual_scan_points,
+               max_relative_emittance_error=config.max_relative_emittance_error)
