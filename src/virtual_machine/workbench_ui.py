@@ -31,6 +31,7 @@ from half_linac.src.virtual_machine.beam_source import bootstrap_runtime_state
 from half_linac.src.virtual_machine.magnet_panel import MagnetPanel
 from half_linac.src.virtual_machine.workbench_preferences import ViewPreferencesMixin
 from half_linac.src.virtual_machine.workbench_stages import StageViewMixin
+from half_linac.src.virtual_machine.curve_readout import CurveReadout
 from half_linac.src.virtual_machine.beamline_view import BeamlineView
 from half_linac.src.virtual_machine.lattice_usedline import format_usedline_context, infer_usedline_context
 from half_linac.src.virtual_machine.workbench_data import (
@@ -88,6 +89,8 @@ class WorkbenchPlot(Plot):
                 action.setToolTip('Fit the latest data to the full view')
 
     def begin_draw(self, identity):
+        if hasattr(self, 'readout'):
+            self.readout.clear()
         if identity != self._view_identity:
             self._held_view = None
         elif self._has_data:
@@ -443,6 +446,7 @@ class WorkbenchMixin(ViewPreferencesMixin, StageViewMixin):
                                    'Relative Momentum Spread', 'Transmission',
                                    'RMS Divergence', 'Orbit Angle'])
         self.curve_plot = WorkbenchPlot()
+        self.curve_plot.readout = CurveReadout(self.curve_plot)
         curve_header = QHBoxLayout()
         curve_title = QLabel('Beam Parameters')
         curve_title.setProperty('role', 'cardTitle')
@@ -851,6 +855,7 @@ class WorkbenchMixin(ViewPreferencesMixin, StageViewMixin):
                       fontsize=8, frameon=False,
                       borderaxespad=0, handlelength=2, columnspacing=1)
         self.curve_plot.finish_draw()
+        self.curve_plot.readout.set_curve(data, '⟨z⟩' if upstream else 's')
         self.curve_plot.theme(self.current_theme == 'dark')
 
     def _set_result_screens(self, result):
@@ -1204,6 +1209,11 @@ class WorkbenchMixin(ViewPreferencesMixin, StageViewMixin):
             self.beam_source_stack.setFixedHeight(self.beam_source_stack.currentWidget().sizeHint().height())
             self._update_routing_layout()
             self._update_error_action_layout()
+            # QMainWindow's explicit minimum otherwise lets its central widget
+            # extend below the window when wrapped content needs more space.
+            central = self.centralWidget()
+            central.layout().activate()
+            self.setMinimumHeight(max(680, central.minimumSizeHint().height()))
 
     def _toggle_theme(self):
         self.current_theme = 'light' if self.current_theme == 'dark' else 'dark'

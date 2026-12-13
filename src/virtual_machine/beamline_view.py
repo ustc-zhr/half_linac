@@ -242,6 +242,7 @@ class BeamlineView(QWidget):
         return name
 
     def draw(self):
+        self.canvas.setMinimumHeight(80 if self.show_injector else 45)
         lo, hi = self.ax.get_xlim()
         self.ax.clear()
         self.ax.set_xlim(lo, hi)
@@ -254,11 +255,13 @@ class BeamlineView(QWidget):
             detail = (self.injector[self.injector_selected].description() if self.injector_selected is not None
                       else 'Solenoid bodies · Approximate lengths    ·    ' + self.injector[-1].description())
             self.hint.setText(detail)
+            self._fit_minimum_height()
             self.canvas.draw_idle()
             return
         self.counts = Counter(e['name'] for e in self.elements)
         if not self.elements:
             self.hint.setText('Scroll to zoom · Drag to pan · Hover for position · Click to select')
+            self._fit_minimum_height()
             self.ax.text(.5, .5, 'No beamline loaded', transform=self.ax.transAxes, ha='center', color=fg)
             self.canvas.draw_idle()
             return
@@ -334,4 +337,13 @@ class BeamlineView(QWidget):
                              ha='left' if i == 0 else 'right')
         legend = '   '.join(f'<span style="color:{color}">● {name}</span>' for name,color in self.colors.items() if name not in ('Drift','Other'))
         self.hint.setText(legend + '   ·   Scroll to zoom · Drag to pan')
+        self._fit_minimum_height()
         self.canvas.draw_idle()
+
+    def _fit_minimum_height(self):
+        # A splitter must leave room for the canvas, header and wrapped hint.
+        layout = self.layout()
+        layout.invalidate()
+        extra = max(0, self.hint.heightForWidth(max(1, self.width()))
+                    - self.hint.minimumSizeHint().height())
+        self.setMinimumHeight(layout.minimumSize().height() + extra)

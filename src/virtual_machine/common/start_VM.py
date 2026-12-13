@@ -179,6 +179,8 @@ class SupersededFrame(Exception):
 def _prepare_frame(runtime, jobs, state, record, parser, publisher, plan, directory):
     archive = directory / "runs" / uuid.uuid4().hex
     archive.mkdir(parents=True)
+    if jobs.candidate and record and jobs.candidate['id'] == record['id']:
+        jobs.downstream_started(archive)
     save_observation(archive / "input-state.json", state)
     if is_dataclass(plan):
         save_observation(archive / "diagnostic-plan.json", asdict(plan))
@@ -369,7 +371,7 @@ def _watch(runtime, directory):
     session = os.environ.get("HALF_VM_SESSION") or uuid.uuid4().hex
     status = dict(session=session, pid=os.getpid(), calculation=0, phase="Starting",
                   result=None, error=None, publication={})
-    jobs = TrackingJobs(runtime, publish_plan)
+    jobs = TrackingJobs(runtime, publish_plan, session=session)
     last_version = None
     save_observation(directory / "status.json", status)
     try:

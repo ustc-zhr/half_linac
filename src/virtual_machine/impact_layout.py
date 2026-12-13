@@ -95,19 +95,25 @@ def draw_layout(ax, elements, selected, foreground, background):
                 ax.plot([e.start, e.end], [0, 0], color=background, lw=.8,
                         solid_capstyle='butt', zorder=1.1)
         if lo <= e.center <= hi:
-            labels.append((index != selected, index, coil))
+            priority = (0 if index == selected else 1 if e.kind in ('Gun', 'Handoff')
+                        else 2 if e.kind == 'RF' and e.end - e.start > 1 else 3)
+            labels.append((priority, index, coil))
     # Keep the selected label and suppress collisions independently on each row.
     occupied = {True: [], False: []}
     renderer = ax.figure.canvas.get_renderer()
-    for _, index, coil in sorted(labels):
+    for priority, index, coil in sorted(labels):
         e = elements[index]
         x = (e.center - lo) * scale
         weight = 'bold' if selected == index else 'normal'
         width, _, _ = renderer.get_text_width_height_descent(e.name, FontProperties(size=8, weight=weight), False)
         half_width = width / 2 + 2
+        if priority <= 1:
+            x = max(half_width, min(x, ax.bbox.width - half_width))
+        elif x - half_width < 0 or x + half_width > ax.bbox.width:
+            continue
         if any(abs(x - center) < half_width + width for center, width in occupied[coil]):
             continue
         occupied[coil].append((x, half_width))
-        ax.text(e.center, -.52 if coil else .55, e.name, ha='center',
+        ax.text(lo + x / scale, -.52 if coil else .55, e.name, ha='center',
                 va='top' if coil else 'bottom', color=foreground, fontsize=8,
                 fontweight=weight, clip_on=True)

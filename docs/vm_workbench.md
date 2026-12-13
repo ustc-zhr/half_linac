@@ -38,6 +38,16 @@ readouts or restore-table cells for full precision. PV and model values are
 aligned with explicit units. Editable targets keep their complete input text;
 display rounding does not change submitted values or validation.
 
+Hover over a beam-parameter curve to read the nearest recorded sample, with units
+and the displayed curve's plane or scalar labels. ELEGANT uses `s`; IMPACT-T uses
+native mean `⟨z⟩` from the cathode. Values are not interpolated. At duplicate
+positions, the sample nearest the pointer vertically is used for both planes.
+Readouts follow the displayed result, excluding baseline overlays. A dashed
+vertical guide locates the selected sample, with matching-color dots for its
+visible plane values. The readout box avoids covering these dots when space
+allows. Both the readout and markers hide during pan/zoom, on leaving the plot,
+and when the result or view changes; exported plot images exclude them.
+
 The device list opens on **Adjustable** magnets. Choose **Diagnostics** to find
 configured diagnostic devices, or **All elements** to inspect the whole line.
 Search applies within the chosen filter. Click a symbol on the beamline to
@@ -46,6 +56,10 @@ Line** to see the full route. **Expand** gives the schematic more room;
 **Compact** restores the previous split. Model parameters are
 read-only. Select a writable magnet to open its VM editor. Beam source,
 usedline, segment and error controls are in separate tabs.
+The injector schematic reserves space for both label rows and the wrapped detail
+below. In narrow views, selected elements and major structures take label priority;
+hover still provides full details for every element. The window respects the
+content's minimum height so the diagram and diagnostic footers remain visible.
 The device list and inspector have a draggable divider. The first editable magnet
 opens enough inspector space for its controls; a manually adjusted split is retained.
 Magnet drafts show **Not applied** and a change from the original setting in display
@@ -229,7 +243,32 @@ Click **Compute upstream** for the P0 nominal case. For an altered case, enable 
 
 **Numerical settings → Macroparticles** controls simulation sampling independently of **Custom working point**. The default is 40,000; integers from 2 to 40,000 are accepted. Smaller counts retain the first reference particle and sample the remaining P0 particles without replacement using a fixed seed. The source current and total initial charge are preserved, and the macrocharge and diagnostic count use the selected count. The original 40,000-particle case keeps its inputs byte-for-byte. The job summary shows the input count, while the handoff tooltip reports surviving particles. Requests, manifests, selected source particle IDs and cache keys record the numerical choice. Lower counts increase sampling noise; the existing 72×72×64 PIC mesh and 1 ps time step still contribute to runtime, so speedup must be measured. Changing the count requires a new **Compute upstream** submission.
 
+When a compatible staged beam is active, settings that differ from it are marked
+**Not applied**. Hover over a marked field for its current and draft values.
+**Load current parameters** replaces only the editing draft with the active beam's
+recorded settings; it does not submit a job or change the current beam. A pending
+calculation does not replace this comparison reference. Legacy records use the
+existing numerical defaults and leave unrecorded local resource paths unchanged.
+
 The nominal handoff sends particles from IMPACT-T plane 264 at 9.2994809 m to `ALL_MAIN / C#1 entrance`. IMPACT-T includes the last 100 mm of drift. ELEGANT applies zero additional drift and uses the exported charge, reference momentum and absolute clock. The mechanical reference remains provisional. [Physics and regression reference](DT/IMPACT_ELEGANT_DIGITAL_SHADOW_HANDOFF_20261119.md)
+
+The job row shows its phase, stage progress and elapsed worker time. **Prepared**
+means the upstream beam is ready and downstream tracking is pending or running;
+**Completed** follows successful diagnostic publication. **Beam active** appears
+only when the displayed current frame identifies that job. Completed, failed and
+cancelled jobs retain a compact **Last job** receipt, including after reopening
+the GUI. Cancelling a running job waits for worker acknowledgement; withdrawing
+a request before the worker reports progress does not leave the controls busy.
+An unfinished record from a previous VM session is marked unconfirmed and does
+not prevent a new submission.
+
+**Job details…** shows the frozen submitted parameters, full status and available
+logs for that job, including cached upstream stages and the downstream attempt.
+Select a log and use **Refresh** to read its latest tail (up to 64 KiB). A details
+window stays attached to its original job when a new job starts. Validation
+failures before engine startup may have no log. After a failure or cancellation,
+the editing draft is retained; correct it as needed and use **Compute upstream**
+again. Older status records may lack elapsed times or log locations.
 
 Stage archives, cached beam references and job status live under `.vm-workbench/tracking/`. The effective VM input version includes the active beam. Pending jobs and drafts have a separate identity. Repeated submissions verify each stage's input dependencies and cached beam. Changing a downstream magnet tracks with the active beam immediately. After restart the worker checks the active beam metadata and particle checksum before tracking.
 

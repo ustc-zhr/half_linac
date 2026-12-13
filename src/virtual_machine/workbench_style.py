@@ -62,6 +62,8 @@ QTreeWidget, QPlainTextEdit {
 }
 QTreeWidget { alternate-background-color: %(frame_bg)s; }
 QLineEdit { color: %(input_fg)s; }
+QLineEdit[draftChanged="true"] { border: 1px solid %(button_running_border)s; }
+QLabel#curveReadout { background: %(frame_bg)s; color: %(window_fg)s; border: 1px solid %(frame_border)s; border-radius: 4px; padding: 6px; font-size: 11px; }
 QHeaderView::section {
     background: %(input_bg)s; color: %(field_fg)s; padding: 7px 5px; border: none; font-size: 11px;
 }

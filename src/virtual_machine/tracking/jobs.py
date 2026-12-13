@@ -60,17 +60,20 @@ def clear_request(path, token):
 
 
 class TrackingJobs:
-    def __init__(self, runtime, plan, *, loader=None):
+    def __init__(self, runtime, plan, *, loader=None, session=None):
         self.runtime = runtime
         self.plan = plan
         self.config = configuration(runtime)
         self.root = observation_dir(runtime.vm.runtime_json) / "tracking"
         self.loader = loader
+        self.session = session or uuid4().hex
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="upstream")
         self.future = None
         self.request = None
         self.cancel = Event()
         self.candidate = None
+        self.started_at = None
+        self.directories = []
 
     def chain(self, state):
         required = {item.group for item in channels(self.plan, state)} | {"workbench"}
@@ -82,7 +85,18 @@ class TrackingJobs:
         return chain
 
     def report(self, phase, message):
-        write_runtime_state(self.root / "status.json", {"id": self.request["id"], "phase": phase, "message": message})
+        now = datetime.now(timezone.utc).isoformat()
+        status = dict(self.request, chain=chain_signature(self.config), phase=phase, message=message,
+                      worker_session=self.session, started_at=self.started_at,
+                      updated_at=now, directories=list(self.directories))
+        if phase in ('Active', 'Failed', 'Cancelled'):
+            status['finished_at'] = now
+        write_runtime_state(self.root / "status.json", status)
+
+    def downstream_started(self, archive):
+        self.directories.append(str(archive.relative_to(self.root.parent)))
+        kind = self.config['stages'][-1]['kind'].upper().replace('_', '-')
+        self.report('Prepared', f'{kind} · Tracking latest downstream settings')
 
     def verify(self, chain, record):
         if record["chain"] != chain_signature(self.config):
@@ -108,7 +122,7 @@ class TrackingJobs:
             return live.get(PENDING) != self.request or not on_line(self.config, live)
 
         context = Context(self.runtime, state, self.plan, lambda msg: self.report("Running", msg), stopped)
-        workdir = self.root / "jobs" / uuid4().hex
+        workdir = self.workdir
         previous = None
         stages = []
         inlet = None
@@ -116,6 +130,9 @@ class TrackingJobs:
             if context.stopped():
                 raise InterruptedError("Upstream cancelled")
             parameters = settings.get(str(index), {})
+            context.progress = lambda msg, i=index, kind=stage.spec['kind']: self.report(
+                'Running', f"Stage {i + 1} · {kind.upper().replace('_', '-')} · {msg}")
+            context.progress('Checking inputs and cache')
             inputs = stage.adapter.fingerprint(stage, parameters, context)
             key = digest({"stage": stage.spec, "dependencies": inputs, "entrance": previous["sha256"] if previous else None,
                           "exit": asdict(stage.ports.exit)})
@@ -129,6 +146,9 @@ class TrackingJobs:
                     previous = entry
                     stages.append(dict(entry, kind=stage.spec["kind"], preparation="cached",
                                        handoff=handoff_summary(beam)))
+                    if entry.get('directory'):
+                        self.directories.append(str((self.root / entry['directory']).relative_to(self.root.parent)))
+                    context.progress('Using validated cached beam')
                     continue
                 except (ValueError, OSError, KeyError, TypeError):
                     pass
@@ -184,6 +204,9 @@ class TrackingJobs:
                 clear_request(self.runtime.vm.runtime_json, wanted["id"])
                 return
             self.request = wanted
+            self.started_at = datetime.now(timezone.utc).isoformat()
+            self.workdir = self.root / 'jobs' / uuid4().hex
+            self.directories = [str(self.workdir.relative_to(self.root.parent))]
             self.report("Preparing", "Checking tracking inputs")
             self.future = self.executor.submit(self.prepare, state)
         if self.request is None:

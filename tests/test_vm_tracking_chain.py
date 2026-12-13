@@ -281,3 +281,29 @@ def test_unrepeatable_stage_never_uses_cached_result(setup_jobs):
     manager.finish("Active", "")
     second = prepare(manager, {})
     assert first["beam"] != second["beam"] and registry["source"].calls == 2
+
+
+def test_status_tracks_job_times_frozen_settings_and_both_stage_directories(setup_jobs):
+    from datetime import datetime
+    manager, _, state = setup_jobs
+    first = prepare(manager, {'gun': 1})
+    status = read_runtime_state(manager.root / 'status.json')
+    assert status['id'] == first['id']
+    assert status['settings'] == first['settings']
+    assert status['chain'] == chain.chain_signature(manager.config)
+    assert datetime.fromisoformat(status['started_at']) <= datetime.fromisoformat(status['updated_at'])
+    assert (manager.root.parent / status['directories'][0]).is_dir()
+    archive = manager.root.parent / 'runs/downstream'
+    archive.mkdir(parents=True)
+    manager.downstream_started(archive)
+    manager.finish('Failed', 'Downstream error')
+    ended = read_runtime_state(manager.root / 'status.json')
+    assert ended['directories'][-1] == 'runs/downstream'
+    assert ended['started_at'] == status['started_at']
+    assert datetime.fromisoformat(ended['finished_at']) >= datetime.fromisoformat(ended['started_at'])
+    assert jobs.ACTIVE not in read_runtime_state(manager.runtime.vm.runtime_json)
+    cached = prepare(manager, {'gun': 1})
+    reused = read_runtime_state(manager.root / 'status.json')
+    assert reused['id'] == cached['id'] != first['id']
+    assert 'runs/downstream' not in reused['directories']
+    assert str((manager.root / first['stages'][0]['directory']).relative_to(manager.root.parent)) in reused['directories']

@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import test_vm_workbench_gui as helpers
-from PyQt5.QtCore import QSettings
+from PyQt5.QtCore import QPoint, QSettings
 
 
 class ImpactWorkbenchTests(unittest.TestCase):
@@ -151,6 +151,40 @@ class ImpactWorkbenchTests(unittest.TestCase):
             second.beamline.stage_tabs.setCurrentIndex(1)
             self.assertEqual(second.curve_choice.currentText(), 'Orbit')
             self.assertEqual(second.screen_projection.currentData(), 'Screen')
+
+    def test_compact_injector_labels_hint_and_footer_stay_inside_window(self):
+        window = self.make_window()
+        self.show_frame(window, self.native_frame())
+        window.beamline.stage_tabs.setCurrentIndex(0)
+        window.resize(1050, 760)
+        # Exercise the smallest split, selected detail wrapping and both themes.
+        for theme, selected in [('light', None), ('dark', 9)]:
+            window.current_theme = theme
+            window._apply_theme()
+            view = window.beamline
+            view.injector_selected = selected
+            view.draw()
+            window.body_splitter.setSizes([1, 1000])
+            for _ in range(12):
+                self.app.processEvents()
+            view.canvas.draw()
+            self.assertLess(view.canvas.geometry().bottom(), view.hint.geometry().top())
+            self.assertTrue(view.rect().contains(view.hint.geometry()))
+            renderer = view.canvas.get_renderer()
+            labels = view.ax.texts
+            for label in labels:
+                bbox = label.get_window_extent(renderer)
+                self.assertTrue(view.ax.bbox.contains(bbox.x0, bbox.y0), label.get_text())
+                self.assertTrue(view.ax.bbox.contains(bbox.x1, bbox.y1), label.get_text())
+                self.assertFalse(any(bbox.overlaps(other.get_window_extent(renderer))
+                                     for other in labels if other is not label))
+            self.assertIn('Plane 264', [label.get_text() for label in labels])
+            if selected is not None:
+                self.assertIn(view.injector[selected].name, [label.get_text() for label in labels])
+            footer = window.screen_metrics
+            lower = footer.mapTo(window, QPoint(0, footer.height()))
+            self.assertLessEqual(lower.y(), window.height())
+            self.assertLessEqual(window.centralWidget().height(), window.height())
 
 
 if __name__ == '__main__':

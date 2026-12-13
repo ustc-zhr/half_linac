@@ -881,6 +881,9 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
         try:
             if self.beam_source_combo.currentData() == "tracking":
                 token = self.tracking_panel.submit_job()
+                self._model_state = read_runtime_state(self.runtime.vm.runtime_json)
+                self._refresh_beam_source_availability()
+                self.beam_source_status.setText(f'Submitted upstream job {token[:8]}')
                 self._notify(f"Submitted upstream job {token[:8]}")
                 return
             self.beam_source_config = apply_beam_source_config(
@@ -918,6 +921,7 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
             frame_state = frame.get("input_state") if current_session and frame.get("session") == self._session else None
             available = self.tracking_panel.refresh(state, self._observation.get("phase"),
                                                     running=self._is_running("vm"), frame_state=frame_state,
+                                                    session=self._session,
                                                     tracking_selected=self.beam_source_combo.currentData() == "tracking")
             if self.beam_source_combo.currentData() == "tracking":
                 can_apply = editable and available and self._is_running("vm")
@@ -932,8 +936,9 @@ class myWindow(WorkbenchMixin, QMainWindow, Ui_MainWindow):
                     hint = 'Tracking model unavailable. See the status above.'
                 elif not self._is_running('vm'):
                     hint = 'Start the VM to compute an upstream beam.'
-                elif self.tracking_panel.token:
-                    hint = 'Upstream job pending. Wait or cancel it above.'
+                elif self.tracking_panel.job_busy:
+                    hint = ('Upstream job pending. Wait or cancel it above.' if self.tracking_panel.token
+                            else 'Waiting for the upstream worker to finish cancelling.')
                 elif not available:
                     hint = f"Select {self.tracking_panel.config['line']} in Lattice to compute."
                 else:
