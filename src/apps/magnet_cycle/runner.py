@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import math
 import time
-from .model import DIRECT_SETPOINT, CurrentRamp, Cycle, Parameters, finite
+from .model import COMPLETE, DIRECT_SETPOINT, CurrentRamp, Cycle, Parameters, finite
 from .profile_runtime import group_magnets
 
 
@@ -101,20 +101,66 @@ def run_cycles(magnets, parameters, io, stop, report, record=lambda event: None,
 
 
 def run_to_zero(magnets, parameters, io, stop, report, record=lambda event: None):
-    def zero_ramp(magnet, setpoint, readback):
-        return CurrentRamp(magnet.low, magnet.high, setpoint, readback, parameters,
-                           time.monotonic(), [(0, 'Go to zero', 0)])
-
-    _run_ramps(magnets, parameters, io, stop, report, record, zero_ramp, check_write=True)
-    for group in group_magnets(magnets):
+    """Write zero once per supply; the hardware controls the current slew rate."""
+    groups = group_magnets(magnets)
+    errors = (RuntimeError, ValueError, OSError, *getattr(io, 'channel_errors', ()))
+    initial, deadlines, stable_since = {}, {}, {}
+    # Check the entire set before issuing the first zero command.
+    for group in groups:
         _check_stop(stop)
         magnet = group[0]
         try:
+            if not magnet.low <= 0 <= magnet.high:
+                raise ValueError('0 A is outside the current limits.')
+            io.check_write(magnet.set_pv)
             setpoint, readback = io.read(magnet)
-            if abs(setpoint) > 1e-6 or abs(readback) > parameters.tolerance:
-                raise RuntimeError("Current changed after reaching zero.")
-        except (RuntimeError, ValueError) as exc:
-            raise type(exc)(f'{magnet.name}: {exc}') from exc
+            initial[magnet.set_pv] = finite(setpoint)
+            finite(readback)
+        except errors as exc:
+            raise RuntimeError(f'{magnet.name}: {exc}') from exc
+
+    for group in groups:
+        _check_stop(stop)
+        magnet = group[0]
+        record(dict(event='zero_requested', magnet=magnet.name, pv=magnet.set_pv, value=0))
+        _check_stop(stop)
+        try:
+            io.write(magnet, 0)
+        except errors as exc:
+            raise RuntimeError(f'{magnet.name}: {exc}') from exc
+        record(dict(event='write', magnet=magnet.name, pv=magnet.set_pv, value=0))
+        deadlines[magnet.set_pv] = time.monotonic() + parameters.timeout
+        stable_since[magnet.set_pv] = None
+
+    while groups:
+        all_complete = True
+        for group in groups:
+            _check_stop(stop)
+            magnet = group[0]
+            pv = magnet.set_pv
+            try:
+                setpoint, readback = map(finite, io.read(magnet))
+                now = time.monotonic()
+                if abs(setpoint) > 1e-6:
+                    raise RuntimeError(f'Setpoint changed after writing zero: {setpoint:g} A.')
+                if abs(readback) > parameters.tolerance:
+                    stable_since[pv] = None
+                elif stable_since[pv] is None:
+                    stable_since[pv] = now
+                complete = stable_since[pv] is not None and now - stable_since[pv] >= parameters.stable
+                if not complete and now >= deadlines[pv]:
+                    raise RuntimeError(f'Zero readback timed out: {readback:g} A '
+                                       f'(tolerance ±{parameters.tolerance:g} A).')
+            except errors as exc:
+                raise RuntimeError(f'{magnet.name}: {exc}') from exc
+            all_complete = all_complete and complete
+            status = COMPLETE if complete else 'Zero sent · Waiting for readback'
+            for member in group:
+                report(member.name, initial[pv], setpoint, readback, status)
+        if all_complete:
+            break
+        stop.wait(parameters.period)
+    _check_stop(stop)
 
 
 def _check_stop(stop):

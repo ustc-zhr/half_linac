@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from half_linac.src.apps.hv_control.profile_runtime import load_hv_runtime
-from half_linac.src.apps.magnet_cycle.model import STEP_RAMP, Parameters, RampParameters, finite
+from half_linac.src.apps.magnet_cycle.model import STEP_RAMP, Parameters, ZeroParameters, finite
 from half_linac.src.apps.magnet_cycle.profile_runtime import KINDS, Magnet, group_magnets, load_magnets
 from half_linac.src.shared.machine_profile import (
     AppContext,
@@ -42,7 +42,7 @@ class RunPlan:
     timing_on: int
     hv_timeout: float
     cycle_groups: tuple[CycleGroup, ...] = ()
-    zero: RampParameters | None = None
+    zero: ZeroParameters | None = None
 
 
 @dataclass(frozen=True)
@@ -71,7 +71,7 @@ class Runtime:
                 demo = replace(magnet, low=max(magnet.low, -0.5), high=min(magnet.high, 0.5))
                 cycle = CycleGroup((demo,), Parameters(1, 4, 0.2, 0.05, 0.2, 5, 0.05, mode=STEP_RAMP))
                 return RunPlan(action, switches, 1, 2, cycle_groups=(cycle,))
-            zero = RampParameters(rate=4, tolerance=0.05, stable=0.2, timeout=5, period=0.05)
+            zero = ZeroParameters(tolerance=0.05, stable=0.2, timeout=5, period=0.05)
             return RunPlan(action, switches, 1, 2, zero=zero)
 
         workflow = self.context.profile.workflows[APP_NAME]
@@ -106,7 +106,7 @@ class Runtime:
             if not magnet.low <= 0 <= magnet.high:
                 raise MachineProfileError(f"{magnet.name}: 0 A is outside the current limits.")
         return RunPlan(action, switches, timing_on, hv_timeout,
-                       zero=_parameters(real.get("zero"), RampParameters, "zero"))
+                       zero=_parameters(real.get("zero"), ZeroParameters, "zero"))
 
 
 def load_runtime(machine_id: str, backend: str) -> Runtime:
@@ -158,9 +158,10 @@ def _number(config, key):
 
 def _parameters(raw, parameter_type, label):
     config = _mapping(raw, label)
-    values = {key: _number(config, key) for key in ("rate", "tolerance", "stable", "timeout")}
+    values = {key: _number(config, key) for key in ("tolerance", "stable", "timeout")}
     if parameter_type is Parameters:
-        values.update(cycles=config.get("cycles"), hold=_number(config, "hold"), mode=STEP_RAMP)
+        values.update(cycles=config.get("cycles"), rate=_number(config, "rate"),
+                      hold=_number(config, "hold"), mode=STEP_RAMP)
     return parameter_type(**values)
 
 

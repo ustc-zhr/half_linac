@@ -33,15 +33,14 @@ class Parameters:
 
 
 @dataclass(frozen=True)
-class RampParameters:
-    rate: float
+class ZeroParameters:
     tolerance: float
     stable: float
     timeout: float
     period: float = 0.2
 
     def __post_init__(self):
-        _validate_positive(self, ('rate', 'tolerance', 'stable', 'timeout', 'period'))
+        _validate_positive(self, ('tolerance', 'stable', 'timeout', 'period'))
         if self.timeout <= self.stable:
             raise ValueError("Timeout must exceed stable time.")
 

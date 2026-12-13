@@ -8,12 +8,12 @@ from repo_bootstrap import ensure_repo_import_path
 
 ensure_repo_import_path(__file__)
 
-from half_linac.src.apps.magnet_cycle.model import Parameters, RampParameters
+from half_linac.src.apps.magnet_cycle.model import Parameters, ZeroParameters
 from half_linac.src.apps.magnet_cycle.runner import Stopped
 from half_linac.src.apps.startup_shutdown.profile_runtime import (
     APP_NAME, SHUTDOWN, STARTUP, CycleGroup, load_runtime,
 )
-from half_linac.src.apps.startup_shutdown.workflow import RunControl, SimulatedMachineIO, Workflow
+from half_linac.src.apps.startup_shutdown.workflow import RunControl, SimulatedMachineIO, Workflow, sample_fct
 from half_linac.src.shared.machine_profile import MachineProfileError
 from half_linac.src.shared.machine_profile.control_lock import ControlLockError, MachineControlLock
 
@@ -56,7 +56,7 @@ class WorkflowTests(unittest.TestCase):
         self.events.clear()
         self.control = RunControl()
         shutdown = replace(
-            self.runtime.plan(SHUTDOWN), zero=RampParameters(10, 0.05, 0.02, 2, 0.02),
+            self.runtime.plan(SHUTDOWN), zero=ZeroParameters(0.05, 0.02, 2, 0.02),
         )
         self.run_workflow(shutdown)
         steps = [event["step"] for event in self.events if event["event"] == "step_completed"]
@@ -68,7 +68,7 @@ class WorkflowTests(unittest.TestCase):
         writes = {e["pv"] for e in self.events if e["event"] == "command_acknowledged"}
         self.assertEqual(writes, allowed)
         gates = [e["gate"] for e in self.events if e["event"] == "operator_confirmed"]
-        self.assertEqual(gates, ["fct", "valve_close"])
+        self.assertEqual(gates, ["valve_close"])
 
     def test_startup_stops_on_partial_hv_readback(self):
         plan = replace(self.runtime.plan(STARTUP), hv_timeout=0.02)
@@ -87,7 +87,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(puts.call_count, 2)
         self.assertFalse(any(e["event"] == "confirmation_requested" for e in self.events))
 
-    def test_stale_fct_reports_unknown_and_waits_for_operator(self):
+    def test_fct_is_observation_only_and_does_not_gate_shutdown(self):
         plan = self.runtime.plan(SHUTDOWN)
         original = self.io.sample
 
@@ -95,16 +95,15 @@ class WorkflowTests(unittest.TestCase):
             value = original(name)
             return replace(value, timestamp=time.time() - 100) if name == self.runtime.fct else value
 
-        def observe(kind, key, payload):
-            if kind == "telemetry" and key == "fct":
-                self.assertIn("stale", payload["error"])
-                self.assertFalse(any(e.get("step") == "hv_off" for e in self.events))
-                self.assertTrue(self.control.confirm("fct"))
-            if kind == "confirm" and key == "valve_close":
-                self.control.confirm(key)
-
         with patch.object(self.io, "sample", side_effect=sample):
-            self.run_workflow(plan, observe)
+            self.assertIn("stale", sample_fct(self.io, self.runtime.fct)["error"])
+            self.run_workflow(plan)
+        gates = [e["gate"] for e in self.events if e["event"] == "confirmation_requested"]
+        self.assertEqual(gates, ["valve_close"])
+        self.io.signals[self.runtime.fct] = 123
+        self.assertEqual(sample_fct(self.io, self.runtime.fct)["value"], 123)
+        with patch.object(self.io, "sample", side_effect=RuntimeError("Disconnected")):
+            self.assertEqual(sample_fct(self.io, self.runtime.fct), {"error": "Disconnected"})
 
     def test_cancel_at_valve_prevents_cycle_and_timing_writes(self):
         def cancel(kind, key, payload):
@@ -134,7 +133,7 @@ class WorkflowTests(unittest.TestCase):
 
     def test_zero_tracking_failure_keeps_valve_pending(self):
         plan = replace(
-            self.runtime.plan(SHUTDOWN), zero=RampParameters(10, 0.01, 0.01, 0.04, 0.02),
+            self.runtime.plan(SHUTDOWN), zero=ZeroParameters(0.01, 0.01, 0.04, 0.02),
         )
         magnet = self.runtime.magnets[0]
         self.io.values[magnet.set_pv] = 0.5
@@ -147,11 +146,11 @@ class WorkflowTests(unittest.TestCase):
             return original(target)
 
         with patch.object(self.io, "read", side_effect=read):
-            with self.assertRaisesRegex(RuntimeError, "Readback tracking"):
+            with self.assertRaisesRegex(RuntimeError, "Zero readback timed out"):
                 self.run_workflow(plan)
         self.assertFalse(any(e.get("step") == "valve_close" for e in self.events))
 
-    def test_zero_checks_all_write_permissions_before_ramping(self):
+    def test_zero_checks_all_write_permissions_before_writing(self):
         first, last = self.runtime.magnets[0], self.runtime.magnets[-1]
         self.io.values[first.set_pv] = 0.5
         self.io.readbacks[first.set_pv] = 0.5
@@ -167,6 +166,67 @@ class WorkflowTests(unittest.TestCase):
                 self.run_workflow(self.runtime.plan(SHUTDOWN))
         write.assert_not_called()
         self.assertEqual(self.io.values[first.set_pv], 0.5)
+
+    def test_zero_writes_once_per_supply_before_waiting_for_readbacks(self):
+        first = self.runtime.magnets[0]
+        alias = replace(first, name="Shared supply alias")
+        self.runtime = replace(self.runtime, magnets=(*self.runtime.magnets, alias))
+        supplies = {m.set_pv for m in self.runtime.magnets}
+        for magnet in self.runtime.magnets:
+            self.io.values[magnet.set_pv] = min(magnet.high, 0.5)
+            # Zeroing must also work while hardware is still approaching a prior target.
+            self.io.readbacks[magnet.set_pv] = 0
+        writes = []
+        original_write, original_read = self.io.write, self.io.read
+
+        def write(magnet, value):
+            writes.append((magnet.set_pv, value))
+            original_write(magnet, value)
+
+        def read(magnet):
+            if writes:
+                self.assertEqual(len(writes), len(supplies))
+            return original_read(magnet)
+
+        with patch.object(self.io, "write", side_effect=write), patch.object(self.io, "read", side_effect=read):
+            self.run_workflow(self.runtime.plan(SHUTDOWN))
+        self.assertCountEqual(writes, [(pv, 0) for pv in supplies])
+
+    def test_cancel_after_first_zero_stops_remaining_writes(self):
+        original = self.io.write
+
+        def write(magnet, value):
+            original(magnet, value)
+            self.control.cancel()
+
+        with patch.object(self.io, "write", side_effect=write) as writes:
+            with self.assertRaises(Stopped):
+                self.run_workflow(self.runtime.plan(SHUTDOWN))
+        self.assertEqual(writes.call_count, 1)
+        self.assertEqual(writes.call_args.args[1], 0)
+        self.assertFalse(any(e.get("step") == "valve_close" for e in self.events))
+
+    def test_zero_write_failure_names_supply_and_prevents_valve_step(self):
+        first = self.runtime.magnets[0]
+        with patch.object(self.io, "write", side_effect=RuntimeError("Write failed")) as writes:
+            with self.assertRaisesRegex(RuntimeError, first.name + ": Write failed"):
+                self.run_workflow(self.runtime.plan(SHUTDOWN))
+        self.assertEqual(writes.call_count, 1)
+        self.assertFalse(any(e.get("step") == "valve_close" for e in self.events))
+
+    def test_zero_detects_setpoint_changed_by_another_client(self):
+        first = self.runtime.magnets[0]
+        original = self.io.write
+
+        def write(magnet, value):
+            original(magnet, value)
+            if magnet == first:
+                self.io.values[magnet.set_pv] = 0.1
+
+        with patch.object(self.io, "write", side_effect=write):
+            with self.assertRaisesRegex(RuntimeError, first.name + ": Setpoint changed"):
+                self.run_workflow(self.runtime.plan(SHUTDOWN))
+        self.assertFalse(any(e.get("step") == "valve_close" for e in self.events))
 
     def test_real_is_fail_closed_and_only_half_is_supported(self):
         runtime = load_runtime("half", "real")
@@ -188,11 +248,11 @@ class WorkflowTests(unittest.TestCase):
         settings["real"] = {
             "shutdown_enabled": True, "gun_hv_on_command": 1, "gun_hv_on_readback": 1,
             "timing_on_command": 1, "hv_timeout_s": 10,
-            "zero": {"rate": 1, "tolerance": 0.05, "stable": 1, "timeout": 30},
+            "zero": {"tolerance": 0.05, "stable": 1, "timeout": 30},
         }
         profile = replace(profile, workflows={**profile.workflows, APP_NAME: settings})
         runtime = replace(runtime, context=replace(runtime.context, profile=profile))
-        self.assertEqual(runtime.plan(SHUTDOWN).zero.rate, 1)
+        self.assertEqual(runtime.plan(SHUTDOWN).zero, ZeroParameters(0.05, 1, 30))
         with self.assertRaisesRegex(MachineProfileError, "disabled pending commissioning"):
             runtime.plan(STARTUP)
         settings.pop("write_control")

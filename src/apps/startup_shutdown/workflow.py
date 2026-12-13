@@ -19,6 +19,19 @@ class Sample:
     timestamp: float | None
 
 
+def sample_fct(io, name):
+    """Return an observation, never a beam-permit decision."""
+    try:
+        sample = io.sample(name)
+        finite(sample.value)
+        timestamp = sample.timestamp
+        if timestamp is None or not math.isfinite(timestamp) or not 0 <= time.time() - timestamp <= 5:
+            raise RuntimeError("FCT data timestamp is missing or stale.")
+        return asdict(sample)
+    except (RuntimeError, ValueError, TypeError, OSError, *getattr(io, "channel_errors", ())) as exc:
+        return {"error": str(exc)}
+
+
 class EpicsMachineIO(EpicsIO):
     def sample(self, name):
         pv = self.pv(name)
@@ -120,7 +133,6 @@ class Workflow:
         self.update = update
         self.record = record
         self.step = None
-        self.last_fct = {}
 
     def run(self):
         with self._lock(f"{self.runtime.context.control_backend.name}_{APP_NAME}"):
@@ -158,8 +170,7 @@ class Workflow:
     def _shutdown(self):
         self._begin("timing_off")
         self._set_timing(False)
-        self._confirm("fct", "OFF command sent. Check FCT for no beam, then confirm.", self._sample_fct)
-        self._complete("OFF command sent. Operator confirmed no beam on FCT.")
+        self._complete("OFF command sent. Timing has no independent readback.")
 
         self._begin("hv_off")
         self._set_hv(False)
@@ -198,8 +209,6 @@ class Workflow:
         )
         self.control.check()
         event = {"event": "operator_confirmed", "step": self.step, "gate": gate}
-        if gate == "fct":
-            event["fct_on_screen"] = self.last_fct
         self.record(event)
 
     def _binary_value(self, name):
@@ -287,17 +296,6 @@ class Workflow:
                 self.record({"event": "voltage_unavailable", "step": self.step, "pv": name, "detail": str(exc)})
         self.update("telemetry", "voltage", f"Set {values[0]} · Readback {values[1]}")
 
-    def _sample_fct(self):
-        try:
-            sample = self.io.sample(self.runtime.fct)
-            timestamp = sample.timestamp
-            if timestamp is None or not math.isfinite(timestamp) or not 0 <= time.time() - timestamp <= 5:
-                raise RuntimeError("FCT data timestamp is missing or stale.")
-            self.last_fct = asdict(sample)
-        except (RuntimeError, ValueError, TypeError) as exc:
-            self.last_fct = {"error": str(exc)}
-        self.update("telemetry", "fct", self.last_fct)
-
     def _cycle_magnets(self):
         with self._lock(f"{self.runtime.context.control_backend.name}_magnet_cycle"):
             groups = self.plan.cycle_groups
@@ -326,9 +324,12 @@ class Workflow:
         def report(name, initial, setting, readback, status):
             nonlocal last_update
             if status == COMPLETE:
+                if name not in completed:
+                    self.record({"event": "current_verified", "step": self.step, "device": name,
+                                 "value": setting, "readback": readback})
                 completed.add(name)
-                self.record({"event": "current_verified", "step": self.step, "device": name,
-                             "value": setting, "readback": readback})
+            else:
+                completed.discard(name)
             now = time.monotonic()
             if now - last_update >= 0.25 or len(completed) == count:
                 last_update = now

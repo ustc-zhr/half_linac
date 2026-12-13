@@ -249,14 +249,28 @@ def _check_startup_shutdown(window) -> None:
             try:
                 for action, gates in (
                     (STARTUP, ("valve_open", "timing_on")),
-                    (SHUTDOWN, ("fct", "valve_close")),
+                    (SHUTDOWN, ("valve_close",)),
                 ):
                     dialog.workflow_buttons[action].click()
-                    if dialog.busy or dialog.fct_panel.isVisible() != (action == SHUTDOWN):
+                    if dialog.busy or dialog.fct_label.isVisible() != (action == SHUTDOWN):
                         raise AssertionError("Selecting a workflow should preview its steps and signals.")
+                    if action == SHUTDOWN:
+                        wait_until(lambda: dialog.fct_observation is not None, "FCT observation")
+                        if dialog.fct_label.parentWidget() is not dialog.step_rows["timing_off"][0]:
+                            raise AssertionError("FCT readback must appear inside the timing OFF step.")
+                        for _ in range(2):
+                            window._toggle_theme()
+                            QTest.qWait(20)
+                            if dialog.fct_label.geometry().right() >= dialog.step_rows["timing_off"][1].geometry().left():
+                                raise AssertionError("FCT readback overlaps the timing step status.")
+                        with patch.object(window.process_manager, "start_process", return_value=None) as launch:
+                            dialog.app_buttons["magnet_cycle"].click()
+                            if launch.call_args.kwargs["key"] != "magnet_cycle":
+                                raise AssertionError("Open Magnets did not use the existing launcher entry.")
                     dialog.run_button.click()
                     if (window.runtime_selector.isEnabled() or dialog.run_button.isVisible()
-                            or any(button.isEnabled() for button in dialog.workflow_buttons.values())):
+                            or any(button.isEnabled() for button in dialog.workflow_buttons.values())
+                            or any(button.isEnabled() for button in dialog.app_buttons.values())):
                         raise AssertionError("Machine Start/Stop should lock workflow and runtime selection while busy.")
                     for gate in gates:
                         wait_until(lambda: dialog.pending_gate == gate, gate)
@@ -277,19 +291,22 @@ def _check_startup_shutdown(window) -> None:
                     dialog.cancel_button.click()
                     wait_until(lambda: not dialog.busy, "cancellation")
     dialog.close()
+    if dialog.fct_monitor is not None:
+        raise AssertionError("Closing the workflow window must stop its FCT monitor.")
 
     window._apply_runtime_selection("half", "real")
     window.startup_shutdown_button.click()
     real_dialog = window.startup_shutdown_window
     if real_dialog is None:
         raise AssertionError("HALF real launcher did not show workflow previews.")
-    for action in (STARTUP, SHUTDOWN):
-        real_dialog.workflow_buttons[action].click()
-        if (real_dialog.run_button.isEnabled() or real_dialog.busy
-                or real_dialog.step_stack.currentWidget() is not real_dialog.step_pages[action]
-                or "disabled pending commissioning" not in real_dialog.message.text()):
-            raise AssertionError(f"The real {action} preview did not keep writes disabled.")
-    real_dialog.close()
+    with patch("half_linac.src.apps.startup_shutdown.window.FctMonitor.run", return_value=None):
+        for action in (STARTUP, SHUTDOWN):
+            real_dialog.workflow_buttons[action].click()
+            if (real_dialog.run_button.isEnabled() or real_dialog.busy
+                    or real_dialog.step_stack.currentWidget() is not real_dialog.step_pages[action]
+                    or "disabled pending commissioning" not in real_dialog.message.text()):
+                raise AssertionError(f"The real {action} preview did not keep writes disabled.")
+        real_dialog.close()
 
 
 def _run_child(app_name: str) -> None:

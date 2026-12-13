@@ -8,11 +8,24 @@ workflows in memory. The real backend shows its commissioning status.
 **Copy Log Path** copies the path to the run's command, readback and confirmation
 record under `runtime/half/<backend>/runs/<run>/events.jsonl`.
 
-Operate valve 1 in the existing vacuum controls and confirm its position in the
-workflow. During shutdown, use FCT1 or the original FCT display to confirm no beam.
-The window shows the electron gun timing command separately from this observation.
-FCT1 data older than five seconds is shown as unknown.
-Cancel stops further commands and leaves already applied settings in place.
+## Shutdown SOP
+
+1. Send the electron gun timing OFF command. FCT1 current is displayed live in
+   the same step row for observation only, without a threshold or confirmation
+   gate. Missing or older-than-five-second data is shown as unavailable. The
+   command has no independent timing readback and does not prove absence of beam.
+2. Switch off the modulators' HV enables and electron gun HV directly, and verify
+   their switch readbacks. Modulator main enables and voltage setpoints are unchanged.
+3. Write **0 A directly** to every magnet current setpoint derived from the machine
+   profile, once per shared supply. The power supplies control the slew rate;
+   there are no software ramp steps or speed settings. Wait for zero setpoints
+   and stable current readbacks within the configured tolerance.
+4. Close valve 1 in the existing vacuum controls, then confirm it is fully closed.
+
+The HV and magnet steps provide links to their existing applications for details
+and troubleshooting when the workflow is idle. Failures identify the affected
+device. Cancel stops further commands and leaves already applied settings in place;
+power supplies may continue towards their last commanded current.
 
 ## Real commissioning
 
@@ -30,9 +43,10 @@ acceptance procedure before enabling either direction.
   `low` and `high`, or explicitly select `use_machine_limits` after
   verifying those endpoints. Set `parameters` with `cycles`, `rate`, `hold`,
   `tolerance`, `stable` and `timeout`. Units are A/s, A and seconds.
-- For shutdown, populate `real.zero` with `rate`, `tolerance`, `stable` and
-  `timeout`, approved for the full magnet set. The app derives targets from
-  the machine profile and verifies the setpoints and current readbacks at zero.
+- For shutdown, populate `real.zero` with `tolerance` (A), `stable` (seconds) and
+  `timeout` (seconds), approved for the full magnet set. No `rate` is required.
+  The app derives targets from the machine profile and verifies the setpoints
+  and current readbacks at zero.
 
 The machine configuration controls activation through `write_control.real` and
 the corresponding `real.startup_enabled` or `real.shutdown_enabled` flag.

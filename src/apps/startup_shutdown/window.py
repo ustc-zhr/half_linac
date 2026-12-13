@@ -3,10 +3,11 @@ from __future__ import annotations
 from datetime import datetime
 import json
 from pathlib import Path
+from threading import Event
 import time
 from uuid import uuid4
 
-from PyQt5.QtCore import Qt, QThread, pyqtSignal
+from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
     QApplication, QButtonGroup, QDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QMessageBox, QPushButton, QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout,
@@ -17,7 +18,7 @@ from half_linac.src.apps.magnet_cycle.runner import Stopped
 from half_linac.src.shared.machine_profile import new_app_run_dir
 
 from .profile_runtime import SHUTDOWN, STARTUP
-from .workflow import EpicsMachineIO, RunControl, SimulatedMachineIO, Workflow
+from .workflow import EpicsMachineIO, RunControl, SimulatedMachineIO, Workflow, sample_fct
 
 
 STEPS = {
@@ -30,7 +31,7 @@ STEPS = {
     SHUTDOWN: (
         ("timing_off", "Disable electron gun timing"),
         ("hv_off", "Turn off high voltage"),
-        ("zero", "Ramp magnets to zero"),
+        ("zero", "Set all magnet currents to zero"),
         ("valve_close", "Close vacuum valve 1"),
     ),
 }
@@ -39,7 +40,6 @@ CONFIRMATIONS = {
     "valve_open": "Valve is open",
     "valve_close": "Valve is closed",
     "timing_on": "Enable gun timing",
-    "fct": "Confirm no beam on FCT",
 }
 
 ACTIONS = {
@@ -51,8 +51,30 @@ STEP_NOTES = {
     "valve_open": "Manual",
     "valve_close": "Manual",
     "timing_on": "Confirm",
-    "timing_off": "FCT check",
 }
+
+
+class FctMonitor(QThread):
+    observation = pyqtSignal(object)
+
+    def __init__(self, runtime, simulator, parent):
+        super().__init__(parent)
+        self.runtime = runtime
+        self.simulator = simulator
+        self.stop = Event()
+
+    def run(self):
+        io = None
+        try:
+            io = self.simulator if self.runtime.simulated else EpicsMachineIO()
+            while not self.stop.is_set():
+                self.observation.emit(sample_fct(io, self.runtime.fct))
+                self.stop.wait(0.5)
+        except Exception as exc:
+            self.observation.emit({"error": str(exc)})
+        finally:
+            if io is not None and not self.runtime.simulated:
+                io.close()
 
 
 class Worker(QThread):
@@ -105,11 +127,14 @@ class Worker(QThread):
 
 class StartupShutdownWindow(QDialog):
     busy_changed = pyqtSignal(bool)
+    open_app_requested = pyqtSignal(str)
 
     def __init__(self, runtime, palette, parent=None):
         super().__init__(parent)
         self.runtime = runtime
         self.worker = None
+        self.fct_monitor = None
+        self.fct_observation = None
         self.pending_gate = None
         self.pending_step = None
         self.last_runs = {}
@@ -126,6 +151,10 @@ class StartupShutdownWindow(QDialog):
         self.setModal(False)
         self.setObjectName("startupShutdown")
         self._build_ui()
+        self.fct_expiry_timer = QTimer(self)
+        self.fct_expiry_timer.setInterval(500)
+        self.fct_expiry_timer.timeout.connect(self._refresh_fct_label)
+        self.fct_expiry_timer.start()
         self.ensurePolished()
         self.apply_theme(palette)
         self.resize(600, self.sizeHint().height())
@@ -175,6 +204,7 @@ class StartupShutdownWindow(QDialog):
         self.step_stack = QStackedWidget(steps_panel)
         self.step_pages = {}
         self.step_rows = {}
+        self.app_buttons = {}
         for action, steps in STEPS.items():
             page = QWidget(self.step_stack)
             rows = QVBoxLayout(page)
@@ -201,8 +231,21 @@ class StartupShutdownWindow(QDialog):
                 detail.hide()
                 grid.addWidget(number, 0, 0, Qt.AlignTop)
                 grid.addWidget(name, 0, 1)
-                grid.addWidget(state, 0, 2, Qt.AlignRight)
-                grid.addWidget(detail, 1, 1, 1, 2)
+                grid.addWidget(state, 0, 3, Qt.AlignRight)
+                grid.addWidget(detail, 1, 1, 1, 3)
+                if key == "timing_off":
+                    self.fct_label = QLabel("FCT1: Awaiting data", row)
+                    self.fct_label.setTextFormat(Qt.PlainText)
+                    grid.addWidget(self.fct_label, 0, 2)
+                elif key in ("hv_off", "zero"):
+                    app, text = (("hv_control", "Open HV") if key == "hv_off"
+                                 else ("magnet_cycle", "Open Magnets"))
+                    button = QToolButton(row)
+                    button.setProperty("workflowLink", True)
+                    button.setText(text)
+                    button.clicked.connect(lambda _checked, target=app: self.open_app_requested.emit(target))
+                    grid.addWidget(button, 0, 2)
+                    self.app_buttons[app] = button
                 rows.addWidget(row)
                 self.step_rows[key] = (row, state, detail)
             rows.addStretch()
@@ -219,7 +262,6 @@ class StartupShutdownWindow(QDialog):
         for name, title, value in (
             ("gun", "Electron Gun HV", "Set — · Readback —"),
             ("timing", "Gun Timing", "Actual state unknown"),
-            ("fct", "FCT1", "Awaiting data"),
         ):
             panel = QWidget(signals_panel)
             column = QVBoxLayout(panel)
@@ -235,8 +277,6 @@ class StartupShutdownWindow(QDialog):
             column.addWidget(label, 1)
             signals.addWidget(panel, 1)
             setattr(self, f"{name}_label", label)
-            if name == "fct":
-                self.fct_panel = panel
         layout.addWidget(signals_panel)
 
         actions = QHBoxLayout()
@@ -337,11 +377,12 @@ class StartupShutdownWindow(QDialog):
             }}
             QPushButton:hover:enabled {{ background: {palette['button_hover_bg']}; }}
             QPushButton:pressed:enabled {{ background: {palette['button_pressed_bg']}; }}
-            QToolButton#startStopLog {{
+            QToolButton#startStopLog, QToolButton[workflowLink="true"] {{
                 background: transparent; border: 1px solid transparent; border-radius: 5px;
                 color: {palette['metric_active_fg']}; font-size: 11px; padding: 4px;
             }}
-            QToolButton#startStopLog:hover {{ background: {palette['button_hover_bg']}; }}
+            QToolButton#startStopLog:hover, QToolButton[workflowLink="true"]:hover {{ background: {palette['button_hover_bg']}; }}
+            QToolButton[workflowLink="true"]:disabled {{ color: {palette['button_disabled_fg']}; }}
             QPushButton:focus, QToolButton#startStopLog:focus {{ border-color: {palette['metric_smoke_fg']}; }}
         """)
 
@@ -359,7 +400,7 @@ class StartupShutdownWindow(QDialog):
         self.action = action
         self.workflow_buttons[action].setChecked(True)
         self.step_stack.setCurrentWidget(self.step_pages[action])
-        self.fct_panel.setVisible(action == SHUTDOWN)
+        self._sync_fct_monitor()
         self.run_button.setText(ACTIONS[action][1])
         self.run_button.setEnabled(action in self.plans)
         self.run_button.setToolTip(self.blocked.get(action, ""))
@@ -368,6 +409,58 @@ class StartupShutdownWindow(QDialog):
     def _set_message(self, text, tone="neutral"):
         self.message.setText(text)
         self._set_tone(self.message, tone)
+
+    def _sync_fct_monitor(self):
+        if not self.isVisible() or self.action != SHUTDOWN:
+            self._stop_fct_monitor()
+        elif self.fct_monitor is None:
+            self.fct_observation = None
+            self._refresh_fct_label()
+            monitor = FctMonitor(self.runtime, self.simulator, self)
+            monitor.observation.connect(
+                lambda payload: self._on_fct_observation(monitor, payload))
+            self.fct_monitor = monitor
+            monitor.start()
+
+    def _stop_fct_monitor(self):
+        monitor, self.fct_monitor = self.fct_monitor, None
+        if monitor is not None:
+            monitor.stop.set()
+            monitor.wait()
+            monitor.deleteLater()
+
+    def _on_fct_observation(self, monitor, payload):
+        if monitor is self.fct_monitor:
+            self.fct_observation = payload
+            self._refresh_fct_label()
+
+    def _refresh_fct_label(self):
+        payload = self.fct_observation
+        if payload is None:
+            self.fct_label.setText("FCT1: Awaiting data")
+            self.fct_label.setToolTip("")
+            self._set_tone(self.fct_label, "neutral")
+            return
+        error = payload.get("error")
+        if not error and not 0 <= time.time() - payload["timestamp"] <= 5:
+            error = "FCT data timestamp is stale."
+        if error:
+            self.fct_label.setText("FCT1: Unavailable")
+            self.fct_label.setToolTip(error)
+            self._set_tone(self.fct_label, "warning")
+        else:
+            timestamp = datetime.fromtimestamp(payload["timestamp"]).strftime("%H:%M:%S")
+            self.fct_label.setText(f"FCT1: {payload['value']:g}")
+            self.fct_label.setToolTip(f"Updated {timestamp}")
+            self._set_tone(self.fct_label, "neutral")
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_fct_monitor()
+
+    def hideEvent(self, event):
+        self._stop_fct_monitor()
+        super().hideEvent(event)
 
     def _restore_footer(self):
         reason = self.blocked.get(self.action, "")
@@ -394,7 +487,7 @@ class StartupShutdownWindow(QDialog):
                 magnet_count = sum(len(group.magnets) for group in plan.cycle_groups)
                 magnet_summary = f"Cycle {magnet_count} magnets using the daily preset."
             else:
-                magnet_summary = f"Ramp {len(self.runtime.magnets)} magnets to zero."
+                magnet_summary = f"Set {len(self.runtime.magnets)} magnet currents directly to 0 A."
             modulator_count = len(self.runtime.modulators)
             answer = QMessageBox.question(
                 self, title,
@@ -407,10 +500,6 @@ class StartupShutdownWindow(QDialog):
                 return
         for key, _ in STEPS[action]:
             self._show_step(key, "Pending", "")
-        if action == SHUTDOWN:
-            self.fct_label.setText("Awaiting data")
-            self.fct_label.setToolTip("")
-            self._set_tone(self.fct_label, "neutral")
         self._set_message(f"{ACTIONS[action][0]} in progress")
         self.log_button.hide()
         self.run_button.setEnabled(False)
@@ -421,6 +510,8 @@ class StartupShutdownWindow(QDialog):
         worker.outcome.connect(self._on_outcome)
         worker.finished.connect(self._worker_finished)
         for button in self.workflow_buttons.values():
+            button.setEnabled(False)
+        for button in self.app_buttons.values():
             button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.cancel_button.show()
@@ -445,16 +536,6 @@ class StartupShutdownWindow(QDialog):
             self.gun_label.setText(payload)
         elif key == "timing":
             self.timing_label.setText(payload)
-        elif key == "fct":
-            if "error" in payload:
-                self.fct_label.setText("Unknown · Check original display")
-                self.fct_label.setToolTip(payload["error"])
-                self._set_tone(self.fct_label, "warning")
-            else:
-                timestamp = datetime.fromtimestamp(payload["timestamp"]).strftime("%H:%M:%S")
-                self.fct_label.setText(f"{payload['value']:g} · Updated {timestamp}")
-                self.fct_label.setToolTip("")
-                self._set_tone(self.fct_label, "neutral")
 
     def _show_step(self, step, state, detail):
         row, state_label, detail_label = self.step_rows[step]
@@ -506,6 +587,8 @@ class StartupShutdownWindow(QDialog):
         self.run_button.setEnabled(self.action in self.plans)
         self.run_button.show()
         for button in self.workflow_buttons.values():
+            button.setEnabled(True)
+        for button in self.app_buttons.values():
             button.setEnabled(True)
         self.busy_changed.emit(False)
 

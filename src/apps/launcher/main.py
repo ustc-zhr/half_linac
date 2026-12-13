@@ -1939,6 +1939,7 @@ class myWindow(QMainWindow, Ui_MainWindow):
             palette = DARK_THEME if self.current_theme == "dark" else LIGHT_THEME
             self.startup_shutdown_window = StartupShutdownWindow(runtime, palette, self)
             self.startup_shutdown_window.busy_changed.connect(self.runtime_selector.setDisabled)
+            self.startup_shutdown_window.open_app_requested.connect(self._launch_app)
         self.startup_shutdown_window.show()
         self.startup_shutdown_window.raise_()
         self.startup_shutdown_window.activateWindow()
