@@ -15,7 +15,7 @@ V1 提供两种只读操作。**单次捕获**记录一个真机工作点，用�
 | --- | --- | --- |
 | 枪和发射 | 把热阴极 DC 枪电压映射到枪场幅度。区分阴极发射电荷、时间分布和下游测量的电荷。缺少直接测量的发射分布可采用有来源的固定分布 | 记录电压极性、单位、参考幅度和分布来源。逐项标出由真机驱动的参数和固定假设 |
 | RF | 将预聚束器、主聚束器及 L01A/L01B 的可用幅相读回映射到对应 IMPACT‑T 卡。记录名义参考、相位零点及相对幅相的换算 | 保留 KLY1/LLRF01 公共源与各段相对读数的关系，避免将同一变化施加两次。无法确定参考的读数标为仅监视 |
-| 螺线管 | 读取五路轴上峰值 B 设定（G），乘以 10⁻⁴ 并按束线方向缩放各自的二维场型，再叠加 Br、Bz。现场程序负责从 B 换算电源电流 | 两份原始场型与五个名义中心已复现 P0 总场。现场需补齐 B 设定 PV 全名和束线坐标下的场方向。峰值、单位和转换见下节。[现有励磁数据](../../configs/machines/half/calibrations/solenoids.json) |
+| 螺线管 | 读取五路轴上峰值 B 设定（G），乘以 10⁻⁴ 并按束线方向缩放各自的二维场型，再叠加 Br、Bz。现场程序负责从 B 换算电源电流 | 两份原始场型与五个名义中心已复现 P0 总场。现场核对各线圈的 B 设定值及其沿束流 +z 的方向。峰值、单位和转换见下节。[现有励磁数据](../../configs/machines/half/calibrations/solenoids.json) |
 | 上下游交接 | 沿用原生过面 `z = 9.2994809 m`、已有选窗和六维粒子契约，记录电荷、时钟和参考动量。末端 RF 后的 100 mm 已计入上游，额外漂移采用名义 0 mm | 校验送入 ELEGANT 的粒子与本次 IMPACT‑T 输出匹配，并保留实物基准待核的说明。[交接定义](IMPACT_ELEGANT_DIGITAL_SHADOW_HANDOFF_20261119.md) |
 | 下游四极铁 | 按实际格架和机器 profile 推导所需元件。当前有 63 个独立的 `K1_total` 真机映射，用 m⁻² 写入 ELEGANT 的对应 `K1` | 核对读回或派生量的含义、单位、极性、更新时间与最终格架。其余沿用的名义格架参数列为固定输入 |
 | 真机诊断 | 可选记录屏幕标量、原图或电荷，附采集时间、来源和宽度定义 | 测量缺失时仍可出模型结果。时间或宽度定义不匹配时分列展示，残差留空 |
@@ -86,7 +86,7 @@ python3 scripts/run_digital_shadow.py prepare-solenoids --currents runs/solenoid
 
 在 **Offline particle model → Coupled → Full-line snapshot · gun HV and solenoid B** 选择快照文件，点击 **Prepare inputs** 检查输入，或点击 **Run coupled model** 跟踪。导入归档的 `request.json` 可恢复快照和采集证据路径。GUI 的 **Capture real and run** 在五路现场映射齐备后可用，单击后在同一读取窗口采集枪压、五路 B 设定和格架需要的 63 项 K1_total，共 69 项。枪压和四极铁的来源是读回，磁场的来源是设定值；RF 与发射分布使用 P0。每路保存 IOC 源时间、接收时间、质量和单位。窗口是有界的顺序或并批采集，未建立共同脉冲的对应关系。
 
-现场在 HALF 的 `apps/digital_shadow.json` 填写 `solenoid_field_setpoints` 的五项 `pv` 和 `direction`。若 B 已含沿束流 +z 的符号，方向填 `"signed_z"`；若界面显示非负幅值，填整数 `1` 或 `-1`。B 通道须提供 G 或 Gauss 工程单位。五路 PV 全名和方向目前留空。错误映射、缺项、告警或单位冲突会使本次作业失败；采集到的快照与失败原因可在归档检查。[HALF 配置](../../configs/machines/half/apps/digital_shadow.json)
+枪压读回取自 `HALF:EG:HV:voltage:ai`（kV）。五路磁场只有设定值，采集器读取 `IN:MG:L002:<线圈>:B:ao`，其中线圈为 `SS01`、`SS02`、`SM01`、`SL01-1` 和 `SL01-2`。B 通道须提供 G 或 Gauss 工程单位。五路磁场方向待现场确认。配置中的 `direction` 指定峰值怎样换算到束流坐标系。带符号的轴向场用 `"signed_z"`，非负幅值用整数 `1` 或 `-1` 指定方向。[HALF 配置](../../configs/machines/half/apps/digital_shadow.json)
 
 在 HALF Python 环境中运行下列命令。示例从环境变量 `HALF_IMPACT_BENCHMARK` 和 `HALF_IMPACT_LIB_DIR` 获取 P0 算例与运行库目录，也可给 `example` 和 `run-coupled-real` 传入 `--impact-benchmark-dir`、`--impact-library-dir`。
 
@@ -100,7 +100,7 @@ python3 scripts/run_digital_shadow.py run-model --request runs/coupled-example/r
 
 现场单次入口为 `python3 scripts/run_digital_shadow.py run-coupled-real --connect-real --output-root runs/coupled-real`。下游 Follow 继续使用 VM 或模拟真机入口，真机 Follow 留待取得单次归档后的下一阶段。[GUI 操作](DIGITAL_SHADOW_GUI.md)
 
-2026-12-04 完成离线验收。隔离的本机 IOC 在一次采集中返回了全部 69 项。用合成快照逐项扰动时，枪压仅改变 P0 枪输入卡，QT02 仅改变格架中的 QT02。五路 B 各自增加 1 G 后，整张 Br、Bz 差场与单线圈预期差场的最大绝对差均小于 10⁻¹⁰ T。用 800 个宏粒子和 16 × 16 × 16 的 PIC 网格运行实际 IMPACT‑T 和 ELEGANT，再用同一归档重复运行，交接束流统计和 13 个屏幕的 26 个横纵 RMS 逐项相同。生产 P0 采用 40,000 个宏粒子，本轮全线重放使用了较小的算例。现场验收仍需五路映射及一份真机归档。[采集回归测试](../../tests/test_digital_shadow_coupled_capture.py)
+2026-12-04 完成离线验收。隔离的本机 IOC 在一次采集中返回了全部 69 项。用合成快照逐项扰动时，枪压仅改变 P0 枪输入卡，QT02 仅改变格架中的 QT02。五路 B 各自增加 1 G 后，整张 Br、Bz 差场与单线圈预期差场的最大绝对差均小于 10⁻¹⁰ T。用 800 个宏粒子和 16 × 16 × 16 的 PIC 网格运行实际 IMPACT‑T 和 ELEGANT，再用同一归档重复运行，交接束流统计和 13 个屏幕的 26 个横纵 RMS 逐项相同。生产 P0 采用 40,000 个宏粒子，本轮全线重放使用了较小的算例。现场验收仍需用一份真机归档核对五路磁场及其方向。[采集回归测试](../../tests/test_digital_shadow_coupled_capture.py)
 
 | 顺序 | 交付物 | 通过条件 |
 | --- | --- | --- |

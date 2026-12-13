@@ -33,6 +33,15 @@ def edited(snapshot, evidence, key, **kwargs):
     return updated, {**evidence, "snapshot_hash": digest(snapshot_to_dict(updated))}
 
 
+def test_half_injector_capture_uses_solenoid_setpoints_and_gun_readback():
+    mapping = capture.site_field_mapping()
+    assert {name: spec["pv"] for name, spec in mapping.items()} == {
+        name: f"IN:MG:L002:{name}:B:ao" for name in ("SS01", "SS02", "SM01", "SL01-1", "SL01-2")
+    }
+    gun = load_model_context("half").profile.get_element("EGUN_HV")
+    assert gun.channels["voltage_readback"]["real"] == "HALF:EG:HV:voltage:ai"
+
+
 def test_capture_is_one_synthetic_window_and_direction_applies_once(full_line, monkeypatch):
     context, state, snapshot, evidence = full_line
     monkeypatch.setattr("epics.PV", lambda *args, **kwargs: pytest.fail("offline replay read a PV"))
