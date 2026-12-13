@@ -872,7 +872,7 @@ def _validate_bpm_dispersion_workflow(
         profile,
         workflow.get("safety"),
         backends,
-        pending=not ready and not write_backends,
+        pending=not ready,
     )
 
     recording = _mapping(profile, workflow.get("recording"), "recording")
@@ -899,7 +899,9 @@ def _validate_bpm_dispersion_workflow(
     _text(profile, group.get("id"), "control_groups[0].id")
     _text(profile, group.get("label"), "control_groups[0].label")
     _number(profile, group.get("loop_gain"), "control_groups[0].loop_gain", positive=True)
-    pending = not ready and not write_backends
+    # Manual commissioning writes do not require an automatic-loop calibration.
+    # The runtime still blocks feedback until calibration.ready is true.
+    pending = not ready
     _number(profile, group.get("max_knob_step"), "control_groups[0].max_knob_step", positive=not pending, nonnegative=True)
     _number(profile, group.get("deadband", 0), "control_groups[0].deadband", nonnegative=True)
     if ready:
@@ -926,7 +928,7 @@ def _validate_bpm_dispersion_workflow(
     session_limit = _number(profile, actuator.get("max_session_delta"), "control actuator max_session_delta", positive=not pending, nonnegative=True)
     if session_limit < max_step:
         _fail(profile, "control actuator session limit must be at least one step")
-    _number(profile, actuator.get("verify_tolerance"), "control actuator verify_tolerance", positive=not pending, nonnegative=True)
+    _number(profile, actuator.get("verify_tolerance"), "control actuator verify_tolerance", positive=bool(write_backends) or not pending, nonnegative=True)
     if actuator.get("command_resolution") is not None:
         _number(
             profile,

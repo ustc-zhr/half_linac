@@ -115,8 +115,12 @@ Only the shared RF/HV safety checker and its explicitly named kV audit fields
 receive converted kV values.
 
 The configured initial timing is 1 s sampling, 10 s non-overlapping median
-windows, pure I control with `ki=0.01 s^-1` (`kp=0`). Calibration is pending:
-BL01 starts read-only, with automatic and manual writes blocked. Full Detail
+windows, pure I control with `ki=0.01 s^-1` (`kp=0`). BL01 real write access is
+enabled for manual KLY01 commissioning. Calibration is still pending, so
+automatic feedback remains disabled. Manual writes retain operator confirmation,
+the machine's absolute voltage limits and physical readback verification; the
+0.12 V readback tolerance matches HALF's existing KLY01 dispersion-correction
+configuration. Full Detail
 shows BPM05 and all three BPM traces without requiring a feedback reference.
 `null` calibration fields and zero limits are deliberate unset values, not
 measured settings or recommended operating limits.
@@ -136,11 +140,11 @@ Complete `feedback_modes.bl01` in
   Verify the selected LLRF01/LLRFPB phase readbacks represent the intended RF
   signals. BPM sums and RF amplitudes are recorded as additional diagnostics.
 - After validating the response, settling time and guards, record a calibration
-  `version`, mark `ready=true`, set the BL01 `real_status` to `commissioning`
-  and its `write_control.real` to `allowed`. Restart the application to load
+  `version` and mark `ready=true`. BL01 already uses `real_status=commissioning`
+  and `write_control.real=allowed`. Restart the application to load
   the calibration, acquire stable data, and use Set Current as Target before
-  enabling feedback. Merely changing the write flag with zero limits fails
-  profile validation.
+  enabling feedback. Pending automatic-loop limits may remain zero for manual
+  commissioning; marking the calibration ready requires valid nonzero limits.
 
 The default HALF mode and IRFEL calibration/write policies are independent of
 the BL01 mode. Configuration changes do not perform any PV operation.

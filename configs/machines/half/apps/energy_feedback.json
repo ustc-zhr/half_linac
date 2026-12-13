@@ -167,10 +167,10 @@
       "control_backends": [
         "real"
       ],
-      "real_status": "read_only",
+      "real_status": "commissioning",
       "write_control": {
         "default": "blocked",
-        "real": "blocked"
+        "real": "allowed"
       },
       "measurement": {
         "id": "bl01_bpm05",
@@ -222,7 +222,7 @@
               "unit": "V",
               "max_step": 0.0,
               "max_session_delta": 0.0,
-              "verify_tolerance": 0.0,
+              "verify_tolerance": 0.12,
               "command_basis": "setpoint"
             }
           ]

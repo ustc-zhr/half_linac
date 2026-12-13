@@ -48,8 +48,8 @@ class HalfBl01Tests(unittest.TestCase):
 
     def test_mode_binds_measurement_actuator_and_write_policy_together(self):
         self.assertEqual(tuple(feedback_modes(self.base)), ("default", "bl01"))
-        self.assertFalse(workflow_writes_allowed(self.context, "energy_feedback"))
-        self.assertFalse(self.config["write_enabled"])
+        self.assertTrue(workflow_writes_allowed(self.context, "energy_feedback"))
+        self.assertTrue(self.config["write_enabled"])
         self.assertFalse(self.config["feedback_ready"])
         self.assertIn("Calibration pending", self.config["feedback_block_reason"])
         actuator = self.config["control_groups"][0].actuators[0]
@@ -113,10 +113,12 @@ class HalfBl01Tests(unittest.TestCase):
         shifted = replace(sample, observable=replace(sample.observable, error=0.4))
         self.assertAlmostEqual(coordinator.proposal(shifted).knob_delta, 0.2)
 
-    def test_pending_limits_cannot_be_enabled_for_writing(self):
+    def test_pending_manual_writes_require_readback_tolerance(self):
         workflow = copy.deepcopy(self.context.profile.workflows["energy_feedback"])
         workflow["write_control"]["real"] = "allowed"
         workflow["real_status"] = "commissioning"
+        validate_energy_feedback_workflow(self.context.profile, workflow)
+        workflow["control_groups"][0]["actuators"][0]["verify_tolerance"] = 0
         with self.assertRaises(MachineProfileError):
             validate_energy_feedback_workflow(self.context.profile, workflow)
         with self.assertRaises(MachineProfileError):
@@ -126,6 +128,34 @@ class HalfBl01Tests(unittest.TestCase):
         root["feedback_modes"]["bl01"]["measurement"]["geometry"]["dispersive_bpm"] = "BPM99"
         with self.assertRaises(MachineProfileError):
             validate_energy_feedback_workflow(self.base.profile, root)
+
+    def test_manual_voltage_write_works_before_loop_calibration(self):
+        from half_linac.src.apps.energy_feedback.writer import apply_manual_targets
+        group = self.config["control_groups"][0]
+        actuator = group.actuators[0]
+
+        class Client:
+            value = 800.0
+            writes = []
+
+            def write(self, key, value, **kwargs):
+                self.value = value
+                self.writes.append((key, value))
+                return True
+
+            def read_many(self, keys, **kwargs):
+                return {key: PVReading(key, key, self.value, True, 100) for key in keys}
+
+        client = Client()
+        readings = {actuator.id: PVReading(actuator.readback_key, "test", 800, True, 100)}
+        result = apply_manual_targets(client, group, readings, {actuator.id: 801}, timeout_s=1, poll_interval_s=0.01)
+        self.assertEqual(result.state, "APPLIED")
+        self.assertTrue(result.write_verified)
+        self.assertEqual(client.writes, [(actuator.setpoint_key, 801)])
+        result = apply_manual_targets(client, group, readings, {actuator.id: 1051}, timeout_s=1, poll_interval_s=0.01)
+        self.assertEqual(result.state, "HOLD")
+        self.assertEqual(len(client.writes), 1)
+        self.assertFalse(self.config["feedback_ready"])
 
     def test_completed_calibration_keeps_native_v_response_and_limits(self):
         from dataclasses import replace
@@ -153,7 +183,7 @@ class HalfBl01Tests(unittest.TestCase):
         with self.assertRaisesRegex(MachineProfileError, "native actuator units"):
             validate_energy_feedback_workflow(profile, workflow)
 
-    def test_pending_worker_records_a_full_window_without_write_access(self):
+    def test_pending_worker_records_without_automatic_writes(self):
         from half_linac.src.apps.energy_feedback import main
         config = copy.deepcopy(self.config)
         config["runtime"]["sample_period_s"] = 0.001
@@ -185,7 +215,8 @@ class HalfBl01Tests(unittest.TestCase):
             worker.run()
         self.assertEqual(failures, [])
         self.assertEqual(len(samples), 10)
-        self.assertEqual(constructor.call_args.kwargs["writable_keys"], ())
+        actuator = config["control_groups"][0].actuators[0]
+        self.assertEqual(constructor.call_args.kwargs["writable_keys"], (actuator.setpoint_key,))
         final = samples[-1][0]
         self.assertAlmostEqual(final.control_value, 0.1)
         self.assertIn("record.bpm03_sum", final.diagnostics)
@@ -231,8 +262,18 @@ class HalfBl01GuiTests(unittest.TestCase):
                 self.assertEqual([line.get_label() for line in window.bpm_axis.lines], ["BPM03", "BPM04", "BPM05"])
                 self.assertEqual(list(window._history["bpm.BPM05.x"]), [1.25])
                 self.assertIn("Calibration pending", window.source_detail_value.text())
+                from types import SimpleNamespace
+                actuator = window.config["control_groups"][0].actuators[0]
+                window.worker = SimpleNamespace(isRunning=lambda: True)
+                window._latest_readbacks = {actuator.id: PVReading("rb", "test", 800, True, 100)}
+                window._latest_setpoints = {actuator.id: PVReading("sp", "test", 800, True, 100)}
+                window._refresh_write_control_state()
+                self.assertTrue(window._phase_controls[actuator.id][2].isEnabled())
+                self.assertFalse(window.feedback_start_button.isEnabled())
+                window.worker = None
                 client.assert_not_called()
             finally:
+                window.worker = None
                 self.app.processEvents()
                 window.close()
 
