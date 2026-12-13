@@ -246,3 +246,27 @@ Add an adapter module under `src/virtual_machine/tracking/` and use its module n
 | `run(stage, context, directory, settings, beam)` | Run in the supplied private directory, observe cancellation, and return an `Output`. Intermediate stages save a validated `BeamState6D` archive. A terminal stage supplies workbench data and readings keyed by device, channel and unit for `context.targets`. The VM handles PV publication. |
 
 Adapters may expose parameter fields, validation and working-point summaries to the existing panel. Test a new engine with its physical reference case and validate every adjacent interface. Fast contract and job tests are in `tests/test_vm_tracking_chain.py`. The faster replay test uses `HALF_VM_TRACKING_REPLAY=1` to check cancellation, damaged archives and replacement of the injector stage. Full HALF acceptance uses private loopback CA ports, the external P0 resources and both real executables. Run it with `HALF_VM_FULL_TRACKING=1 python scripts/repo_python.py -m pytest -q tests/test_vm_tracking_acceptance.py` in the configured HALF environment.
+
+For the sampled source and stage diagnostics, set `HALF_IMPACT_BENCHMARK` and
+`HALF_IMPACT_LIB_DIR`, then run the following in the HALF Python environment:
+
+```bash
+python scripts/repo_python.py tests/test_vm_tracking_sampling_acceptance.py /tmp/vm-chain-acceptance --particles 5000
+```
+
+The destination must not already contain a `vm/` directory. This opt-in test runs
+both real solvers and a private IOC on loopback-only CA ports. It checks downstream
+changes during upstream tracking, activation, stage identity, published RMS,
+cancellation of a running solver, cache reuse, upstream and downstream failure
+retention, worker restart, and export relocation/re-export. Deliberately invalid
+settings are confined to its private runtime. Logs, raw artifacts and a progressive
+`acceptance.json` remain in the destination; successful completion sets `status`
+to `passed`. Normal pytest discovery skips this expensive check unless
+`HALF_VM_SAMPLING_ACCEPTANCE=1` is set. It verifies the operating workflow, not
+sampling convergence or agreement with the 40,000-particle reference.
+
+The 2026-12-13 isolated run passed all eight workflow checks with 5,000 input
+macroparticles and 3,766 phase-gated handoff particles (393.4520588 pC). The full
+first chain took 3,380.23 s; repeating the request reused the upstream archive
+and completed in 9.35 s. These wall times were measured on a host with concurrent
+CPU load and are not a controlled comparison of particle-count performance.
