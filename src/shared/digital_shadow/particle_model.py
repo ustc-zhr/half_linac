@@ -66,6 +66,7 @@ class ParticleModelRequest:
     gun_voltage_kv: float | None = None
     gun_voltage_snapshot: dict | None = None
     impact_macroparticles: int | None = None
+    impact_charge_pc: float | None = None
 
     def __post_init__(self):
         if self.scope not in ("downstream", "preinjector", "coupled"):
@@ -79,6 +80,10 @@ class ParticleModelRequest:
         if self.impact_macroparticles is not None:
             from .impact_model import validate_macroparticles
             validate_macroparticles(self.impact_macroparticles)
+        charge = self.impact_charge_pc
+        if charge is not None and (isinstance(charge, bool) or not isinstance(charge, (int, float))
+                                   or not isfinite(charge) or charge <= 0):
+            raise ValueError('IMPACT-T emitted charge must be finite and positive (pC)')
         if self.impact_variant == IMPACT_SNAPSHOT:
             if (self.scope not in ("preinjector", "coupled") or self.parameter_source != "snapshot"
                     or not self.capture_evidence_path or self.gun_voltage_kv is not None or self.gun_voltage_snapshot is not None):
@@ -105,7 +110,7 @@ class ParticleModelRequest:
                 raise ValueError("Pre-injector tracking uses the P0 design settings")
         elif (self.impact_benchmark_dir is not None or self.impact_library_dir is not None
               or self.impact_variant != IMPACT_NOMINAL or self.gun_voltage_kv is not None
-              or self.impact_macroparticles is not None):
+              or self.impact_macroparticles is not None or self.impact_charge_pc is not None):
             raise ValueError("IMPACT-T settings require an IMPACT-T scope")
         if self.scope == "coupled":
             if self.parameter_source != "snapshot":
@@ -171,7 +176,7 @@ class ParticleModelRequest:
         fields = asdict(self)
         for key in ("handoff_path", "impact_benchmark_dir", "impact_library_dir", "elegant_timeout_s",
                     "capture_evidence_path", "solenoid_currents_a", "gun_voltage_kv", "gun_voltage_snapshot",
-                    "impact_macroparticles"):
+                    "impact_macroparticles", "impact_charge_pc"):
             if fields[key] is None:
                 del fields[key]
         if self.scope == "downstream":

@@ -243,6 +243,16 @@ Click **Compute upstream** for the P0 nominal case. For an altered case, enable 
 
 **Numerical settings → Macroparticles** controls simulation sampling independently of **Custom working point**. The default is 40,000; integers from 2 to 40,000 are accepted. Smaller counts retain the first reference particle and sample the remaining P0 particles without replacement using a fixed seed. The source current and total initial charge are preserved, and the macrocharge and diagnostic count use the selected count. The original 40,000-particle case keeps its inputs byte-for-byte. The job summary shows the input count, while the handoff tooltip reports surviving particles. Requests, manifests, selected source particle IDs and cache keys record the numerical choice. Lower counts increase sampling noise; the existing 72×72×64 PIC mesh and 1 ps time step still contribute to runtime, so speedup must be measured. Changing the count requires a new **Compute upstream** submission.
 
+**Emitted charge [pC]** sets the positive source charge magnitude independently
+of **Custom working point** and the macroparticle count. Leave it empty to retain
+the exact P0 input (approximately 522.374 pC). A manual value changes the staged
+IMPACT-T current using `I = Q × f_RF`, preserving the source particle distribution
+and RF frequency. The surviving, phase-gated exit charge is calculated from the
+same source macrocharge and may be smaller. This is not a target exit charge.
+Changing emitted charge requires **Compute upstream**; requests, cache identities
+and run archives record it. The current beam remains active until the new result
+is successfully published.
+
 When a compatible staged beam is active, settings that differ from it are marked
 **Not applied**. Hover over a marked field for its current and draft values.
 **Load current parameters** replaces only the editing draft with the active beam's

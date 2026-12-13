@@ -178,6 +178,26 @@ def prepare_macroparticles(impact, requested):
     return settings
 
 
+def prepare_emitted_charge(impact, requested):
+    """Set the source macrocharge through the existing I = Q f deck convention."""
+    deck = impact / DECK
+    lines = deck.read_text().splitlines(keepends=True)
+    tokens = list(re.finditer(r'\S+', lines[8]))
+    current, frequency = float(tokens[0].group()), float(tokens[4].group())
+    _require(np.isfinite(current) and current > 0 and np.isfinite(frequency) and frequency > 0,
+             'Expected positive P0 current and reference frequency')
+    reference = current / frequency * 1e12
+    charge = reference if requested is None else requested
+    if requested is not None:
+        current = charge * 1e-12 * frequency
+        _require(np.isfinite(current) and current > 0, 'Emitted charge produces an invalid IMPACT-T current')
+        lo, hi = tokens[0].span()
+        lines[8] = lines[8][:lo] + format(current, '.17g') + lines[8][hi:]
+        deck.write_text(''.join(lines))
+    return dict(charge_pc=charge, reference_charge_pc=reference, current_a=current,
+                frequency_hz=frequency, source='P0' if requested is None else 'manual')
+
+
 def _wait_for_impact(process, log_path, deadline, progress, stop_requested=None):
     pending = ""
     with log_path.open(encoding="utf-8", errors="replace") as log:
@@ -350,6 +370,8 @@ def run_preinjector(request, output_root, *, progress=None, directory=None, prep
         impact = stage_impact(benchmark, directory, working_point, variant=reference_deck)
         numerical = prepare_macroparticles(impact, request.impact_macroparticles)
         manifest["numerical_settings"] = numerical
+        emission = prepare_emitted_charge(impact, request.impact_charge_pc)
+        manifest['emission'] = emission
         if prepare_only:
             manifest["reference_inputs"] = {path.name: sha for path, sha in
                 _input_checksums(directory / "inputs.sha256", working_point).items()
@@ -399,17 +421,21 @@ def run_preinjector(request, output_root, *, progress=None, directory=None, prep
         sampled = numerical["sampling"] != "original"
         if sampled:
             detail += f" {numerical['macroparticles']:,} input macroparticles sampled from P0 (seed {numerical['seed']})."
+        if request.impact_charge_pc is not None:
+            detail += f" Emitted charge {emission['charge_pc']:g} pC (manual)."
         beam, handoff = beam_at_boundary(impact, handoff, frozen, detail,
                                         stage="Digital Shadow pre-injector tracking")
         handoff["input_macroparticles"] = numerical["macroparticles"]
+        handoff['emitted_charge_pC'] = emission['charge_pc']
         if sampled:
             beam = replace(beam, provenance=replace(beam.provenance,
                 model_version=f"{working_point['impact_version']} · {numerical['macroparticles']} input macroparticles"),
                 reference=replace(beam.reference,
                     bunch_id=f"Subsample of {frozen.reference.bunch_id}: {numerical['macroparticles']} input macroparticles"))
-        if variant != IMPACT_NOMINAL or voltage is not None or sampled:
+        if variant != IMPACT_NOMINAL or voltage is not None or sampled or request.impact_charge_pc is not None:
             handoff["upstream"] = {"working_point": working_point["id"], "variant": variant, "deck_sha256": deck_sha256}
             handoff["upstream"]["numerical_settings"] = numerical
+            handoff['upstream']['emission'] = emission
             if binding:
                 handoff["upstream"].update(snapshot_id=binding["snapshot_id"], snapshot_hash=binding["snapshot_hash"],
                                            evidence_hash=binding["evidence_hash"])
@@ -427,6 +453,7 @@ def run_preinjector(request, output_root, *, progress=None, directory=None, prep
             "beam_path": beam_path.name, "handoff_path": handoff_path.name,
             "beam_statistics": {"forward_particles": handoff["forward_particles"], **beam_stats(beam)},
             "numerical_settings": numerical,
+            "emission": emission,
         }
         artifacts = _artifacts(directory)
         write_runtime_state(result_path, result)

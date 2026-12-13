@@ -126,6 +126,40 @@ class WorkbenchReadoutTests(unittest.TestCase):
         plot.canvas.draw()
         return plot
 
+    def test_emitted_charge_is_independent_of_custom_gun_and_tracks_draft(self):
+        from half_linac.src.virtual_machine.tracking import impact_t
+        panel = self.make_panel()
+        charge = panel.edits['0', 'charge_pc']
+        self.assertFalse(panel.overrides['0'].isChecked())
+        self.assertTrue(charge.isEnabled())
+        self.assertEqual(charge.text(), '')
+        self.assertIn('P0', charge.placeholderText())
+        charge.setText('250')
+        panel.save_draft()
+        reopened = TrackingPanel(panel.runtime)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.edits['0', 'charge_pc'].text(), '250')
+        for key in ('benchmark', 'library'):
+            panel.edits['0', key].setText(str(panel.runtime.vm.runtime_json.parent))
+        self.assertEqual(impact_t.request(panel.settings()['0']).impact_charge_pc, 250)
+        self.assertNotIn('gun_kv', panel.settings()['0'])
+        current = self.record(panel, charge_pc='300')
+        panel.refresh({'tracking_beam': current}, running=False)
+        self.assertTrue(charge.property('draftChanged'))
+        self.assertIn('current 300', charge.toolTip())
+        panel.load_current.click()
+        self.assertEqual(charge.text(), '300')
+        self.assertFalse(panel.overrides['0'].isChecked())
+        self.assertTrue(panel.draft_row.isHidden())
+        panel.refresh({'tracking_beam': self.record(panel)}, running=False)
+        panel.load_current.click()
+        self.assertEqual(charge.text(), '')
+        self.assertIsNone(impact_t.request(panel.settings()['0']).impact_charge_pc)
+        for bad in ('0', '-5', 'nan', 'inf', 'abc'):
+            charge.setText(bad)
+            with self.assertRaisesRegex(ValueError, 'emitted charge'):
+                panel.submit_job()
+
     def hover(self, plot, x, y):
         px, py = plot.ax.transData.transform((x, y))
         event = MouseEvent('motion_notify_event', plot.canvas, px, py)

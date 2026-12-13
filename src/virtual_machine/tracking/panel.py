@@ -90,6 +90,17 @@ class TrackingPanel(QWidget):
                     browse.clicked.connect(lambda _, e=edit: self.browse(e))
                     row.addWidget(browse)
                     resources.addLayout(row)
+                elif kind == 'source':
+                    edit.setPlaceholderText('P0 ≈ 522.374 pC')
+                    edit.setToolTip('Positive emitted charge magnitude in pC. Empty uses the original P0 charge. '
+                                    'Sets the source current for space charge; the transmitted exit charge depends on losses and the phase gate.')
+                    row = QHBoxLayout()
+                    caption = QLabel(label)
+                    caption.setMinimumWidth(145)
+                    caption.setBuddy(edit)
+                    row.addWidget(caption)
+                    row.addWidget(edit, 1)
+                    self.form.addRow(row)
                 elif kind == "numerical":
                     if numerical_form is None:
                         numerical = QGroupBox("Numerical settings")

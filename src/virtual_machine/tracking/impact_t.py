@@ -22,6 +22,7 @@ HANDOFF_NOTE = ("Native plane 264 at 9.2994809 m → C#1 entrance, 0 mm extra dr
 def fields():
     return [("benchmark", "P0 benchmark directory", "", "directory"),
             ("library", "IMPACT-T library directory", "", "directory"),
+            ('charge_pc', 'Emitted charge [pC]', '', 'source'),
             ("gun_kv", "Gun voltage magnitude [kV]", "", "value")] + [
         (name, f"{name} current [A]", "", "value") for name in solenoid_map.COILS
     ] + [("macroparticles", "Macroparticles", str(impact_model.P0_MACROPARTICLES), "numerical")]
@@ -42,6 +43,12 @@ def request(settings):
     if currents:
         solenoid_map.coil_settings(currents)
     gun = settings.get("gun_kv")
+    charge = settings.get('charge_pc')
+    if charge not in ('', None) and not isinstance(charge, bool):
+        try:
+            charge = float(charge)
+        except (ValueError, TypeError):
+            raise ValueError('IMPACT-T emitted charge must be a positive number (pC)') from None
     count = settings.get("macroparticles")
     if count in (None, ""):
         count = impact_model.P0_MACROPARTICLES
@@ -55,6 +62,7 @@ def request(settings):
                                 gun_voltage_kv=float(gun) if gun not in ("", None) else None,
                                 solenoid_currents_a=currents or None,
                                 impact_macroparticles=count,
+                                impact_charge_pc=charge if charge not in ('', None) else None,
                                 impact_variant=impact_model.IMPACT_SOLENOIDS if currents else impact_model.IMPACT_NOMINAL)
 
 
@@ -69,6 +77,8 @@ def summary(settings):
     for name in solenoid_map.COILS:
         if settings.get(name):
             values.append(f"{name} {settings[name]} A")
+    if settings.get('charge_pc') not in ('', None):
+        values.append(f"Emitted {settings['charge_pc']} pC")
     physical = ", ".join(values) or "P0 nominal"
     count = settings.get("macroparticles") or impact_model.P0_MACROPARTICLES
     return f"{physical} · {count} input macroparticles"
@@ -101,6 +111,7 @@ def fingerprint(stage, settings, context):
         dependencies.extend(solenoid_map.FIELD_DIR / name for name, _ in set(solenoid_map.COILS.values()))
     return {"point": point["id"], "numpy": np.__version__, "gun_kv": req.gun_voltage_kv, "currents": req.solenoid_currents_a,
             "macroparticles": req.impact_macroparticles,
+            'charge_pc': req.impact_charge_pc,
             "dependencies": {p.name: file_digest(p) for p in dependencies}}
 
 

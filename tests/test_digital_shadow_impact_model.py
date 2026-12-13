@@ -35,7 +35,7 @@ def benchmark(tmp_path, monkeypatch):
     inputs = impact / "input"
     inputs.mkdir(parents=True)
     deck = inputs / "ImpactT.in"
-    deck.write_text("1 1\n1e-12 42000 1\n6 40000\n\n\n\n\n\n1.4919 60\n"
+    deck.write_text("1 1\n1e-12 42000 1\n6 40000\n\n\n\n\n\n1.4919 60 511000 -1 2856000000 0\n"
                     "0.065 1 1 112 0 1 0 0 1 0.03 /\n"
                     "0.1 0 0 112 5.9 2.25 2856000000 0 28\n"
                     "0.1 0 0 112 6.2 2.25 2856000000 90 28\n"
@@ -192,7 +192,7 @@ def test_macroparticle_request_scope_and_legacy_defaults(benchmark, tmp_path):
         ParticleModelRequest(impact_macroparticles=5000)
 
 
-def test_particle_sampling_and_handoff_charge_are_reproducible(benchmark, tmp_path):
+def sampleable_benchmark(benchmark):
     source = Path(benchmark.impact_benchmark_dir) / 'impact-t'
     inputs = source / 'input'
     lines = (inputs / 'ImpactT.in').read_text().splitlines(keepends=True)
@@ -205,7 +205,11 @@ def test_particle_sampling_and_handoff_charge_are_reproducible(benchmark, tmp_pa
     point = read_runtime_state(impact_model.WORKING_POINT)
     point['inputs_manifest_sha256'] = file_digest(source / 'inputs.sha256')
     write_runtime_state(impact_model.WORKING_POINT, point)
+    return inputs, hashes
 
+
+def test_particle_sampling_and_handoff_charge_are_reproducible(benchmark, tmp_path):
+    inputs, hashes = sampleable_benchmark(benchmark)
     full = run_particle_model(None, replace(benchmark, impact_macroparticles=40000), tmp_path / 'runs')
     full_run = Path(full['run_dir'])
     assert all(file_digest(full_run / 'impact' / name) == sha for name, sha in hashes.items())
@@ -252,6 +256,50 @@ def test_vm_particle_count_changes_cache_fingerprint(benchmark, monkeypatch):
     assert default['macroparticles'] == 40000 and reduced['macroparticles'] == 5000
     assert default != reduced
     assert '5000 input macroparticles' in impact_t.summary(dict(settings, macroparticles='5000'))
+    charged = impact_t.fingerprint(stage, dict(settings, charge_pc='250'), None)
+    assert default['charge_pc'] is None and charged['charge_pc'] == 250
+    assert charged != default
+    assert 'Emitted 250 pC' in impact_t.summary(dict(settings, charge_pc='250'))
+
+
+@pytest.mark.parametrize('charge', [True, False, 0, -1, float('nan'), float('inf'), '250'])
+def test_reject_invalid_emitted_charge(benchmark, charge):
+    with pytest.raises(ValueError, match='emitted charge must be finite and positive'):
+        replace(benchmark, impact_charge_pc=charge)
+
+
+def test_emitted_charge_scope_and_legacy_request(benchmark, tmp_path):
+    assert 'impact_charge_pc' not in benchmark.as_metadata()
+    assert ParticleModelRequest.from_dict(benchmark.as_metadata(), base=tmp_path).impact_charge_pc is None
+    request = replace(benchmark, impact_charge_pc=250)
+    assert ParticleModelRequest.from_dict(request.as_metadata(), base=tmp_path) == request
+    with pytest.raises(ValueError, match='IMPACT-T scope'):
+        ParticleModelRequest(impact_charge_pc=250)
+
+
+@pytest.mark.parametrize('count', [40000, 800])
+def test_emitted_charge_sets_solver_current_and_gated_charge_without_changing_distribution(benchmark, tmp_path, count):
+    inputs, hashes = sampleable_benchmark(benchmark)
+    reference = run_particle_model(None, replace(benchmark, impact_macroparticles=count), tmp_path / 'runs')
+    result = run_particle_model(None, replace(benchmark, impact_macroparticles=count, impact_charge_pc=250), tmp_path / 'runs')
+    run, baseline = Path(result['run_dir']), Path(reference['run_dir'])
+    deck = (run / 'impact/ImpactT.in').read_text().splitlines()
+    original = (baseline / 'impact/ImpactT.in').read_text().splitlines()
+    assert deck[:8] == original[:8] and deck[9:] == original[9:]
+    assert deck[8].split()[1:] == original[8].split()[1:]
+    assert float(deck[8].split()[0]) == pytest.approx(250e-12 * 2856e6)
+    assert file_digest(run / 'impact/partcl.data') == file_digest(baseline / 'impact/partcl.data')
+    beam = load_beam_state(run / result['beam_path'])
+    assert -beam.bunch_charge_c == pytest.approx(250e-12 * 2 / count)
+    handoff = read_runtime_state(run / 'handoff.json')
+    assert handoff['per_macro_pC'] * count == pytest.approx(250)
+    assert handoff['emitted_charge_pC'] == 250
+    assert handoff['upstream']['emission']['source'] == 'manual'
+    assert result['input_hash'] != reference['input_hash']
+    archive = read_archive(run, verify_particle_inputs=True)
+    assert archive['request']['impact_charge_pc'] == 250
+    assert archive['manifest']['emission'] == result['emission']
+    assert all(file_digest(inputs / name) == sha for name, sha in hashes.items())
 
 
 def test_real_gun_readback_and_offline_replay(benchmark, tmp_path, monkeypatch):
