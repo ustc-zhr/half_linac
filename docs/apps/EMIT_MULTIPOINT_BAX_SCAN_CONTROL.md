@@ -3,6 +3,7 @@
 本轮先将两阶段扫描模块提交为 `a67195d`，再增加独立选项
 `scan_backend="adaptive_controlled"`。原有 `fixed` 和 `adaptive_pyemittance` 保留，默认仍为 `fixed`。
 本轮未引入物理 GP 先验、ICT 约束或设备操作。
+该版本已提交为 `e503661`；后续补充对照与归因诊断见[扫描消融报告](EMIT_MULTIPOINT_BAX_SCAN_ABLATION.md)。
 
 ## 核对结果与控制范围
 

@@ -20,7 +20,7 @@ from repo_bootstrap import ensure_repo_import_path
 ROOT = ensure_repo_import_path(__file__)
 import numpy as np
 from scipy.stats import qmc, spearmanr
-from half_linac.src.apps.emit_measure.algorithms.multipoint_bax import Config, Domain, MultipointBAX, Observation, ScanObjective, make_scan_objective
+from half_linac.src.apps.emit_measure.algorithms.multipoint_bax import Config, Domain, FrozenTransportPrior, MultipointBAX, Observation, ScanObjective, make_scan_objective
 from half_linac.src.apps.emit_measure.algorithms.multipoint_bax.benchmark import AnalyticBeam, transport
 from half_linac.src.apps.emit_measure.algorithms.multipoint_bax.types import seed_for
 
@@ -54,7 +54,13 @@ def restore_history(path, count=None, config=None):
     cfg.setdefault('initial_design', 'random')
     if checkpoint['implementation'] in ('rbf-width-output-neighborhood-v2', 'rbf-width-output-neighborhood-v3'):
         cfg.setdefault('information_estimator', 'analytic_marginal')
-    core = MultipointBAX(domain, objective, config or Config(**cfg))
+    selected = config or Config(**cfg)
+    prior = None
+    if selected.model_mode == 'physics_mean':
+        prior = FrozenTransportPrior.from_dict(checkpoint['physics_prior'])
+        if prior.fingerprint != checkpoint.get('physics_prior_fingerprint'):
+            raise ValueError('Physics prior artifact fingerprint mismatch')
+    core = MultipointBAX(domain, objective, selected, physics_prior=prior)
     for item in checkpoint['observations'][:count]:
         core.observe(Observation(**item))
     return row, core
@@ -62,6 +68,9 @@ def restore_history(path, count=None, config=None):
 
 def sampled_widths(paths, coordinates):
     """Batch the common RFF basis for diagnostics, matching individual path calls."""
+    from half_linac.src.apps.emit_measure.algorithms.multipoint_bax.model import FunctionPath
+    if not all(isinstance(p,FunctionPath) for p in paths):
+        return np.asarray([p(coordinates) for p in paths])
     first = paths[0]
     weights = np.column_stack([p.weights for p in paths])
     correction = np.column_stack([p.correction for p in paths])

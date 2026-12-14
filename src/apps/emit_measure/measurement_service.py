@@ -224,7 +224,7 @@ class ScanChargeMonitor:
                 if (sample["severity"] or 0) >= 2:
                     raise ValueError("charge PV alarm")
             stale_timeout = self.settings.get("stale_timeout_s")
-            if not math.isfinite(value) or value <= 0:
+            if not math.isfinite(value) or value < 0 or (value == 0 and not self.settings.get('allow_zero',False)):
                 raise ValueError("value is not finite and positive")
             if stale_timeout is not None and received_at - source_timestamp > float(stale_timeout):
                 raise ValueError("sample is stale")

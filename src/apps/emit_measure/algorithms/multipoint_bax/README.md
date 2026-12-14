@@ -1,9 +1,35 @@
-# Offline Multipoint-BAX
+# Multipoint-BAX
 
 This coordinate-domain ordinary-GP baseline is separate from the neighboring
-`infobax/` fixed-pool engine and its historical checkpoints. No GUI starts this
-engine; it performs no device I/O. ICT constraints and transport-consistent
-model priors are not implemented here. The existing engine retains its features.
+`infobax/` fixed-pool engine and its historical checkpoints. The numerical package
+performs no device I/O. Continuous ICT1 and optional ICT2 constraints
+are available in the numerical core, along with an opt-in frozen physics mean
+prior. The parent app supplies the shared-measurement workflow and device adapter
+in `multipoint_workflow.py` and `multipoint_machine.py`, frozen application contracts
+in `multipoint_framework.py`, and a separate Continuous BAX operator page.
+Injected-device and offscreen GUI checks pass; actual machine prior calibration,
+paper-baseline alignment and machine acceptance remain pending.
+The optional `paper_v5_adapted` protocol combines ten uniform random initial
+queries, fixed width likelihood noise, two-stage virtual scans and a 70% fit-error
+cutoff. It is shared by ordinary/physics modes; the local MI/search approximations
+remain. See [alignment and differences](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_PAPER_BASELINE.md).
+`scripts/build_emit_multipoint_prior.py` builds an auditable artifact from an
+external model export and an independent reference covariance or calibration
+dataset; it rejects unidentifiable fits and insufficient/inaccurate held-out
+grid checks. See [prior construction](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_PRIOR.md).
+`scripts/calibrate_emit_multipoint_noise.py` estimates point-mean width noise from
+separate repeated windows. The operator page can load and archive this calibration
+with acquisition/physical-setting and exposure checks; see
+[noise calibration](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_NOISE.md).
+The **Measure noise…** action collects repeated image windows at the current
+currents/K1 with device writes disabled, and automatically loads only a complete
+valid calibration. Sampling costs and raw frames are archived separately.
+New machine physics-prior runs also require declared fixed operating conditions
+in the prior provenance. The application resolves existing logical channels,
+checks values/tolerances, and carries the same conditions through calibration to
+ordinary/physics comparisons. Legacy unbound machine archives remain available
+for viewing and restoration; numerical checkpoints remain usable offline.
+The existing fixed-pool engine retains its features.
 
 ## Interface
 
@@ -43,9 +69,59 @@ for controlled comparisons. BAX and the random-query comparator share the policy
 
 Noise means the standard error of the submitted width, not necessarily
 shot-to-shot jitter. Defaults are benchmark settings, **not** a HALF calibration.
-`Observation.errors_mm` overrides the configured training error; information
-gain for future queries uses the configured noise. This does not yet model an
+With `width_noise_mode="observed"`, `Observation.errors_mm` overrides the configured
+training error; `"fixed"` uses the configured noise for every training point.
+Information gain for future queries uses the configured noise. This does not yet model an
 unknown location-dependent future noise level.
+
+`acquisition_validity="legacy_fraction"` remains the default: both exploration
+and final recommendation require `minimum_valid_fraction` valid posterior outputs.
+The explicit experimental option `"informative_output"` allows another measurement
+when some minimizer outputs are valid and the finite mixture information gain is
+positive. Failed minimizer outputs remain an output category in the mixture;
+all-failed outputs still stop. It requires `information_estimator="mixture_marginal"`.
+Final recommendation validity, fit-error and joint ICT gates are unchanged.
+The offline LCLS benchmark exposes this as `--acquisition-validity`; the operator
+page and paper profile retain the default. The option has restored exploration
+in pilot runs but has not established reliable independent verification or paper
+performance. A posterior valid-path fraction is not a measured scan success rate.
+`scripts/benchmark_emit_multipoint_scan_noise.py` diagnoses that distinction at
+frozen offline recommendations: repeated-window averaging versus first-valid
+scan retries, with identical raw-read caps, full failure records and no GP
+updates. These are experimental measurement policies, not machine defaults;
+accepted-fit bias and scan validity must be assessed separately.
+
+The optional `recovery.propose_width_recovery(core, stopped, used=..., limit=...)`
+controller can propose a separately labelled `width_recovery` measurement after
+both BAX attempts return all-failed outputs with zero information. It maximizes
+summed latent width variance divided by the configured future noise variance,
+subject to the same joint ICT probability threshold. Its score is **not** BAX
+information gain (`eig_nats` remains `None`). Numerical errors, partial valid
+outputs, stale stops and exhausted budgets cannot silently trigger recovery.
+It requires `informative_output` and does not mutate the cached BAX stop or
+recommendation rule. After a recorded measurement, the caller asks BAX again.
+
+The offline LCLS driver enables this extension with
+`--posterior-recovery width_variance --recovery-budget 10 --methods bax` alongside
+`--acquisition-validity informative_output`. Defaults remain `stop` and zero
+recovery budget. Failed recovery measurements consume both the recovery limit
+and the existing search budget. The benchmark freezes this controller policy in
+task metadata and its consumed count in the result; core checkpoints alone do
+not store controller state. The driver does not support resuming these runs.
+The operator workflow does not invoke this controller.
+
+`scripts/diagnose_emit_multipoint_lcls_noise.py` separates fixed versus measured
+pointwise noise from kernel refitting using independently billed repeats at
+archived training coordinates. It retains original width labels and preserves
+physical kernel amplitude in the frozen-kernel comparison. This is a post-hoc
+diagnosis, not a future-query noise model or a machine calibration artifact;
+see [noise diagnosis](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_NOISE.md).
+`scripts/validate_emit_multipoint_noise_model.py` separately evaluates log-noise
+GPs trained on independent repeats at 64 coordinates against 32 held-out
+coordinates. It freezes acceptance gates before sampling and retains failed
+validation. These offline candidate artifacts are not machine calibrations and
+are not used by BAX; noise prediction and width-posterior calibration are separate
+requirements.
 
 Checkpoints contain engine version, domain, virtual-scan fingerprint, ordered
 observations, failures, trained GP parameters, search seeds/minima and pending
@@ -60,6 +136,137 @@ quadrature order; new runs default to `mixture_marginal` with order 16.
 Version v5 adds a selectable scan backend; v2–v4 checkpoints retain the fixed
 scan and their original information estimator.
 Version v6 adds bounded scan controls and retains v5 two-stage replay.
+Version v7 adds charge models, observations, joint feasibility and constrained
+search; v2–v6 unconstrained checkpoints remain readable.
+Version v8 adds an embedded, fingerprinted physics mean prior; v2–v7 remain readable.
+Version v9 adds fixed/observed width likelihood modes; older checkpoints retain
+observed errors. Version v10 records the acquisition-validity policy; v2–v9
+retain `legacy_fraction` and cannot silently opt into the new policy on reload.
+Version v11 adds optional independent recommendation review. Versions v2–v10
+keep review disabled; enabling it in an older checkpoint is rejected.
+
+## Independent recommendation review
+
+`recommendation_review_samples=0` retains the existing recommendation rule.
+An explicit value of at least 32 draws a fresh posterior ensemble **after** the
+candidate has been selected. `recommendation_review_features=0` reuses the
+search feature count; a positive value sets the review's RFF precision separately.
+The seed is derived from `recommend-review`, so repeated calls on unchanged data
+and checkpoint reloads reproduce the same review instead of rerolling it.
+
+The same `minimum_valid_fraction` applies. Failure returns
+`recommendation_review_failed` with no actionable current; the rejected candidate,
+selection statistics and review statistics remain in `Recommendation.review`.
+There is no second search or retry on that ensemble. Success reports the review's
+conditional mean and interval at the original candidate. Joint ICT feasibility
+remains a separate, unchanged requirement in ordinary and physics-mean modes.
+
+This is a numerical consistency check, not a measured success probability,
+confidence bound or replacement for independent scans. It adds no observations
+and does not alter acquisition. The workflow restores its initial state after a
+failed review and cannot apply the rejected candidate. The Continuous BAX page
+offers **Independent model review**, disabled by default. New runs with it enabled
+use 256 independent samples and 2048 features in either model mode. The result
+shows the valid sample count, fraction and required threshold. Opening an archive
+displays its setting; resuming preserves its exact parameters, including custom
+sample/feature counts. Clearing the archive resets the checkbox to off.
+The offline LCLS driver exposes the opt-in settings with
+`--recommendation-review-samples 256 --recommendation-review-features 2048`
+for `--methods bax`. These are local extensions, not claimed paper settings.
+
+## Optional physics mean prior
+
+`Config(model_mode="ordinary")` preserves the ordinary width-GP baseline.
+`Config(model_mode="physics_mean")` requires an explicit
+`FrozenTransportPrior` or `FrozenSimulationPrior` passed as
+`MultipointBAX(..., physics_prior=prior)`. `load_physics_prior(artifact)` dispatches
+the saved kind; legacy transport artifacts retain their original fingerprints.
+
+`FrozenSimulationPrior` stores positive simulator screen widths in mm on a
+normalized current/K1 grid, plus the width method and processing description.
+It interpolates widths directly with analytic piecewise gradients, allowing
+the supplied predictions to include space charge and losses without claiming
+they arise from a fixed 4D reference covariance. No simulator is called during
+prediction. Hold-out model evaluations must validate the interpolated mean;
+interpolation/model uncertainty is not marginalized. Simulator priors are for
+**offline algorithm tests only**. Real-backend experiment/noise preparation,
+resumption and recommendation application reject them before device I/O;
+restoring owned devices remains allowed. New exports carry
+`provenance.usage="algorithm_test_only"`.
+See [simulator export format](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_PRIOR.md#模拟束宽先验后端).
+
+`FrozenTransportPrior` archives a 4×4 positive-definite reference beam covariance in SI units,
+per-plane optical rows mapping `(x[m], x'[rad], y[m], y'[rad])` to screen position,
+normalized current/K1 grid axes, the domain, model identity and provenance.
+Rows are multilinearly interpolated over the continuous domain; this table is
+not a candidate pool for optimizing currents. Optical interpolation accuracy
+must be checked when building a machine-specific artifact.
+
+The prior mean is `1000 * sqrt(r @ covariance @ r.T)` in mm. An ordinary RBF GP
+learns the residual width, including an empirical constant residual mean. The
+physical mean is included in both predictions and consistent posterior paths;
+analytic piecewise grid derivatives enter the inner objective gradient. ICT
+models, measurement budgets, validity checks and information estimator stay the
+same. This is a **mean prior**, not a hard transport-consistent covariance or
+positive beam-matrix constraint on every GP draw. Invalid residual paths remain
+invalid, and a misspecified prior can hurt recommendations.
+
+The checkpoint embeds the entire artifact and its fingerprint. Recovery needs
+no external model callback or current lattice state; supplying a different
+artifact, omitting the saved prior, or changing its payload is rejected. A new
+run is required to change the model or reference beam. Prior calibration inputs
+must be declared and separate from held-out optimization/verification data.
+
+Paired synthetic integration (ordinary, matched and deliberately mismatched):
+
+```bash
+python scripts/benchmark_emit_multipoint_bax_prior.py --budget 42 --seeds 2 \
+  --targets x xy --charges none dual --jobs 6 \
+  --output-dir runs/multipoint-bax/physics-prior-check
+```
+
+This checks coupled linear optics, charge constraints, common initial data and
+held-out verification; it does not establish a benefit on HALF or reproduce the
+paper's reported performance. The default benchmark budget above is deliberately
+short and includes 21 independent verification points.
+
+## ICT1 and optional ICT2
+
+Set `Config(ict1=ChargeLimit(minimum_nc, noise_std_nc), ict2=...)` and include
+`Observation.charges_nc={"ict1": ..., "ict2": ...}` for every enabled monitor.
+ICT2 requires ICT1. Optional `charge_errors_nc` supplies each window's standard
+error in nC; zero charge is valid evidence of loss. Relative retention settings
+must first be resolved against a measured baseline by the experiment workflow.
+The core does not invent a baseline or silently supply missing charge values.
+`record_failure(..., charges_nc=..., charge_errors_nc=...)` retains valid charge
+windows even if the image is unusable, while billing the failed attempt once.
+
+Each monitor uses an independent ordinary GP over continuous tuning currents.
+K1 is not an input to these workpoint charge models. Repeated virtual scan
+coordinates at the same current are deduplicated for charge conditioning.
+This follows a workpoint charge constraint and does not certify transmission
+at every scan K1; the measurement workflow must verify actual charge windows
+and final scan statistics, including possible K1-dependent losses.
+
+Each posterior path searches for the minimum emittance satisfying both sampled
+charge limits using bounded SLSQP. The same charge paths condition information
+gain, so selection accounts for charge measurements as well as beam widths.
+Observable noises retain their own mm/nC units. One or two observables use the
+existing Gauss-Hermite rule; three or four use a fixed scrambled Sobol normal
+rule (`information_qmc_samples=512`). This is a finite integration approximation,
+not a new physical assumption or proof of convergence.
+
+Recommendations require the **joint** latent threshold probability to exceed
+`minimum_feasibility_probability=0.95`, in addition to beam-fit validity. The
+joint probability is a product under the independent ICT model assumption;
+monitor correlations and uncertainty calibration are not established here.
+The result exposes per-monitor and joint probabilities. If search finds no
+acceptable point it returns `no_feasible_recommendation`, without falling back
+to an unconstrained recommendation or certifying the whole domain infeasible.
+Initial and active exploratory queries can be below the threshold: these are
+optimization constraints, not a safe-exploration guarantee or a machine interlock.
+
+See [experiment implementation status](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_EXPERIMENT.md).
 
 Two experimental options are available for controlled offline comparisons:
 
@@ -95,11 +302,13 @@ required widths at each query; execution support includes the coarse and fine
 queries. The inner local search uses finite differences because the scan range
 changes with the function path. GP and information-estimator defaults are unchanged.
 `scan_backend="fixed"` remains the default. `virtual_scan_points` controls the
-fixed baseline scan and the common actual verification scan (21 by default);
+legacy fixed baseline and actual verification scans (21 by default);
 adaptive virtual counts are separately fixed at 10 + 10 per required plane.
 The adaptive weighting convention assumes 1.5% relative width error; this is
 distinct from observation noise. Its optional quality gate uses the weighted
-fit covariance; actual validation continues using the shared unweighted solver.
+fit covariance; legacy fixed validation uses the shared unweighted solver.
+The explicit matched measurement protocol described below uses the same adaptive
+weighted fit for baseline and independent verification.
 See [scope, numerical checks and remaining differences](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_SCAN_ALIGNMENT.md).
 
 `scan_backend="adaptive_controlled"` additionally balances samples around the
@@ -114,8 +323,13 @@ These controls adapt PyEmittance's general routines; the exact switch settings
 used for the paper's virtual scans are not established. In particular this
 backend can exceed the paper's nominal 30 virtual queries. The original
 `adaptive_pyemittance` remains available for the two-stage comparison. Actual
-independent verification remains the same fixed scan for every backend.
+independent verification defaults to the same fixed scan for every backend;
+matched adaptive measurements are available only for `adaptive_pyemittance`.
 See [scan controls and 200-query validation](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_SCAN_CONTROL.md).
+The subsequent two-stage comparison and frozen-posterior range/count/weighting
+factorial are documented in [scan ablations](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_SCAN_ABLATION.md).
+The offline entrypoint is `scripts/ablate_emit_multipoint_bax_scan.py`; its six
+diagnostic objectives are not production backend options and request no measurements.
 
 ## Method and explicit approximations
 
@@ -264,3 +478,60 @@ The subsequent history interventions and experimental options are described in
 The quality-screening confirmation with fresh seeds and batch recovery is described
 in [quality validation](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_QUALITY_VALIDATION.md).
 Its explicit CLI override is `src/apps/emit_measure/configs/multipoint_bax_quality70.json`.
+
+`AdaptiveScanObjective.measurement_scan(normalized_current)` creates a pure
+ask/tell scan for independent measurements using the same two-stage range
+adaptation and weighted fit as virtual paths. `next_request()` supplies the
+physical current and K1; `observe()` records both plane widths in mm or an
+explicit failure. It performs no device access or GP training. Reserve at most
+20 measurements for one plane or 30 for both. Each request costs one measurement,
+including failed attempts and repeated coordinates; repeated requests are not
+deduplicated into old readings. A failed attempt terminates this scan.
+
+JSON checkpoints replay the request sequence and reject changed optics/domain,
+energies, controls, or inconsistent scan coordinates. The caller must separately
+journal device intents, interrupted attempts and charge windows. This numerical
+component does not implement a durable machine transaction. The experiment
+workflow/factory now offer `measurement_scan='adaptive_pyemittance'` to journal
+these requests, reserve the full scan budget, aggregate ICT windows and replay
+completed points. Interrupted/failed attempts terminate that scan; they are not
+silently retried after device recovery. The offline prior/consBO benchmark offers
+the matching `--measurement-scan adaptive_pyemittance` option. The GUI exposes
+this as `Paper v5 (matched scans)` and retains `Paper v5 (fixed verification)`.
+The default and old archives retain the original fixed protocol; legacy numerical
+checkpoints are unchanged. Unknown/failed independent measurements disable GUI
+resume and direct the user to recover and start a new run.
+
+## Public LCLS offline comparison
+
+`lcls_surrogate.LCLSSurrogate` loads the pinned historical OTR2 neural model as
+numerical data, with verified SHA256 and exact scaling. It never executes archive
+code, unpickles scalers, or opens device connections. Supply an explicit 16-input
+reference; provenance retains out-of-training-range parameters. Inputs use BDES
+units, not HALF current amperes. This model has no ICT outputs and is only for
+algorithm tests; it is not a real-machine prior or a confirmed paper environment.
+
+`scripts/benchmark_emit_multipoint_lcls.py` compares ordinary BAX with unconstrained
+RBF/LCB full-scan BO using the matched measurement protocol. It archives all billed
+attempts, independent verification, source snapshots and evaluator-only noiseless
+predictions. The first noisy pilot stopped early in BAX; diagnostics identified
+likelihood-noise mismatch as an issue to calibrate before performance claims.
+See `docs/apps/EMIT_MULTIPOINT_BAX_PAPER_BASELINE.md` for commands and evidence.
+
+`lcls_noise` estimates a fixed scalar from independent noisy repeated widths,
+using the maximum group/plane sample SD. Its artifacts are explicitly offline,
+bind the model reference and simulated noise law, and cannot be used as machine
+noise calibrations. `scripts/calibrate_emit_multipoint_lcls.py` freezes the design
+before capture. The comparison CLI requires either an explicit likelihood noise
+or this calibration artifact; raw calibration observations never train the GP.
+Calibration costs are reported separately and included for standalone BAX runs.
+The relative-noise pilot still stops early with this conservative scalar, so the
+calibration workflow alone does not establish optimizer readiness.
+
+Both offline scripts also accept `--absolute-noise-mm`; set `--relative-noise 0`
+for homoscedastic measurements. Mixed components add in quadrature. Calibrations
+bind both components, while old artifacts missing the absolute term retain zero.
+The constant-noise pilot also stops early with full settings. A frozen-path
+search expansion and source review identify the acquisition validity gate as a
+separate policy to investigate; the core policy and recommendation checks have
+not been changed by these noise diagnostics.

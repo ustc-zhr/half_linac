@@ -65,6 +65,21 @@ class Domain:
 
 
 @dataclass(frozen=True)
+class ChargeLimit:
+    """Resolved workpoint charge threshold and future window error, both in nC.
+
+    Relative retention is resolved against a measured baseline by the workflow.
+    This model is a constraint on charge at a current setting, not an interlock.
+    """
+    minimum_nc: float
+    noise_std_nc: float
+
+    def __post_init__(self):
+        if any(not math.isfinite(v) or v <= 0 for v in (self.minimum_nc, self.noise_std_nc)):
+            raise ValueError("Charge threshold and noise must be finite and positive")
+
+
+@dataclass(frozen=True)
 class Config:
     seed: int = 0
     initial_queries: int = 10
@@ -87,8 +102,44 @@ class Config:
     entropy_quadrature_order: int = 16
     max_relative_emittance_error: float | None = None
     scan_backend: str = "fixed"
+    ict1: ChargeLimit | None = None
+    ict2: ChargeLimit | None = None
+    minimum_feasibility_probability: float = 0.95
+    information_qmc_samples: int = 512
+    model_mode: str = "ordinary"
+    width_noise_mode: str = "observed"
+    acquisition_validity: str = "legacy_fraction"
+    recommendation_review_samples: int = 0
+    recommendation_review_features: int = 0
 
     def __post_init__(self):
+        if (type(self.recommendation_review_samples) is not int
+                or (self.recommendation_review_samples != 0 and self.recommendation_review_samples < 32)
+                or type(self.recommendation_review_features) is not int or self.recommendation_review_features < 0
+                or (self.recommendation_review_samples == 0 and self.recommendation_review_features != 0)):
+            raise ValueError("Recommendation review requires at least 32 samples; features=0 reuses the search features")
+        if self.acquisition_validity not in ("legacy_fraction", "informative_output"):
+            raise ValueError("Unknown acquisition validity policy")
+        if self.acquisition_validity == "informative_output" and self.information_estimator != "mixture_marginal":
+            raise ValueError("Informative-output acquisition requires the mixture information estimator")
+        if self.width_noise_mode not in ("observed", "fixed"):
+            raise ValueError("Width noise mode must be observed or fixed")
+        if self.model_mode not in ("ordinary", "physics_mean"):
+            raise ValueError("Model mode must be ordinary or physics_mean")
+        for name in ("ict1", "ict2"):
+            value = getattr(self, name)
+            if isinstance(value, dict):
+                object.__setattr__(self, name, ChargeLimit(**value))
+            elif value is not None and not isinstance(value, ChargeLimit):
+                raise ValueError("Expected a ChargeLimit")
+        if self.ict2 is not None and self.ict1 is None:
+            raise ValueError("Enable ICT1 before adding ICT2")
+        if not 0 < self.minimum_feasibility_probability <= 1:
+            raise ValueError("Invalid joint charge feasibility probability")
+        if type(self.information_qmc_samples) is not int or self.information_qmc_samples < 32:
+            raise ValueError("At least 32 information QMC samples required")
+        if self.ict1 is not None and self.information_estimator != "mixture_marginal":
+            raise ValueError("Charge constraints require the joint mixture information estimator")
         if self.scan_backend not in ("fixed", "adaptive_pyemittance", "adaptive_controlled"):
             raise ValueError("Unknown virtual scan backend")
         if self.max_relative_emittance_error is not None and (
@@ -127,11 +178,16 @@ class Observation:
     k1: float
     widths_mm: dict[str, float]
     errors_mm: dict[str, float] | None = None
+    charges_nc: dict[str, float] | None = None
+    charge_errors_nc: dict[str, float] | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "current_a", tuple(float(v) for v in self.current_a))
         object.__setattr__(self, "widths_mm", dict(self.widths_mm))
         object.__setattr__(self, "errors_mm", dict(self.errors_mm or {}))
+        charges, errors = charge_values(self.charges_nc, self.charge_errors_nc)
+        object.__setattr__(self, "charges_nc", charges)
+        object.__setattr__(self, "charge_errors_nc", errors)
         if not isinstance(self.measurement_id, str) or not self.measurement_id:
             raise ValueError("A measurement identifier is required")
         if not self.widths_mm or any(k not in ("x", "y") or not math.isfinite(v) or v <= 0 for k, v in self.widths_mm.items()):
@@ -157,6 +213,18 @@ class Recommendation:
     emittance_mm_mrad: float | None = None
     interval_mm_mrad: tuple[float, float] | None = None
     valid_fraction: float = 0.0
+    charge_feasibility: dict[str, float] | None = None
+    joint_charge_feasibility: float | None = None
+    review: dict | None = None
+
+
+def charge_values(charges, errors):
+    charges, errors = dict(charges or {}), dict(errors or {})
+    if any(k not in ("ict1", "ict2") or not math.isfinite(v) or v < 0 for k, v in charges.items()):
+        raise ValueError("Charge measurements must be finite nonnegative nC values")
+    if any(k not in charges or not math.isfinite(v) or v <= 0 for k, v in errors.items()):
+        raise ValueError("Charge errors must be finite and positive")
+    return charges, errors
 
 
 def to_dict(value):

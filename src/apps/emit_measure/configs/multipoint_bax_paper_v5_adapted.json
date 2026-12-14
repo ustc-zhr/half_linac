@@ -1,0 +1,7 @@
+{
+  "initial_queries": 10,
+  "initial_design": "random",
+  "width_noise_mode": "fixed",
+  "scan_backend": "adaptive_pyemittance",
+  "max_relative_emittance_error": 0.7
+}

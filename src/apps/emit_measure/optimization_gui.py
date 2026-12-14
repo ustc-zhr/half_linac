@@ -441,39 +441,7 @@ class OptimizationDialog(QDialog):
         self.setObjectName('emitOptimization')
         self.resize(1120, 940)
         self.setMinimumSize(800, 720)
-        palette = host._palette()
-        self.setStyleSheet(f"""
-            QDialog#emitOptimization QLabel {{ font-weight: normal; }}
-            QDialog#emitOptimization QLabel[role="caption"] {{ color: {palette['muted_fg']}; }}
-            QDialog#emitOptimization QLabel#optTitle {{ font-size: 20px; font-weight: bold; }}
-            QDialog#emitOptimization QPushButton#optStart:enabled {{
-                background: {palette['metric_active_fg']}; color: {palette['window_bg']};
-                border-color: {palette['metric_active_fg']};
-            }}
-            QDialog#emitOptimization QPushButton {{
-                min-height: 20px; max-height: 20px; padding: 2px 12px;
-            }}
-            QDialog#emitOptimization QSplitter::handle {{ background: {palette['panel_border']}; }}
-            QDialog#emitOptimization QTableWidget {{ font-size: 12px; }}
-            QDialog#emitOptimization QHeaderView::section {{ font-size: 11px; }}
-            QDialog#emitOptimization QFrame[optimizationCard="true"] {{
-                background: {palette['panel_bg']};
-                border: 1px solid {palette['panel_border']}; border-radius: 10px;
-            }}
-            QDialog#emitOptimization QLabel[role="cardTitle"] {{
-                color: {palette['window_fg']}; font-size: 13px; font-weight: bold;
-                background: transparent; border: none;
-            }}
-            QDialog#emitOptimization QLabel {{ background: transparent; border: none; }}
-            QDialog#emitOptimization QWidget#optSettings,
-            QDialog#emitOptimization QWidget#optOptionsPanel,
-            QDialog#emitOptimization QWidget#optVariablePanel,
-            QDialog#emitOptimization QWidget#optRcdsSettings,
-            QDialog#emitOptimization QWidget#optBoSettings,
-            QDialog#emitOptimization QWidget#optBoAdvanced,
-            QDialog#emitOptimization QWidget#optChargeSettings,
-            QDialog#emitOptimization QWidget#optAlgorithmSettings {{ background: transparent; }}
-        """)
+        self.apply_theme()
         outer_layout = QVBoxLayout(self)
         outer_layout.setContentsMargins(0, 0, 0, 0)
         self.scroll_area = QScrollArea(self)
@@ -909,6 +877,9 @@ class OptimizationDialog(QDialog):
         self.tabs.addTab(conventional, "Conventional · RCDS / BO / CBO")
         self.infobax_page = InfoBAXPage(self)
         self.tabs.addTab(self.infobax_page, "InfoBAX")
+        from .multipoint_page import MultipointPage
+        self.multipoint_page = MultipointPage(self)
+        self.tabs.addTab(self.multipoint_page, "Continuous BAX")
         layout.addWidget(self.tabs, 1)
         layout.removeWidget(run_card)
         outer_layout.addWidget(run_card)
@@ -917,7 +888,7 @@ class OptimizationDialog(QDialog):
         self.pause_button = QPushButton("Pause and Restore", self)
         self.pause_button.setVisible(False)
         buttons.insertWidget(2, self.pause_button)
-        self.pause_button.clicked.connect(lambda: self.infobax_page.stop(pause=True))
+        self.pause_button.clicked.connect(lambda: self.tabs.currentWidget().stop(pause=True))
         self.tabs.currentChanged.connect(self.optimization_tab_changed)
         self.update_search_options()
         self.refresh_note()
@@ -926,6 +897,47 @@ class OptimizationDialog(QDialog):
         self.update_buttons()
         layout.activate()
         self.scroll_content.setMinimumHeight(max(680, layout.minimumSize().height()))
+
+    def apply_theme(self):
+        palette = self.host._palette()
+        self.setStyleSheet(f"""
+            QDialog#emitOptimization QLabel {{ font-weight: normal; }}
+            QDialog#emitOptimization QLabel[role="caption"] {{ color: {palette['muted_fg']}; }}
+            QDialog#emitOptimization QLabel#optTitle {{ font-size: 20px; font-weight: bold; }}
+            QDialog#emitOptimization QPushButton#optStart:enabled {{
+                background: {palette['metric_active_fg']}; color: {palette['window_bg']};
+                border-color: {palette['metric_active_fg']};
+            }}
+            QDialog#emitOptimization QPushButton {{
+                min-height: 20px; max-height: 20px; padding: 2px 12px;
+            }}
+            QDialog#emitOptimization QSplitter::handle {{ background: {palette['panel_border']}; }}
+            QDialog#emitOptimization QTableWidget {{ font-size: 12px; }}
+            QDialog#emitOptimization QHeaderView::section {{ font-size: 11px; }}
+            QDialog#emitOptimization QFrame[optimizationCard="true"] {{
+                background: {palette['panel_bg']};
+                border: 1px solid {palette['panel_border']}; border-radius: 10px;
+            }}
+            QDialog#emitOptimization QLabel[role="cardTitle"] {{
+                color: {palette['window_fg']}; font-size: 13px; font-weight: bold;
+                background: transparent; border: none;
+            }}
+            QDialog#emitOptimization QLabel {{ background: transparent; border: none; }}
+            QDialog#emitOptimization QWidget#optSettings,
+            QDialog#emitOptimization QWidget#optOptionsPanel,
+            QDialog#emitOptimization QWidget#optVariablePanel,
+            QDialog#emitOptimization QWidget#optRcdsSettings,
+            QDialog#emitOptimization QWidget#optBoSettings,
+            QDialog#emitOptimization QWidget#optBoAdvanced,
+            QDialog#emitOptimization QWidget#optChargeSettings,
+            QDialog#emitOptimization QWidget#optAlgorithmSettings {{ background: transparent; }}
+        """)
+        if hasattr(self, 'axes'):
+            self.style_plot()
+            self.canvas.draw_idle()
+        if hasattr(self, 'infobax_page'):
+            self.infobax_page.style_plot()
+            self.infobax_page.canvas.draw_idle()
 
     def make_card(self, title):
         card = QFrame(self)
@@ -941,13 +953,18 @@ class OptimizationDialog(QDialog):
     def info_active(self):
         return hasattr(self, "tabs") and self.tabs.currentIndex() == 1
 
+    def multipoint_active(self):
+        return hasattr(self, "tabs") and self.tabs.currentIndex() == 2
+
     def update_search_options(self):
         while self.options_grid.count():
             self.options_grid.takeAt(0)
         conventional_only = (self.algorithm, self.other_limit_enabled, self.other_limit, self.count)
         visible = []
         for label, control in self._option_fields:
-            show = not self.info_active() or control not in conventional_only
+            show = not (self.info_active() or self.multipoint_active()) or control not in conventional_only
+            if self.multipoint_active() and control is self.plane:
+                show = False
             label.setVisible(show)
             control.setVisible(show)
             if show:
@@ -969,8 +986,15 @@ class OptimizationDialog(QDialog):
         self.update_search_options()
         self.update_algorithm_settings()
         self.budget_note.setVisible(index == 0)
-        self.pause_button.setVisible(index == 1)
-        if index == 1:
+        self.pause_button.setVisible(index in (1, 2))
+        if index == 2:
+            self.multipoint_page.refresh_note()
+            self.multipoint_page.render()
+            if self.multipoint_page.state() is None:
+                self.status.setText("Continuous BAX ready. Select solenoids and configure the main-window measurement.")
+                self.progress_bar.setRange(0, 1); self.progress_bar.setValue(0)
+                self.progress_bar.setFormat("0 point attempts")
+        elif index == 1:
             self.infobax_page.refresh_note()
             self.infobax_page.render()
             if self.infobax_page.state() is None:
@@ -990,7 +1014,8 @@ class OptimizationDialog(QDialog):
         self.update_buttons()
 
     def busy(self):
-        return bool((hasattr(self, "infobax_page") and self.infobax_page.busy()) or (self.worker is not None and self.worker.isRunning()) or
+        return bool((hasattr(self, "multipoint_page") and self.multipoint_page.busy()) or
+                    (hasattr(self, "infobax_page") and self.infobax_page.busy()) or (self.worker is not None and self.worker.isRunning()) or
                     (self.reader is not None and self.reader.isRunning()))
 
     def settings_changed(self, *_args):
@@ -1026,7 +1051,7 @@ class OptimizationDialog(QDialog):
 
     def update_algorithm_settings(self):
         is_bo = self.algorithm.currentData() in ('bo', 'cbo')
-        show_charge = self.algorithm.currentData() == 'cbo' and not self.info_active()
+        show_charge = self.algorithm.currentData() == 'cbo' and not (self.info_active() or self.multipoint_active())
         self.rcds_settings.setVisible(not is_bo)
         self.bo_settings.setVisible(is_bo)
         self.charge_settings.setVisible(show_charge)
@@ -1180,6 +1205,8 @@ class OptimizationDialog(QDialog):
             self.refresh_note()
             if hasattr(self, "infobax_page"):
                 self.infobax_page.refresh_note()
+            if hasattr(self, "multipoint_page"):
+                self.multipoint_page.refresh_note()
             self.settings_changed()
 
     def refresh_note(self):
@@ -1229,6 +1256,8 @@ class OptimizationDialog(QDialog):
         busy = self.busy()
         if hasattr(self, "tabs"):
             self.tabs.tabBar().setEnabled(not busy and not self.fault)
+        if self.multipoint_active():
+            return self.multipoint_page.update_buttons()
         if self.info_active():
             page = self.infobax_page
             state = page.state()
@@ -1339,6 +1368,8 @@ class OptimizationDialog(QDialog):
     def start(self):
         if self.busy() or self.fault:
             return
+        if self.multipoint_active():
+            return self.multipoint_page.start()
         if self.info_active():
             return self.infobax_page.start()
         try:
@@ -1506,6 +1537,8 @@ class OptimizationDialog(QDialog):
             self.scan.stop()
 
     def stop(self):
+        if self.multipoint_active():
+            return self.multipoint_page.stop()
         if self.info_active():
             return self.infobax_page.stop()
         if self.session and self.busy():
@@ -1565,6 +1598,8 @@ class OptimizationDialog(QDialog):
             self.error(exc)
 
     def open_run_archive(self):
+        if self.multipoint_active():
+            return self.multipoint_page.load_run()
         if self.info_active():
             return self.infobax_page.load_run()
         root = resolve_app_runtime_paths(Path(__file__).parent, self.host.app_context)['runs_dir']
@@ -1629,6 +1664,8 @@ class OptimizationDialog(QDialog):
     def manual(self, action):
         if self.busy():
             return
+        if self.multipoint_active():
+            return self.multipoint_page.manual(action)
         if self.info_active():
             return self.infobax_page.manual(action)
         try:

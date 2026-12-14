@@ -7,19 +7,27 @@ import copy
 import numpy as np
 
 from .acquisition import OutputInformation
+from .charge import CurrentGaussianProcess, feasibility, query_coordinates
 from .initialization import initial_coordinate
 from .model import GaussianProcess
+from .physics_prior import FrozenTransportPrior, FrozenSimulationPrior, PhysicsMeanGaussianProcess, load_physics_prior
 from .search import search_minimum, support_subset
-from .types import Config, Domain, Observation, Recommendation, Suggestion, fingerprint, seed_for
+from .types import Config, Domain, Observation, Recommendation, Suggestion, charge_values, fingerprint, seed_for
 
 
 SCHEMA = "half_multipoint_bax_v1"
-IMPLEMENTATION = "rbf-width-output-neighborhood-v6"
+IMPLEMENTATION = "rbf-width-output-neighborhood-v11"
 
 
 class MultipointBAX:
-    def __init__(self, domain: Domain, objective, config: Config | None = None):
+    def __init__(self, domain: Domain, objective, config: Config | None = None, *, physics_prior=None):
         self.domain, self.objective, self.config = domain, objective, config or Config()
+        if self.config.model_mode == "physics_mean":
+            if not isinstance(physics_prior,(FrozenTransportPrior,FrozenSimulationPrior)) or physics_prior.domain != domain:
+                raise ValueError("Physics mode requires a frozen prior for the same domain")
+        elif physics_prior is not None:
+            raise ValueError("Enable physics_mean explicitly before supplying a prior")
+        self.physics_prior = physics_prior
         if (objective.domain != domain or len(objective.k1) != self.config.virtual_scan_points
                 or objective.backend != self.config.scan_backend
                 or objective.max_relative_emittance_error != self.config.max_relative_emittance_error):
@@ -30,6 +38,11 @@ class MultipointBAX:
         self._models = None
         self._previous_minima = []
         self._last_suggestion = None
+
+    @property
+    def charge_limits(self):
+        return {name: getattr(self.config, name) for name in ("ict1", "ict2")
+                if getattr(self.config, name) is not None}
 
     @property
     def attempts(self):
@@ -45,37 +58,61 @@ class MultipointBAX:
         self.domain.normalize(observation.current_a, observation.k1)
         if any(p not in observation.widths_mm for p in self.domain.planes):
             raise ValueError("Observation is missing a required plane")
+        if any(p not in observation.charges_nc for p in self.charge_limits):
+            raise ValueError("Observation is missing a required charge monitor")
         self.observations.append(copy.deepcopy(observation))
         self._ids.add(observation.measurement_id)
         self._models = self._last_suggestion = None
 
-    def record_failure(self, measurement_id, current_a, k1, reason):
+    def record_failure(self, measurement_id, current_a, k1, reason, charges_nc=None, charge_errors_nc=None):
         self.domain.normalize(current_a, k1)
         if self.attempts >= self.config.query_budget or not measurement_id or measurement_id in self._ids or not reason:
             raise ValueError("Invalid failure record, duplicate identifier, or exhausted budget")
-        self.failures.append(dict(measurement_id=measurement_id, current_a=tuple(current_a), k1=k1, reason=str(reason)))
+        charges, errors = charge_values(charges_nc, charge_errors_nc)
+        row = dict(measurement_id=measurement_id, current_a=tuple(current_a), k1=k1, reason=str(reason))
+        if charges:
+            row.update(charges_nc=charges, charge_errors_nc=errors)
+        self.failures.append(row)
         self._ids.add(measurement_id)
         self._last_suggestion = None
+        if charges:
+            self._models = None
 
     def _fit(self, parameters=None):
         if self._models is None:
             x = [self.domain.normalize(o.current_a, o.k1) for o in self.observations]
-            self._models = {p: GaussianProcess(x, [o.widths_mm[p] for o in self.observations],
-                [o.errors_mm.get(p, self.config.noise_std_mm) for o in self.observations],
+            model = GaussianProcess if self.physics_prior is None else PhysicsMeanGaussianProcess
+            models = {p: model(x, [o.widths_mm[p] for o in self.observations],
+                [self.config.noise_std_mm if self.config.width_noise_mode == 'fixed'
+                 else o.errors_mm.get(p, self.config.noise_std_mm) for o in self.observations],
                 seed=seed_for(self.config.seed, "gp", len(x), p), restarts=self.config.gp_restarts,
-                iterations=self.config.gp_iterations, parameters=None if parameters is None else parameters[p])
+                iterations=self.config.gp_iterations, parameters=None if parameters is None else parameters[p],
+                **({} if self.physics_prior is None else {'prior_mean': self.physics_prior.plane(p)}))
                 for p in self.domain.planes}
+            # Charge windows remain useful when the accompanying image fails.
+            records = [asdict(o) for o in self.observations]+self.failures
+            for name, limit in self.charge_limits.items():
+                rows = [r for r in records if name in r.get("charges_nc", {})]
+                models[name] = CurrentGaussianProcess(
+                    [self.domain.normalize(r['current_a'], r['k1'])[:-1] for r in rows],
+                    [r['charges_nc'][name] for r in rows],
+                    [r.get('charge_errors_nc', {}).get(name, limit.noise_std_nc) for r in rows],
+                    seed=seed_for(self.config.seed, 'charge_gp', len(rows), name),
+                    restarts=self.config.gp_restarts, iterations=self.config.gp_iterations,
+                    parameters=None if parameters is None else parameters[name])
+            self._models = models
         return self._models
 
-    def _paths(self, seed, count):
-        arrays = {p: gp.sample_paths(count, self.config.features, seed_for(seed, p)) for p, gp in self._fit().items()}
-        return [{p: arrays[p][i] for p in self.domain.planes} for i in range(count)]
+    def _paths(self, seed, count, *, features=None):
+        features = self.config.features if features is None else features
+        arrays = {p: gp.sample_paths(count, features, seed_for(seed, p)) for p, gp in self._fit().items()}
+        return [{p: arrays[p][i] for p in arrays} for i in range(count)]
 
-    def _search(self, function, dimension, seed, *, multiplier=1, extras=(), value_gradient=None):
+    def _search(self, function, dimension, seed, *, multiplier=1, extras=(), value_gradient=None, constraints=None):
         c = self.config
         return search_minimum(function, dimension, seed=seed, points=c.search_points*multiplier,
                               starts=c.local_starts*multiplier, iterations=c.local_iterations, extras=extras,
-                              value_gradient=value_gradient)
+                              value_gradient=value_gradient, constraints=constraints)
 
     def _information(self, seed, multiplier):
         paths = self._paths(seed, self.config.posterior_samples*multiplier)
@@ -84,10 +121,15 @@ class MultipointBAX:
             with self.objective.execution_session(path):
                 gradient = (None if self.objective.value_gradient is None else
                             lambda u: self.objective.value_gradient(path, u))
+                constraints = None
+                if self.charge_limits:
+                    def constraints(u):
+                        return np.column_stack([path[name](query_coordinates(u))-limit.minimum_nc
+                                                for name, limit in self.charge_limits.items()])
                 current, _, trace = self._search(lambda u: self.objective.evaluate(path, u), self.domain.dimension,
                                                  seed_for(seed, "inner", i), multiplier=multiplier,
                                                  extras=self._previous_minima,
-                                                 value_gradient=gradient)
+                                                 value_gradient=gradient, constraints=constraints)
                 outputs.append(current)
                 points = self.objective.execution_coordinates(path, trace)
                 # Always preserve all queries at the minimizer, including queries
@@ -99,7 +141,9 @@ class MultipointBAX:
         information = OutputInformation(self._fit(), paths, outputs, supports,
             neighbors=min(self.config.output_neighbors*multiplier, len(paths)-1),
             noise_std_mm=self.config.noise_std_mm, estimator=self.config.information_estimator,
-            quadrature_order=self.config.entropy_quadrature_order)
+            quadrature_order=self.config.entropy_quadrature_order,
+            observation_noise={name: limit.noise_std_nc for name, limit in self.charge_limits.items()},
+            qmc_samples=self.config.information_qmc_samples)
         return information, outputs
 
     def propose(self):
@@ -133,13 +177,22 @@ class MultipointBAX:
                 "valid_output_fraction": information.valid_output_fraction,
                 "max_eig_nats": float(gain) if np.isfinite(gain) else None,
                 "path_support_limit": self.config.path_support*multiplier,
-                "neighbors": self.config.output_neighbors*multiplier})
-            if query is not None and np.isfinite(gain) and gain > self.config.eig_tolerance and information.valid_output_fraction >= self.config.minimum_valid_fraction:
+                "neighbors": self.config.output_neighbors*multiplier,
+                "charge_monitors": list(self.charge_limits)})
+            valid_outputs = information.valid_output_fraction >= self.config.minimum_valid_fraction
+            if self.config.acquisition_validity == "informative_output":
+                # The mixture already represents failed minimizer searches as
+                # one output category. Information about this category can guide
+                # further measurements without establishing a recommendation.
+                # All-failed outputs remain unusable; positive MI is also needed.
+                valid_outputs = information.valid_output_fraction > 0
+                diagnostics[-1]["acquisition_validity"] = self.config.acquisition_validity
+            if query is not None and np.isfinite(gain) and gain > self.config.eig_tolerance and valid_outputs:
                 self._previous_minima = [o.tolist() for o in outputs if o is not None][:self.config.local_starts]
                 current, k1 = self.domain.physical(query)
                 self._last_suggestion = Suggestion("ready", current, k1, eig_nats=float(gain), diagnostics={"attempts": diagnostics})
                 return copy.deepcopy(self._last_suggestion)
-            status = ("insufficient_valid_outputs" if information.valid_output_fraction < self.config.minimum_valid_fraction
+            status = ("insufficient_valid_outputs" if not valid_outputs
                       else "numerical_failure" if not np.isfinite(gain) or gain < -self.config.eig_tolerance
                       else "information_stalled")
         self._last_suggestion = Suggestion(status, diagnostics={"attempts": diagnostics})
@@ -158,37 +211,87 @@ class MultipointBAX:
             # The conditional mean and its valid fraction are both exposed.
             mean[fraction < self.config.minimum_valid_fraction] = np.inf
             return mean, fraction, values
+        constraints = None
+        if self.charge_limits:
+            def constraints(u):
+                return (feasibility(self._fit(), self.charge_limits, u)[1]
+                        -self.config.minimum_feasibility_probability)[:, None]
         current, score, _ = self._search(lambda u: statistics(u)[0], self.domain.dimension, seed,
-                                        extras=self._previous_minima)
+                                        extras=self._previous_minima, constraints=constraints)
         if current is None:
-            return Recommendation("no_valid_recommendation")
+            return Recommendation("no_feasible_recommendation" if self.charge_limits else "no_valid_recommendation")
         _, fraction, values = statistics(current)
         finite = values[:, 0][np.isfinite(values[:, 0])]
         physical, _ = self.domain.physical(np.r_[current, .5])
-        return Recommendation("predicted", physical, float(score), tuple(map(float, np.quantile(finite, [.025, .975]))), float(fraction[0]))
+        probabilities, joint = feasibility(self._fit(), self.charge_limits, current)
+        charge = {name: float(p[0]) for name, p in probabilities.items()} if probabilities else None
+        joint_charge = float(joint[0]) if probabilities else None
+        review = None
+        if self.config.recommendation_review_samples:
+            # Freeze the selected candidate before drawing this independent ensemble.
+            # A failed review never starts another search on the same review samples.
+            review_seed = seed_for(self.config.seed, "recommend-review", self.attempts)
+            features = self.config.recommendation_review_features or self.config.features
+            review_paths = self._paths(review_seed, self.config.recommendation_review_samples, features=features)
+            reviewed = np.array([self.objective.evaluate(path, current)[0] for path in review_paths])
+            finite = reviewed[np.isfinite(reviewed)]
+            reviewed_fraction = len(finite)/len(reviewed)
+            review = dict(candidate_current_a=list(physical), seed=review_seed, samples=len(reviewed), features=features,
+                          search_valid_fraction=float(fraction[0]), search_emittance_mm_mrad=float(score),
+                          valid_count=len(finite), valid_fraction=reviewed_fraction,
+                          minimum_valid_fraction=self.config.minimum_valid_fraction,
+                          emittance_mm_mrad=float(finite.mean()) if len(finite) else None,
+                          interval_mm_mrad=tuple(map(float, np.quantile(finite, [.025, .975]))) if len(finite) else None,
+                          passed=reviewed_fraction >= self.config.minimum_valid_fraction)
+            if not review['passed']:
+                return Recommendation("recommendation_review_failed", valid_fraction=reviewed_fraction,
+                                      charge_feasibility=charge, joint_charge_feasibility=joint_charge, review=review)
+            score, fraction = review['emittance_mm_mrad'], [reviewed_fraction]
+        return Recommendation("predicted", physical, float(score), tuple(map(float, np.quantile(finite, [.025, .975]))), float(fraction[0]),
+                              charge, joint_charge, review)
 
     def to_checkpoint(self):
         parameters = None if not self.observations else {p: gp.parameters.tolist() for p, gp in self._fit().items()}
         return {"schema": SCHEMA, "implementation": IMPLEMENTATION, "domain": asdict(self.domain),
                 "config": asdict(self.config), "objective_fingerprint": self.objective.fingerprint,
+                "physics_prior": None if self.physics_prior is None else self.physics_prior.to_dict(),
+                "physics_prior_fingerprint": None if self.physics_prior is None else self.physics_prior.fingerprint,
                 "observations": [asdict(o) for o in self.observations], "failures": copy.deepcopy(self.failures),
                 "model_parameters": parameters, "previous_minima": copy.deepcopy(self._previous_minima),
                 "last_suggestion": None if self._last_suggestion is None else asdict(self._last_suggestion)}
 
     @classmethod
-    def from_checkpoint(cls, objective, data):
+    def from_checkpoint(cls, objective, data, *, physics_prior=None):
         if data.get("schema") != SCHEMA or data.get("implementation") not in (
-                IMPLEMENTATION, "rbf-width-output-neighborhood-v2", "rbf-width-output-neighborhood-v3",
-                "rbf-width-output-neighborhood-v4", "rbf-width-output-neighborhood-v5"):
+                IMPLEMENTATION, "rbf-width-output-neighborhood-v10", "rbf-width-output-neighborhood-v9", "rbf-width-output-neighborhood-v8", "rbf-width-output-neighborhood-v2", "rbf-width-output-neighborhood-v3",
+                "rbf-width-output-neighborhood-v4", "rbf-width-output-neighborhood-v5", "rbf-width-output-neighborhood-v6",
+                "rbf-width-output-neighborhood-v7"):
             raise ValueError("Unsupported checkpoint engine or version")
         if data.get("objective_fingerprint") != objective.fingerprint:
             raise ValueError("Frozen transport/virtual scan differs from checkpoint")
         config = dict(data["config"])
+        if data['implementation'] not in (IMPLEMENTATION, "rbf-width-output-neighborhood-v10", "rbf-width-output-neighborhood-v9") and config.get('width_noise_mode', 'observed') != 'observed':
+            raise ValueError('Legacy checkpoints cannot change the width likelihood mode')
+        if data['implementation'] not in (IMPLEMENTATION, "rbf-width-output-neighborhood-v10") and config.get('acquisition_validity', 'legacy_fraction') != 'legacy_fraction':
+            raise ValueError('Legacy checkpoints cannot change the acquisition validity policy')
+        if data['implementation'] != IMPLEMENTATION and any(config.get(name, 0) != 0 for name in
+                ('recommendation_review_samples', 'recommendation_review_features')):
+            raise ValueError('Legacy checkpoints cannot enable recommendation review')
         if data["implementation"] == "rbf-width-output-neighborhood-v2":
             config.setdefault("initial_design", "random")
         if data["implementation"] in ("rbf-width-output-neighborhood-v2", "rbf-width-output-neighborhood-v3"):
             config.setdefault("information_estimator", "analytic_marginal")
-        obj = cls(Domain(**data["domain"]), objective, Config(**config))
+        stored = data.get('physics_prior')
+        if stored is not None:
+            archived = load_physics_prior(stored)
+            if archived.fingerprint != data.get('physics_prior_fingerprint'):
+                raise ValueError('Physics prior artifact fingerprint mismatch')
+            if physics_prior is not None and physics_prior.fingerprint != archived.fingerprint:
+                raise ValueError('Physics prior differs from checkpoint')
+            physics_prior = archived
+        elif physics_prior is not None or data.get('physics_prior_fingerprint') is not None:
+            raise ValueError('Cannot add or replace the prior of an archived run')
+        obj = cls(Domain(**data["domain"]), objective, Config(**config),physics_prior=physics_prior)
         for row in data["observations"]:
             obj.observe(Observation(**row))
         for row in data["failures"]:

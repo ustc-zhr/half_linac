@@ -60,7 +60,7 @@ def output_information_scores(prior_entropy, means, variances, neighborhoods):
 
 class OutputInformation:
     def __init__(self, models, paths, outputs, supports, *, neighbors, noise_std_mm,
-                 estimator="mixture_marginal", quadrature_order=16):
+                 estimator="mixture_marginal", quadrature_order=16, observation_noise=None, qmc_samples=512):
         if estimator not in ("analytic_marginal", "mixture_marginal", "gaussian_neighborhood"):
             raise ValueError("Unknown output information estimator")
         self.estimator = estimator
@@ -68,6 +68,11 @@ class OutputInformation:
         self.models, self.planes = models, tuple(models)
         self.outputs = outputs
         self.noise_std_mm = noise_std_mm
+        self.noise = {p: noise_std_mm for p in models}
+        self.noise.update(observation_noise or {})
+        if set(self.noise) != set(models) or any(not np.isfinite(v) or v <= 0 for v in self.noise.values()):
+            raise ValueError("Each modeled observable requires finite positive noise")
+        self.qmc_samples = qmc_samples
         self.conditionals = []
         self.neighborhoods = []
         valid = np.array([o is not None for o in outputs])
@@ -89,6 +94,8 @@ class OutputInformation:
                 if not len(support):
                     per_plane[plane] = None
                     continue
+                if hasattr(gp, 'support_coordinates'):
+                    support = gp.support_coordinates(support)
                 mean, covariance = gp.predict(support, full_cov=True)
                 jitter = max(gp.scale**2*1e-8, 1e-14)
                 factor = cho_factor(covariance+np.eye(len(support))*jitter, lower=True)
@@ -116,8 +123,8 @@ class OutputInformation:
                     mean = mean+cross@alpha
                     variance = variance-np.sum(cross*cho_solve(factor, cross.T).T, axis=1)
                 means[i, :, j] = mean
-                variances[i, :, j] = np.maximum(variance, 0.)+self.noise_std_mm**2
-        entropy = sum(.5*np.log(2*np.pi*np.e*(prior[p][1]+self.noise_std_mm**2)) for p in self.planes)
+                variances[i, :, j] = np.maximum(variance, 0.)+self.noise[plane]**2
+        entropy = sum(.5*np.log(2*np.pi*np.e*(prior[p][1]+self.noise[p]**2)) for p in self.planes)
         return entropy, means, variances
 
     def scores(self, queries, *, include_mixture=False, quadrature_order=None):
@@ -126,13 +133,15 @@ class OutputInformation:
         scores = output_information_scores(entropy, means, variances, self.neighborhoods)
         if include_mixture:
             scores['mixture_marginal'] = mixture_information(means, variances, self.neighborhoods,
-                order=self.quadrature_order if quadrature_order is None else quadrature_order)
+                order=self.quadrature_order if quadrature_order is None else quadrature_order,
+                qmc_samples=self.qmc_samples)
         return scores
 
     def __call__(self, queries):
         entropy, means, variances = self.predictive_components(queries)
         if self.estimator == 'mixture_marginal':
-            return mixture_information(means, variances, self.neighborhoods, order=self.quadrature_order)
+            return mixture_information(means, variances, self.neighborhoods, order=self.quadrature_order,
+                                       qmc_samples=self.qmc_samples)
         if self.estimator == 'gaussian_neighborhood':
             moments = [mixture_moments(means[g],variances[g]) for g in self.neighborhoods]
             return gaussian_output_information(np.array([m[0] for m in moments]),

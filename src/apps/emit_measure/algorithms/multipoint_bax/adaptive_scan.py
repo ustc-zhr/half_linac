@@ -141,6 +141,24 @@ class AdaptiveScanObjective(ScanObjective):
         return np.concatenate((np.broadcast_to(currents[:,None,:], (*scans.shape,self.domain.dimension)),
                                scans[:,:,None]), axis=2)
 
+    def fit_plane(self, plane, k1, widths_mm):
+        """Common fine-scan fit for virtual paths and independent measurements."""
+        if plane not in self.domain.planes:
+            raise ValueError("Plane is outside the scan target")
+        return self._fit_rows(self._transport(np.asarray(k1), plane), widths_mm)
+
+    def _fit_rows(self, rows, widths_mm):
+        return weighted_fit(rows, widths_mm, self.beta_gamma,
+                            max_relative_error=self.max_relative_emittance_error)
+
+    def measurement_scan(self, current):
+        """Create a pure, replayable scan; ``current`` uses normalized coordinates.
+
+        This does not change the legacy fixed ``reconstruct`` contract or start I/O.
+        """
+        from .measurement_scan import AdaptiveMeasurementScan
+        return AdaptiveMeasurementScan(self, current)
+
     def _ranges(self, paths, currents):
         currents = np.atleast_2d(currents)
         coarse = self._coordinates(currents, np.broadcast_to(np.linspace(0,1,COARSE_POINTS), (len(currents),COARSE_POINTS)))
@@ -189,8 +207,7 @@ class AdaptiveScanObjective(ScanObjective):
                 k1 = low+coordinates[:,:,-1]*(high-low)
                 rows = np.asarray(self._transport(k1.ravel(),plane)).reshape(len(valid),FINE_POINTS,2)
                 for j,i in enumerate(valid):
-                    fits[i] = weighted_fit(rows[j],widths[j],self.beta_gamma,
-                                           max_relative_error=self.max_relative_emittance_error)
+                    fits[i] = self._fit_rows(rows[j], widths[j])
             for i in range(len(currents)):
                 result[i]["planes"][plane] = {"fit": fits[i], "fine_coordinates":
                     self._coordinates(currents[i:i+1],ranges[plane][i][None,:])[0]}

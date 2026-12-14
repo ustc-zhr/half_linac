@@ -1,0 +1,234 @@
+"""Frozen application factory and recovery with real mappings / injected PVs."""
+from dataclasses import replace
+import copy
+import json
+from types import SimpleNamespace
+import unittest
+
+import numpy as np
+
+import test_multipoint_machine as machine_tests
+from half_linac.src.apps.emit_measure.algorithms.multipoint_bax import Domain, FrozenTransportPrior
+from half_linac.src.apps.emit_measure.algorithms.multipoint_bax.profiles import experiment_config
+from half_linac.src.apps.emit_measure.control import emittance_lock
+from half_linac.src.apps.emit_measure.multipoint_framework import (
+    CONTRACT_FILE, build_multipoint_experiment, load_multipoint_experiment,
+)
+from half_linac.src.apps.emit_measure.optimization import ChargeConstraint, OptimizationVariable
+from half_linac.src.shared.beam_diagnostics.roi import ImageROI
+from scripts.benchmark_emit_multipoint_bax_prior import frozen_prior
+from scripts.compare_emit_multipoint_experiments import compare_runs
+
+
+class FrameworkTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = machine_tests.MachineAdapterTests()
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.experiment, self.machine = self.fixture.make()
+        f, m = self.fixture, self.machine
+        self.context = f.context
+        from half_linac.src.shared.machine_profile import resolve_channel
+        from half_linac.src.apps.emit_measure.multipoint_conditions import SCHEMA
+        self.conditions = dict(schema=SCHEMA, source='Injected fixed SS02 test value; not a machine model', checks=[
+            dict(element_id='SS02', channel='current_readback', value=1., absolute_tolerance=.01, units='native_pv')])
+        f.values[resolve_channel(self.context, 'SS02', 'current_readback')] = 1.
+        self.directory = f.directory/'framework'
+        measurement = replace(m.measurement, background=np.zeros((64, 64)), roi=ImageROI(0, 0, 64, 64))
+        self.paras = SimpleNamespace(app_context=f.context, defer_measurement_prepare=False,
+            scan_strategy='grid', k1_from=-1., k1_end=1., k1_mode='absolute', k1_unit='1/m^2', k1_steps=5,
+            restore_quad=SimpleNamespace(initial_k1=0.), quad_name='QT02', flag_name='PRF07', EnergyMeV=50.,
+            model_line='test', model_elements=[], model_lattice_overrides={}, model_snapshot_metadata={},
+            flagImagePV=measurement.image_pv, flag_pixel_shape=measurement.pixel_shape,
+            flag_image_extent=measurement.extent, samples=3, settle_time=0., sample_interval=0.,
+            roi=measurement.roi, background_image=measurement.background, flagExposurePV='exposure')
+        self.options = dict(get=f.get, put=f.put, charge_samplers={})
+        self.variables = (OptimizationVariable('SS01', 0., 2.),)
+        self.config = replace(self.experiment.config.numerical, query_budget=22)
+        self.maps = []
+
+    def backend(self, *args, **kwargs):
+        def get_map(start, end, *, k1, **options):
+            self.maps.append(k1)
+            a = np.eye(4)
+            a[0, :2] = (1-k1, 1.)
+            a[2, 2:] = (1+k1, 1.)
+            return a
+        return SimpleNamespace(get_map=get_map)
+
+    def build(self, **kwargs):
+        return build_multipoint_experiment(self.paras, self.variables, self.directory,
+            numerical=self.config, solenoid_settle=0., machine_options=self.options,
+            backend_factory=self.backend, **kwargs)
+
+    def reference_prior(self, domain=None, *, conditions=True):
+        """Independent beam-matrix interface fixture, with fully injected I/O.
+
+        This is not the benchmark/model prior and is not a measured machine
+        artifact. The forbidden model-prior path is tested separately below.
+        """
+        domain = domain or self.machine.domain
+        axes = [[0., 1.], [0., .5, 1.]]
+        rows = {}
+        for plane in domain.planes:
+            k1 = np.linspace(*domain.k1_bounds, 3)
+            a = 1+(-1 if plane == 'x' else 1)*k1
+            table = np.column_stack([a, np.ones(3), np.zeros(3), np.zeros(3)])
+            if plane == 'y':
+                table = table[:, [2, 3, 0, 1]]
+            rows[plane] = np.broadcast_to(table, (2, 3, 4)).copy()
+        provenance = dict(source='Independent reference covariance fixture; injected I/O only, not measured machine data',
+                          machine_id='half', variables=['SS01'], quad='QT02', screen='PRF07')
+        if conditions:
+            provenance['operating_conditions'] = self.conditions
+        return FrozenTransportPrior(domain, axes, rows, np.eye(4)*4e-8,
+                                    model_id='test-reference-beam-matrix', provenance=provenance)
+
+    def test_freeze_resume_without_model_or_camera_reads_and_detect_contract_drift(self):
+        workflow = self.build()
+        self.assertEqual(len(self.maps), 5)
+        self.assertFalse(self.fixture.reads)
+        self.assertFalse(self.fixture.writes)
+        workflow.request_pause()
+        self.assertEqual(workflow.run()['status'], 'paused')
+        loaded = load_multipoint_experiment(self.context, self.directory, machine_options=self.options)
+        self.assertFalse(self.fixture.reads)
+        self.assertEqual(loaded.objective.fingerprint, workflow.objective.fingerprint)
+        self.assertEqual(loaded.machine.measurement.roi, self.paras.roi)
+        result = loaded.run()
+        self.assertEqual(result['status'], 'completed', result['error'])
+        self.assertEqual(result['restoration_status'], 'succeeded')
+        self.assertEqual(self.fixture.images, 3*len(loaded.records))
+        self.assertEqual(len(self.maps), 5)
+        path = self.directory/CONTRACT_FILE
+        contract = json.loads(path.read_text())
+        contract['projections']['x'][0][0] += .01
+        path.write_text(json.dumps(contract))
+        with self.assertRaisesRegex(ValueError, 'identity changed'):
+            load_multipoint_experiment(self.context, self.directory, machine_options=self.options)
+
+    def test_recovery_ignores_lost_background_and_camera_but_checks_device_identity(self):
+        workflow = self.build()
+        workflow.initial = workflow.machine.snapshot()
+        workflow.machine.prepare(workflow.initial, self.directory)
+        workflow.machine.apply_current((.8,), lambda: None)
+        workflow.machine.quad.move(.3, lambda: None)
+        workflow.restoration_status = 'pending'; workflow.save()
+        (self.directory/'background.npy').unlink()
+        self.fixture.values['exposure'] = None
+        self.fixture.reads.clear()
+        recovery = load_multipoint_experiment(self.context, self.directory, recovery_only=True,
+                                             machine_options=self.options)
+        self.assertFalse(self.fixture.reads)
+        with self.assertRaises(RuntimeError):
+            recovery.run()
+        recovery.manual_move()
+        self.assertEqual(recovery.restoration_status, 'succeeded')
+        self.assertEqual(self.fixture.values[self.fixture.pvs['s']], 1.)
+        self.assertEqual(self.fixture.values[self.fixture.pvs['k']], 0.)
+        self.assertNotIn('exposure', self.fixture.reads)
+        with self.assertRaises(FileNotFoundError):
+            load_multipoint_experiment(self.context, self.directory, machine_options=self.options)
+        path = self.directory/CONTRACT_FILE
+        contract = json.loads(path.read_text()); contract['measurement_contract']['channels']['SS01']['channels'] = {}
+        path.write_text(json.dumps(contract))
+        with self.assertRaisesRegex(ValueError, 'mapping or limits'):
+            load_multipoint_experiment(self.context, self.directory, recovery_only=True, machine_options=self.options)
+
+    def test_prior_binding_and_embedded_restore(self):
+        self.config = replace(self.config, model_mode='physics_mean')
+        artifact = self.reference_prior().to_dict()
+        prior = FrozenTransportPrior.from_dict(artifact)
+        workflow = self.build(physics_prior=prior)
+        workflow.request_pause(); workflow.run()
+        loaded = load_multipoint_experiment(self.context, self.directory, machine_options=self.options)
+        self.assertEqual(loaded.physics_prior.fingerprint, prior.fingerprint)
+        self.directory = self.fixture.directory/'bad_prior'
+        artifact['provenance']['variables'] = ['SS02']
+        with self.assertRaisesRegex(ValueError, 'provenance'):
+            self.build(physics_prior=FrozenTransportPrior.from_dict(artifact))
+        self.assertFalse(self.fixture.writes)
+
+    def test_factory_requires_lease_and_rejects_coupled_reconstruction(self):
+        with emittance_lock('half', 'real'):
+            with self.assertRaises(Exception):
+                self.build()
+        backend = self.backend
+        def coupled(*args, **kwargs):
+            model = backend(*args, **kwargs)
+            def get_map(*args, **kwargs):
+                a = model.get_map(*args, **kwargs); a[0, 2] = .01; return a
+            return SimpleNamespace(get_map=get_map)
+        self.backend = coupled
+        with self.assertRaisesRegex(ValueError, 'Coupled'):
+            self.build()
+        self.assertFalse(self.fixture.writes)
+
+    def inject_joint_plane_measurement(self):
+        original = self.fixture.get
+        def get(pv, **kwargs):
+            if pv != self.fixture.pvs['image']:
+                return original(pv, **kwargs)
+            self.fixture.images += 1
+            u = self.fixture.values[self.fixture.pvs['s']]/2
+            k = self.fixture.values[self.fixture.pvs['k']]
+            x, y = np.meshgrid(np.linspace(-2., 2., 64), np.linspace(-2., 2., 64))
+            sx2 = .04*(1+3*(u-.25)**2)*((1-k)**2+1)
+            sy2 = .04*(1+2*(u-.35)**2)*((1+k)**2+1)
+            return (1000*np.exp(-x*x/(2*sx2)-y*y/(2*sy2))).ravel()
+        self.options.update(get=get, charge_samplers=self.machine.samplers)
+
+    def test_joint_plane_physics_and_dual_ict_share_full_framework_path(self):
+        self.config = replace(self.config, model_mode='physics_mean')
+        domain = Domain((0.,), (2.,), (-1., 1.), 50., 'xy')
+        artifact = self.reference_prior(domain).to_dict()
+        self.inject_joint_plane_measurement()
+        workflow = self.build(target='xy', physics_prior=FrozenTransportPrior.from_dict(artifact),
+            ict1_constraint=ChargeConstraint(minimum_nc=.8),
+            ict2_constraint=ChargeConstraint(element_id='ICT02', retention=.9))
+        result = workflow.run()
+        self.assertEqual(result['status'], 'completed', result['error'])
+        self.assertEqual(result['restoration_status'], 'succeeded')
+        self.assertTrue(all(v['passed'] for v in workflow.verification_charge.values()))
+        self.assertEqual(set(workflow.core.charge_limits), {'ict1', 'ict2'})
+        self.assertTrue(all(set(r['measurement']['widths_mm']) == {'x', 'y'} for r in workflow.records))
+        restored = load_multipoint_experiment(self.context, self.directory, machine_options=self.options)
+        self.assertEqual(restored.core.to_checkpoint(), workflow.core.to_checkpoint())
+
+    def test_paired_matched_scans_with_both_constraints_use_same_framework_contract(self):
+        self.inject_joint_plane_measurement()
+        domain = Domain((0.,), (2.,), (-1., 1.), 50., 'xy')
+        base = experiment_config('paper_v5_adapted', base=self.config, query_budget=74)
+        outputs = {}
+        for mode in ('ordinary', 'physics_mean'):
+            self.directory = self.fixture.directory/mode
+            self.config = replace(base, model_mode=mode)
+            prior = self.reference_prior(domain) if mode == 'physics_mean' else None
+            workflow = self.build(target='xy', physics_prior=prior, operating_conditions=self.conditions,
+                measurement_scan='adaptive_pyemittance', ict1_constraint=ChargeConstraint(minimum_nc=.8),
+                ict2_constraint=ChargeConstraint(element_id='ICT02', retention=.9))
+            result = workflow.run()
+            self.assertEqual(result['status'], 'completed', result['error'])
+            self.assertEqual(result['restoration_status'], 'succeeded')
+            self.assertEqual(workflow.machine.snapshot(), result['initial'])
+            outputs[mode] = self.directory
+
+        report = compare_runs(outputs['ordinary'], outputs['physics_mean'])
+        self.assertTrue(report['pairing_passed'], report['pairing_checks'])
+        for outcome in report['runs'].values():
+            self.assertEqual(outcome['points_by_phase'], {'baseline': 30, 'search': 14, 'verification': 30})
+            self.assertEqual(set(outcome['verified_charge']), {'ict1', 'ict2'})
+            self.assertTrue(all(r['passed'] for r in outcome['verified_charge'].values()))
+
+    def test_benchmark_prior_is_rejected_before_real_factory_io(self):
+        self.config = replace(self.config, model_mode='physics_mean')
+        prior = frozen_prior(self.machine.domain, 'matched')
+        with self.assertRaisesRegex(ValueError, 'offline algorithm tests only'):
+            self.build(physics_prior=prior)
+        self.assertFalse(self.maps)
+        self.assertFalse(self.fixture.reads)
+        self.assertFalse(self.fixture.writes)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -7,7 +7,8 @@ from scipy.optimize import minimize
 from scipy.stats import qmc
 
 
-def search_minimum(function, dimension, *, seed, points, starts, iterations, extras=(), value_gradient=None):
+def search_minimum(function, dimension, *, seed, points, starts, iterations, extras=(), value_gradient=None,
+                   constraints=None):
     engine = qmc.Sobol(d=dimension, scramble=True, seed=seed)
     design = engine.random_base2(int(np.ceil(np.log2(points))))[:points]
     # Include faces and corners, not only interior random points.
@@ -22,6 +23,8 @@ def search_minimum(function, dimension, *, seed, points, starts, iterations, ext
     candidates = np.unique(np.vstack(candidates), axis=0)
     values = np.asarray(function(candidates), dtype=float)
     values = np.where(np.isfinite(values), values, np.inf)
+    if constraints is not None:
+        return constrained_minimum(function, constraints, candidates, values, starts, iterations)
     finite = np.flatnonzero(np.isfinite(values))
     trace = [candidates]
     if not len(finite):
@@ -45,6 +48,65 @@ def search_minimum(function, dimension, *, seed, points, starts, iterations, ext
         if np.isfinite(value) and value < score:
             best, score = point, value
     return best, score, np.vstack(trace)
+
+
+def constrained_minimum(function, constraints, candidates, values, starts, iterations):
+    """SLSQP searches finite objectives with explicit nonnegative charge margins.
+
+    Infeasible starts can reach narrow feasible regions. Only strictly feasible
+    evaluated points can be returned; solver success alone is insufficient.
+    Constraint evaluations are included in the virtual execution trace.
+    """
+    trace = [candidates]
+    margins = np.asarray(constraints(candidates))
+    violation = np.maximum(-margins, 0.).sum(axis=1)
+    finite = np.isfinite(values) & np.all(np.isfinite(margins), axis=1)
+    feasible = finite & np.all(margins >= 0, axis=1)
+    best, score = None, np.inf
+    if feasible.any():
+        index = np.argmin(np.where(feasible, values, np.inf))
+        best, score = candidates[index].copy(), float(values[index])
+    order = np.flatnonzero(finite)
+    order = order[np.lexsort((values[order], violation[order]))]
+    penalty = max(1., np.max(np.abs(values[finite])) if finite.any() else 1.)*1e6
+
+    def value(point):
+        trace.append(point[None, :].copy())
+        result = float(function(point[None, :])[0])
+        return result if np.isfinite(result) else penalty
+
+    def margin(point):
+        trace.append(point[None, :].copy())
+        return np.asarray(constraints(point[None, :]))[0]
+
+    for index in order[:starts]:
+        result = minimize(value, candidates[index], method="SLSQP", bounds=[(0., 1.)]*candidates.shape[1],
+                          constraints={"type": "ineq", "fun": margin},
+                          options={"maxiter": iterations, "ftol": 1e-9})
+        # Keep feasible intermediate points even if the last step is infeasible.
+        trace.append(np.clip(result.x, 0., 1.)[None, :])
+    visited = np.unique(np.vstack(trace), axis=0)
+    margins = np.asarray(constraints(visited))
+    feasible = np.all(np.isfinite(margins) & (margins >= 0), axis=1)
+
+    def satisfies_constraints(point):
+        margin = np.asarray(constraints(point[None, :]))
+        return np.all(np.isfinite(margin) & (margin >= 0))
+
+    # A batched prediction can round a boundary margin differently from the
+    # single-point evaluation used when reporting the selected current.
+    if best is not None and not satisfies_constraints(best):
+        best, score = None, np.inf
+    if feasible.any():
+        points = visited[feasible]
+        results = np.asarray(function(points))
+        results = np.where(np.isfinite(results), results, np.inf)
+        for index in np.argsort(results, kind="stable"):
+            if results[index] >= score:
+                break
+            if satisfies_constraints(points[index]):
+                return points[index].copy(), float(results[index]), visited
+    return best, score, visited
 
 
 def support_subset(points, maximum):

@@ -10,7 +10,8 @@ import itertools
 
 import numpy as np
 from numpy.polynomial.hermite import hermgauss
-from scipy.special import logsumexp
+from scipy.special import logsumexp, ndtri
+from scipy.stats import qmc
 
 
 @lru_cache(maxsize=16)
@@ -23,8 +24,16 @@ def normal_quadrature(order, dimension):
     return points, joint_weights
 
 
-def mixture_information(means, variances, neighborhoods, *, order=16):
-    """Arrays have shape (path, query, plane); supports one or two planes.
+@lru_cache(maxsize=16)
+def normal_qmc(samples, dimension):
+    """Fixed scrambled Sobol normal nodes for 3/4 simultaneous observables."""
+    uniform = qmc.Sobol(dimension, scramble=True, seed=1977).random_base2(
+        int(np.ceil(np.log2(samples))))[:samples]
+    return ndtri(np.clip(uniform, np.finfo(float).eps, 1-np.finfo(float).eps)), np.full(samples, 1/samples)
+
+
+def mixture_information(means, variances, neighborhoods, *, order=16, qmc_samples=512):
+    """Arrays have shape (path, query, observable); widths and optional charges.
 
     Positive quadrature weights integrate KL(p(output|y) || uniform(output)).
     Each integrand is in [0, log(number of outputs)], so the approximation
@@ -32,10 +41,11 @@ def mixture_information(means, variances, neighborhoods, *, order=16):
     Repeated output values have identical neighborhoods and add no label info.
     """
     means, variances = np.asarray(means), np.asarray(variances)
-    if (means.ndim != 3 or means.shape != variances.shape or means.shape[-1] not in (1, 2)
+    if (means.ndim != 3 or means.shape != variances.shape or means.shape[-1] not in (1, 2, 3, 4)
             or not np.all(np.isfinite(means)) or not np.all(np.isfinite(variances))
-            or np.any(variances <= 0) or type(order) is not int or order < 2):
-        raise ValueError('Finite means, positive variances, 1/2 planes, and quadrature order >= 2 required')
+            or np.any(variances <= 0) or type(order) is not int or order < 2
+            or type(qmc_samples) is not int or qmc_samples < 32):
+        raise ValueError('Finite means, positive variances, 1–4 observables, order >= 2 and QMC samples >= 32 required')
     paths, queries, dimension = means.shape
     outputs = len(neighborhoods)
     if not outputs:
@@ -56,7 +66,8 @@ def mixture_information(means, variances, neighborhoods, *, order=16):
         return np.zeros(queries)
     groups = [np.array(key) for key in grouped]
     log_prior = np.log(np.array(list(grouped.values()))/outputs)
-    nodes, node_weights = normal_quadrature(order, dimension)
+    nodes, node_weights = (normal_quadrature(order, dimension) if dimension <= 2
+                           else normal_qmc(qmc_samples, dimension))
     result = np.zeros(queries)
     # Bound the temporary density arrays for many paths or two-plane quadrature.
     source_block = min(8, paths)

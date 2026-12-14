@@ -1,7 +1,9 @@
 # HALF 发射度优化：InfoBAX 标签页
 
 现有 GUI 使用保留的固定候选池引擎，数值代码位于应用的 `algorithms/infobax/`。
-新 `algorithms/multipoint_bax/` 是独立的离线普通 GP 基线，尚未接入 GUI、实机或电荷约束。
+发射度优化窗口的 **Continuous BAX** 标签页接入了独立的连续域核心
+`algorithms/multipoint_bax/`，支持普通 GP、物理均值先验以及 ICT1 和可选 ICT2 约束。
+基线、物理先验与实验接入的当前状态见[实验实施记录](EMIT_MULTIPOINT_BAX_EXPERIMENT.md)。
 连续域搜索、数值近似和运行方式见 [新版核心说明](../../src/apps/emit_measure/algorithms/multipoint_bax/README.md)。
 目录迁移、离线基准口径和已知限制见 [Multipoint-BAX 验收记录](EMIT_MULTIPOINT_BAX_VALIDATION.md)。
 

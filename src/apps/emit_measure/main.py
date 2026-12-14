@@ -2205,6 +2205,9 @@ class myWindow(QWidget,Ui_Form):
             self.matching_workspace.apply_theme(palette)
         if hasattr(self, "multi_screen_workspace"):
             self.multi_screen_workspace._draw_samples()
+        optimization = getattr(self, "optimization_dialog", None)
+        if optimization is not None:
+            optimization.apply_theme()
         self._refresh_emit_background_preview()
 
     def _update_theme_toggle_button(self):
