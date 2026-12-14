@@ -431,67 +431,58 @@ class TimingSnapshotTests(unittest.TestCase):
         data = make_snapshot(self.runtime, [1.25] * len(targets(self.runtime)))
         data["parameters"][0]["pv"] = "OTHER:PV"
         worker = SnapshotWorker(self.runtime, data=data)
-        with patch(
-            "half_linac.src.apps.power_source_timing.epics_client.epics.PV"
-        ) as pv, patch(
-            "half_linac.src.apps.power_source_timing.epics_client.epics.ca.use_initial_context"
-        ) as use_context:
+        with patch("half_linac.src.shared.ao_snapshot_io.ca") as ca:
             worker.run()
 
         self.assertFalse(worker.success)
-        pv.assert_not_called()
-        use_context.assert_not_called()
+        self.assertFalse(ca.mock_calls)
 
     def test_snapshot_worker_saves_and_restores_every_timing_ao(self):
         import tempfile
         from pathlib import Path
-        from unittest.mock import MagicMock
 
         from half_linac.src.apps.power_source_timing.snapshot import (
             load_snapshot,
             targets,
         )
 
-        entries = targets(self.runtime)
-        created = []
+        names = [name for _, _, _, name in targets(self.runtime)]
+        expected = {name: 2.5 + index / 100 for index, name in enumerate(names)}
+        written = {}
 
-        def factory(_name, **_kwargs):
-            pv = MagicMock()
-            pv.wait_for_connection.return_value = True
-            pv.put.return_value = 1
-            pv.get.return_value = 2.5
-            created.append(pv)
-            return pv
+        def put(name, value, *, callback, **_kwargs):
+            written[name] = value
+            callback()
+            return 1
 
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "half_linac.src.shared.ao_snapshot_io.ca"
+        ) as ca, patch(
+            "half_linac.src.apps.power_source_timing.epics_client.TimingControlLock.for_machine"
+        ) as lock:
+            ca.create_channel.side_effect = lambda name, **_kwargs: name
+            ca.get_complete.side_effect = lambda name, **_kwargs: expected[name]
+            ca.put.side_effect = put
+
             path = Path(directory) / "timing.json"
-            save_worker = SnapshotWorker(self.runtime, path=str(path))
-            with patch(
-                "half_linac.src.apps.power_source_timing.epics_client.epics.PV",
-                side_effect=factory,
-            ), patch(
-                "half_linac.src.apps.power_source_timing.epics_client.epics.ca.use_initial_context"
-            ):
-                save_worker.run()
+            save_worker = SnapshotWorker(self.runtime, path=path)
+            save_worker.run()
+            self.assertTrue(save_worker.success, save_worker.message)
+            ca.put.assert_not_called()
             data = load_snapshot(path)
+            self.assertEqual(
+                [(row["pv"], row["value"]) for row in data["parameters"]],
+                list(expected.items()),
+            )
 
-        self.assertTrue(save_worker.success)
-        self.assertEqual(len(created), len(entries))
-        self.assertTrue(all(not pv.put.called for pv in created))
-
-        created.clear()
-        restore_worker = SnapshotWorker(self.runtime, data=data)
-        with patch(
-            "half_linac.src.apps.power_source_timing.epics_client.epics.PV",
-            side_effect=factory,
-        ), patch(
-            "half_linac.src.apps.power_source_timing.epics_client.epics.ca.use_initial_context"
-        ):
+            ca.get_complete.side_effect = lambda name, **_kwargs: written[name]
+            restore_worker = SnapshotWorker(self.runtime, data=data)
             restore_worker.run()
-
-        self.assertTrue(restore_worker.success)
-        self.assertEqual(len(created), len(entries))
-        self.assertTrue(all(pv.put.call_count == 1 for pv in created))
+            self.assertTrue(restore_worker.success, restore_worker.message)
+            self.assertEqual(written, expected)
+            self.assertEqual(ca.put.call_count, len(expected))
+            lock.return_value.__enter__.assert_called_once()
+            lock.return_value.__exit__.assert_called_once()
 
     def test_snapshot_controls_lock_and_cancel_cleanly(self):
         from unittest.mock import MagicMock

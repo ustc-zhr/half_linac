@@ -5,6 +5,7 @@ from contextlib import nullcontext
 import epics
 from PyQt5.QtCore import QObject, QThread, pyqtSignal
 
+from half_linac.src.shared.ao_snapshot_io import transfer_snapshot
 from half_linac.src.shared.machine_profile import EnergyControlLock
 
 from .profile_runtime import LlrfGroup
@@ -104,60 +105,32 @@ class SnapshotWorker(QThread):
         self.success = False
         self.message = ""
 
-    def run(self):
-        import math
-        from .snapshot import targets, validate_snapshot, make_snapshot, save_snapshot
+    def run(self) -> None:
+        from .snapshot import make_snapshot, save_snapshot, targets, validate_snapshot
 
-        entries = targets(self.runtime)
-        completed = []
-        current = "Snapshot validation"
-        attempted = False
-        index = -1
-        lock = None
         try:
-            values = validate_snapshot(self.runtime, self.data) if self.data is not None else []
-            if self.data is not None:
-                lock = EnergyControlLock.for_machine(
-                    self.runtime.context.machine.id, {"operation": "Restore LLRF snapshot"}
-                )
-                lock.acquire()
-            epics.ca.use_initial_context()
-            for index, (device, name, spec) in enumerate(entries):
-                current = f"{device} {name} ({spec.setpoint_pv})"
-                attempted = False
-                self.progress.emit(f"{'Restoring' if self.data is not None else 'Reading'} {index + 1}/{len(entries)}: {current}")
-                if self.isInterruptionRequested():
-                    raise RuntimeError("Operation interrupted")
-                pv = epics.PV(spec.setpoint_pv, auto_monitor=False)
-                try:
-                    if not pv.wait_for_connection(timeout=3):
-                        raise RuntimeError("AO connection timed out")
-                    if self.data is not None:
-                        attempted = True
-                        if pv.put(values[index], wait=True, timeout=5) != 1:
-                            raise RuntimeError("AO write did not complete")
-                    actual = pv.get(use_monitor=False, timeout=3)
-                    if actual is None or not math.isfinite(float(actual)):
-                        raise RuntimeError("AO read failed or returned a non-finite value")
-                    if self.data is not None:
-                        if not math.isclose(float(actual), values[index], rel_tol=1e-7, abs_tol=1e-6):
-                            raise RuntimeError(f"AO verification failed: expected {values[index]:.12g}, got {actual}")
-                    else:
-                        values.append(float(actual))
-                finally:
-                    pv.disconnect()
-                completed.append(current)
+            entries = [
+                (f"{device} {name}", spec.setpoint_pv)
+                for device, name, spec in targets(self.runtime)
+            ]
+            options = dict(
+                progress=self.progress.emit,
+                interrupted=self.isInterruptionRequested,
+            )
             if self.data is None:
-                current = "Saving snapshot file"
+                values = transfer_snapshot(entries, **options)
+                self.progress.emit("Saving snapshot file…")
                 save_snapshot(self.path, make_snapshot(self.runtime, values))
+                self.message = f"Saved {len(entries)} AO parameters to {self.path}"
+            else:
+                values = validate_snapshot(self.runtime, self.data)
+                with EnergyControlLock.for_machine(
+                    self.runtime.context.machine.id, {"operation": "Restore LLRF snapshot"}
+                ):
+                    transfer_snapshot(
+                        entries, values=values, rel_tol=1e-7, abs_tol=1e-6, **options
+                    )
+                self.message = f"Restored {len(entries)} AO parameters"
             self.success = True
-            self.message = f"{'Restored' if self.data is not None else 'Saved'} {len(entries)} AO parameters" + (f" to {self.path}" if self.path else "")
         except Exception as exc:
-            uncertain = "\nThe current write may have taken effect; its result is not confirmed." if attempted else ""
-            remaining = [f"{d} {n}" for d, n, _ in entries[index + 1:]]
-            self.message = (f"Failed: {current}\n{exc}{uncertain}\n\nCompleted ({len(completed)}):\n"
-                            + ("\n".join(completed) or "None")
-                            + "\n\nNot executed:\n" + ("\n".join(remaining) or "None"))
-        finally:
-            if lock is not None:
-                lock.release()
+            self.message = str(exc)

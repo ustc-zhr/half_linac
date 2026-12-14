@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 
 import epics
+from half_linac.src.shared.ao_snapshot_io import transfer_snapshot
 from half_linac.src.shared.machine_profile import TimingControlLock
 
 from PyQt5.QtCore import QObject, QThread, pyqtSignal
@@ -230,92 +231,39 @@ class SnapshotWorker(QThread):
         self.message = ""
 
     def run(self) -> None:
-        import math
-
         from .snapshot import make_snapshot, save_snapshot, targets, validate_snapshot
 
-        entries = targets(self.runtime)
-        completed = []
-        current = "Snapshot validation"
-        attempted = False
-        index = -1
-        restoring = self.data is not None
-        lock = None
         try:
-            if restoring:
-                lock = TimingControlLock.for_machine(
+            entries = [
+                (f"{group} {device.upper()} {quantity}", pv_name)
+                for group, device, quantity, pv_name in targets(self.runtime)
+            ]
+            options = dict(
+                progress=self.progress.emit,
+                interrupted=self.isInterruptionRequested,
+            )
+            if self.data is None:
+                values = transfer_snapshot(entries, **options)
+                self.progress.emit("Saving snapshot file…")
+                save_snapshot(self.path, make_snapshot(self.runtime, values))
+                self.message = f"Saved {len(entries)} timing AO parameters to {self.path}"
+            else:
+                values = validate_snapshot(self.runtime, self.data)
+                with TimingControlLock.for_machine(
                     self.runtime.context.machine.id,
                     {
                         "app": "power_source_timing",
                         "operation": "Timing snapshot restore",
                     },
-                )
-                lock.acquire()
-            values = validate_snapshot(self.runtime, self.data) if restoring else []
-            epics.ca.use_initial_context()
-            for index, (group, device, quantity, pv_name) in enumerate(entries):
-                current = f"{group} {device.upper()} {quantity} ({pv_name})"
-                attempted = False
-                action = "Restoring" if restoring else "Reading"
-                self.progress.emit(
-                    f"{action} {index + 1}/{len(entries)}: "
-                    f"{group} {device.upper()} {quantity}"
-                )
-                if self.isInterruptionRequested():
-                    raise RuntimeError("Operation interrupted")
-                pv = epics.PV(pv_name, auto_monitor=False)
-                try:
-                    if not pv.wait_for_connection(timeout=3):
-                        raise RuntimeError("AO connection timed out")
-                    if restoring:
-                        attempted = True
-                        if pv.put(values[index], wait=True, timeout=5) != 1:
-                            raise RuntimeError("AO write did not complete")
-                    actual = pv.get(use_monitor=False, timeout=3)
-                    if actual is None or not math.isfinite(float(actual)):
-                        raise RuntimeError(
-                            "AO read failed or returned a non-finite value"
-                        )
-                    if restoring:
-                        if not math.isclose(
-                            float(actual),
-                            values[index],
-                            rel_tol=1.0e-9,
-                            abs_tol=self.runtime.readback_tolerance_us,
-                        ):
-                            raise RuntimeError(
-                                "AO verification failed: "
-                                f"expected {values[index]:.12g}, got {actual}"
-                            )
-                    else:
-                        values.append(float(actual))
-                finally:
-                    pv.disconnect()
-                completed.append(current)
-            if not restoring:
-                current = "Saving snapshot file"
-                save_snapshot(self.path, make_snapshot(self.runtime, values))
+                ):
+                    transfer_snapshot(
+                        entries,
+                        values=values,
+                        rel_tol=1e-9,
+                        abs_tol=self.runtime.readback_tolerance_us,
+                        **options,
+                    )
+                self.message = f"Restored {len(entries)} timing AO parameters"
             self.success = True
-            action = "Restored" if restoring else "Saved"
-            suffix = f" to {self.path}" if self.path else ""
-            self.message = f"{action} {len(entries)} timing AO parameters{suffix}"
         except Exception as exc:
-            uncertain = (
-                "\nThe current write may have taken effect; its result is not confirmed."
-                if attempted
-                else ""
-            )
-            remaining = [
-                f"{group} {device.upper()} {quantity}"
-                for group, device, quantity, _pv in entries[index + 1 :]
-            ]
-            self.message = (
-                f"Failed: {current}\n{exc}{uncertain}\n\n"
-                f"Completed ({len(completed)}):\n"
-                + ("\n".join(completed) or "None")
-                + "\n\nNot executed:\n"
-                + ("\n".join(remaining) or "None")
-            )
-        finally:
-            if lock is not None:
-                lock.release()
+            self.message = str(exc)

@@ -164,10 +164,10 @@ def test_invalid_snapshot_never_accesses_epics(runtime, snapshot, fault):
                       "bool": ("value", True)}[fault]
         snapshot["parameters"][0][key] = value
     worker = SnapshotWorker(runtime, data=snapshot)
-    with patch("half_linac.src.apps.llrf_control.epics_client.epics.PV") as pv:
+    with patch("half_linac.src.shared.ao_snapshot_io.ca") as ca:
         worker.run()
     assert not worker.success
-    pv.assert_not_called()
+    assert not ca.mock_calls
 
 
 def test_bad_json_and_atomic_save(snapshot, tmp_path):
@@ -185,47 +185,105 @@ def test_bad_json_and_atomic_save(snapshot, tmp_path):
     assert list(tmp_path.iterdir()) == [path]
 
 
-@pytest.mark.parametrize("mode,fault", [("save", None), ("restore", None),
-    ("save", "read"), ("restore", "connection"), ("restore", "write"), ("restore", "verify")])
-def test_snapshot_worker_order_and_failure(runtime, snapshot, tmp_path, mode, fault):
-    from unittest.mock import MagicMock
+@pytest.mark.parametrize(
+    "mode,fault",
+    [
+        ("save", None),
+        ("restore", None),
+        ("save", "read"),
+        ("restore", "connection"),
+        ("restore", "access"),
+        ("restore", "write"),
+        ("restore", "timeout"),
+        ("restore", "verify"),
+    ],
+)
+def test_snapshot_worker_batches_and_reports_partial_restore(
+    runtime, snapshot, tmp_path, mode, fault
+):
     from half_linac.src.apps.llrf_control.epics_client import SnapshotWorker
     from half_linac.src.apps.llrf_control.snapshot import load_snapshot, targets
+    from half_linac.src.shared import ao_snapshot_io
+
     path = tmp_path / "saved.json"
-    calls, instances = [], []
-    def factory(name, **kwargs):
-        index = len(instances)
-        pv = MagicMock()
-        pv.wait_for_connection.return_value = not (index == 1 and fault == "connection")
-        pv.put.side_effect = lambda value, **kw: calls.append((name, value)) or (None if index == 1 and fault == "write" else 1)
-        pv.get.return_value = None if index == 1 and fault == "read" else (99 if index == 1 and fault == "verify" else 12.1234567890123)
-        instances.append(pv)
-        return pv
-    worker = SnapshotWorker(runtime, path=str(path) if mode == "save" else None,
-                            data=snapshot if mode == "restore" else None)
-    with patch("half_linac.src.apps.llrf_control.epics_client.epics.PV", side_effect=factory), patch("half_linac.src.apps.llrf_control.epics_client.epics.ca.use_initial_context"):
+    names = [spec.setpoint_pv for _, _, spec in targets(runtime)]
+    calls, pending_reads, read_batches = [], [], []
+    pending_puts, write_batches = [], []
+
+    def put(name, value, *, callback, **_kwargs):
+        calls.append((name, value))
+        if name == names[1] and fault == "write":
+            return -1
+        pending_puts.append((name, callback))
+        return 1
+
+    def flush():
+        if pending_puts:
+            write_batches.append([name for name, _ in pending_puts])
+        for name, callback in pending_puts:
+            if name != names[1] or fault != "timeout":
+                callback()
+        pending_puts.clear()
+
+    def start_read(name, *, wait, **_kwargs):
+        assert wait is False
+        pending_reads.append(name)
+
+    def finish_read(name, **_kwargs):
+        if pending_reads:
+            read_batches.append(pending_reads.copy())
+            pending_reads.clear()
+        assert name in read_batches[-1]
+        if name == names[1]:
+            if fault == "read":
+                return None
+            if fault == "verify":
+                return 99.0
+        return 12.1234567890123
+
+    worker = SnapshotWorker(
+        runtime, path=path if mode == "save" else None,
+        data=snapshot if mode == "restore" else None,
+    )
+    with patch.object(ao_snapshot_io, "ca") as ca, patch.object(
+        ao_snapshot_io, "_CONNECTION_TIMEOUT", 0
+    ), patch.object(ao_snapshot_io, "_WRITE_TIMEOUT", 0), patch(
+        "half_linac.src.apps.llrf_control.epics_client.EnergyControlLock.for_machine"
+    ) as lock:
+        ca.create_channel.side_effect = lambda name, **_kwargs: name
+        ca.isConnected.side_effect = lambda name: name != names[1] or fault != "connection"
+        ca.write_access.side_effect = lambda name: name != names[1] or fault != "access"
+        ca.flush_io.side_effect = flush
+        ca.put.side_effect = put
+        ca.get.side_effect = start_read
+        ca.get_complete.side_effect = finish_read
         worker.run()
+
+    assert [call.args[0] for call in ca.create_channel.call_args_list] == names
     assert worker.success == (fault is None)
-    assert len(instances) == (42 if fault is None else 2)
-    for pv in instances:
-        pv.disconnect.assert_called_once()
-        if pv.get.called:
-            pv.get.assert_called_once_with(use_monitor=False, timeout=3)
+    if mode == "restore":
+        lock.return_value.__exit__.assert_called_once()
     if mode == "save":
         assert calls == []
+        assert read_batches == [names]
         assert path.exists() == (fault is None)
         if not fault:
             assert load_snapshot(path)["parameters"] == snapshot["parameters"]
-    else:
-        expected = [(spec.setpoint_pv, 12.1234567890123) for _, _, spec in targets(runtime)]
-        assert calls == expected[:len(calls)]
-        assert len(calls) == (42 if fault is None else 1 if fault == "connection" else 2)
-    if fault:
-        assert "Completed (1)" in worker.message
+    elif fault in ("connection", "access"):
+        assert calls == []
+        assert read_batches == []
+        assert "No writes were started." in worker.message
+        assert names[1] in worker.message
+    elif fault:
+        assert [name for name, _ in calls] == names[:16]
+        assert "Completed (15)" in worker.message
+        assert "Unconfirmed (1)" in worker.message
         assert "LLRFPB amplitude" in worker.message
-        assert "Not executed:\nLLRF01 phase" in worker.message
-    if fault == "write":
-        assert "not confirmed" in worker.message
+        assert names[16] in worker.message.split("Not executed:", 1)[1]
+    else:
+        assert calls == [(name, 12.1234567890123) for name in names]
+        assert read_batches == [names[:16], names[16:32], names[32:]]
+        assert write_batches == read_batches
 
 
 def test_snapshot_ui_lock_cancel_and_refresh(runtime, snapshot):
@@ -307,9 +365,10 @@ def test_snapshot_background_thread_finishes_and_unlocks(runtime, tmp_path):
     from half_linac.src.apps.llrf_control.snapshot import load_snapshot
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     app = QApplication.instance() or QApplication([])
-    with patch("half_linac.src.apps.llrf_control.main.LlrfMonitor"), patch("half_linac.src.apps.llrf_control.epics_client.epics.PV") as factory, patch("half_linac.src.apps.llrf_control.epics_client.epics.ca.use_initial_context"):
-        factory.return_value.wait_for_connection.return_value = True
-        factory.return_value.get.return_value = 12.5
+    with patch("half_linac.src.apps.llrf_control.main.LlrfMonitor"), patch(
+        "half_linac.src.shared.ao_snapshot_io.ca"
+    ) as ca:
+        ca.get_complete.return_value = 12.5
         window = LlrfControlWindow(runtime)
         path = tmp_path / "settings.json"
         window._start_snapshot(path=str(path))
