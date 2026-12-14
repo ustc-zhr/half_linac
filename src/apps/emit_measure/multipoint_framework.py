@@ -48,32 +48,42 @@ def _objective(contract):
     return make_scan_objective(domain, transport, transport_id=fingerprint(contract), config=config)
 
 
-def _validate_prior(prior, contract):
-    if prior is None:
-        return
-    if prior.domain != Domain(**contract['domain']):
-        raise ValueError('Prior bounds, energy or target differ from this experiment')
+def _validate_prior_scope(prior, domain, contract):
+    labels = dict(current_low='lower current bounds', current_high='upper current bounds',
+                  k1_bounds='K1 bounds', energy_mev='beam energy', target='target planes')
+    for field, label in labels.items():
+        if getattr(prior.domain, field) != getattr(domain, field):
+            raise ValueError(f'Prior {label} must match this experiment')
     expected = dict(machine_id=contract['machine_id'],
                     variables=[v['element_id'] for v in contract['variables']],
                     quad=contract['measurement_contract']['quad'], screen=contract['measurement_contract']['screen'])
-    if any(prior.to_dict()['provenance'].get(k) != v for k, v in expected.items()):
-        raise ValueError('Prior provenance must identify this machine, ordered variables, quad and screen')
+    provenance = prior.to_dict()['provenance']
+    mismatches = [name for name, value in expected.items() if provenance.get(name) != value]
+    if mismatches:
+        raise ValueError(f'Prior provenance differs from this experiment ({", ".join(mismatches)})')
+    return provenance
+
+
+def _validate_prior(prior, contract):
+    if prior is None:
+        return
+    provenance = _validate_prior_scope(prior, Domain(**contract['domain']), contract)
     if isinstance(prior, FrozenSimulationPrior):
         description = prior.to_dict()
         measurement = _json(contract['measurement_contract']['measurement'])
         if (description['width_definition']['method'] != measurement['method']
-                or description['provenance'].get('measurement') != measurement):
+                or provenance.get('measurement') != measurement):
             raise ValueError('Simulation prior width method or measurement processing differs from this experiment')
     if 'operating_conditions' in contract:
-        spec = validate_conditions(prior.to_dict()['provenance'].get('operating_conditions'))
+        spec = validate_conditions(provenance.get('operating_conditions'))
         if spec != contract['operating_conditions']['spec']:
             raise ValueError('Prior operating conditions differ from the frozen experiment')
 
 
-def _bind_conditions(context, contract, *, prior=None, explicit=None, calibration=None):
+def _bind_conditions(context, contract, *, prior_provenance=None, explicit=None, calibration=None):
     sources = []
-    if prior is not None:
-        sources.append(validate_conditions(prior.to_dict()['provenance'].get('operating_conditions')))
+    if prior_provenance is not None:
+        sources.append(validate_conditions(prior_provenance.get('operating_conditions')))
     if explicit is not None:
         sources.append(validate_conditions(explicit))
     if calibration is not None:
@@ -86,6 +96,24 @@ def _bind_conditions(context, contract, *, prior=None, explicit=None, calibratio
             raise ValueError('Prior, noise calibration and explicit operating conditions disagree')
         moving = {contract['measurement_contract']['quad'], *(v['element_id'] for v in contract['variables'])}
         contract['operating_conditions'] = resolve_conditions(context, sources[0], moving)
+
+
+def _preflight_contract(paras, variables, target, *, prior=None, conditions=None, calibration=None):
+    """Resolve declared settings before camera/model preparation or directory creation."""
+    context = paras.app_context
+    backend = context.control_backend.name
+    require_offline_prior(prior, backend)
+    contract = dict(machine_id=context.profile.machine.id, backend=backend,
+                    variables=[asdict(v) for v in variables],
+                    measurement_contract=dict(quad=paras.quad_name, screen=paras.flag_name))
+    provenance = None
+    if prior is not None:
+        # The definitive K1 bounds can depend on the initial quadrupole readback.
+        requested = Domain(tuple(v.low for v in variables), tuple(v.high for v in variables),
+                           prior.domain.k1_bounds, paras.EnergyMeV, target)
+        provenance = _validate_prior_scope(prior, requested, contract)
+    _bind_conditions(context, contract, prior_provenance=provenance, explicit=conditions, calibration=calibration)
+    return contract
 
 
 def _model_checks(paras, variables):
@@ -111,7 +139,6 @@ def build_noise_capture(paras, variables, directory, *, target='x', solenoid_set
                         physics_prior=None, operating_conditions=None, ict1_enabled=False, ict2_enabled=False):
     """Freeze the same physical/acquisition context, without virtual scans or motion."""
     from .multipoint_noise_capture import NoiseCapture
-    require_offline_prior(physics_prior, paras.app_context.control_backend.name)
     variables = tuple(variables)
     if not variables:
         raise ValueError('Select tuning currents and bounds before measuring noise')
@@ -121,6 +148,7 @@ def build_noise_capture(paras, variables, directory, *, target='x', solenoid_set
                                ChargeConstraint('ICT02') if ict2_enabled else None)
     for settings in charges.values():
         settings.pop('retention')
+    contract = _preflight_contract(paras, variables, target, prior=physics_prior, conditions=operating_conditions)
     with emittance_lease(paras.app_context, lease):
         check()
         if paras.defer_measurement_prepare:
@@ -129,13 +157,11 @@ def build_noise_capture(paras, variables, directory, *, target='x', solenoid_set
         grid = grid_for_parameters(paras, paras.restore_quad.initial_k1)
         domain = Domain(tuple(v.low for v in variables), tuple(v.high for v in variables),
                         (grid[0], grid[-1]), paras.EnergyMeV, target)
-        contract = _json(dict(machine_id=paras.app_context.profile.machine.id,
-            backend=paras.app_context.control_backend.name, variables=[asdict(v) for v in variables],
-            domain=asdict(domain), measurement_contract=measurement_contract(paras),
-            exposure_pv=getattr(paras, 'flagExposurePV', None), solenoid_settle=solenoid_settle,
-            model_checks=_model_checks(paras, variables)))
+        contract.update(domain=asdict(domain), measurement_contract=measurement_contract(paras),
+                        exposure_pv=getattr(paras, 'flagExposurePV', None), solenoid_settle=solenoid_settle,
+                        model_checks=_model_checks(paras, variables))
+        contract = _json(contract)
         _validate_prior(physics_prior, contract)
-        _bind_conditions(paras.app_context, contract, prior=physics_prior, explicit=operating_conditions)
         # The adapter supplies verified readbacks. Its write transport is disabled
         # even though the acquisition path never calls any motion method.
         def no_write(*args, **kwargs):
@@ -157,14 +183,14 @@ def build_multipoint_experiment(paras, variables, run_dir, *, numerical=None, ta
                                ict1_constraint=None, ict2_constraint=None, progress=None,
                                lease=None, backend_factory=None, prepare=prepare_measurement,
                                machine_options=None, check=lambda: None, noise_calibration=None,
-                               operating_conditions=None, measurement_scan='fixed'):
+                               operating_conditions=None, measurement_scan='fixed', conditions_prior=None):
     """Bind live state under the shared lease; this function never moves devices.
 
     Preparation can read the camera/model. The saved table is used only for
     reconstruction; both current and K1 measurement proposals remain continuous.
+    An ordinary run can bind the fixed conditions from a prior via conditions_prior.
     """
     from half_linac.src.shared.machine_profile import build_model_backend
-    require_offline_prior(physics_prior, paras.app_context.control_backend.name)
     variables = tuple(variables)
     numerical = numerical or Config()
     if not variables:
@@ -173,6 +199,13 @@ def build_multipoint_experiment(paras, variables, run_dir, *, numerical=None, ta
     directory = Path(run_dir)
     if directory.exists() and any(directory.iterdir()):
         raise ValueError('Use a new empty directory for a new experiment')
+    if conditions_prior is not None and (numerical.model_mode != 'ordinary' or physics_prior is not None):
+        raise ValueError('A conditions-only prior requires ordinary GP mode')
+    scope_prior = physics_prior if conditions_prior is None else conditions_prior
+    contract = _preflight_contract(paras, variables, target, prior=scope_prior,
+                                   conditions=operating_conditions, calibration=noise_calibration)
+    if (numerical.model_mode == 'physics_mean') != (physics_prior is not None):
+        raise ValueError('Select a frozen prior for the physics-mean model only')
     with emittance_lease(paras.app_context, lease):
         check()
         if paras.defer_measurement_prepare:
@@ -185,14 +218,10 @@ def build_multipoint_experiment(paras, variables, run_dir, *, numerical=None, ta
                                   measurement_scan=measurement_scan)
         domain = Domain(tuple(v.low for v in variables), tuple(v.high for v in variables),
                         (grid[0], grid[-1]), paras.EnergyMeV, target)
-        contract = dict(schema=CONTRACT_SCHEMA, machine_id=paras.app_context.profile.machine.id,
-                        backend=paras.app_context.control_backend.name, variables=[asdict(v) for v in variables],
-                        domain=asdict(domain), config=asdict(config), measurement_contract=measurement_contract(paras),
-                        exposure_pv=getattr(paras, 'flagExposurePV', None), solenoid_settle=solenoid_settle,
-                        scan_k1=grid, model_checks=_model_checks(paras, variables))
-        _validate_prior(physics_prior, contract)
-        _bind_conditions(paras.app_context, contract, prior=physics_prior, explicit=operating_conditions,
-                         calibration=noise_calibration)
+        contract.update(schema=CONTRACT_SCHEMA, domain=asdict(domain), config=asdict(config),
+                        measurement_contract=measurement_contract(paras), exposure_pv=getattr(paras, 'flagExposurePV', None),
+                        solenoid_settle=solenoid_settle, scan_k1=grid, model_checks=_model_checks(paras, variables))
+        _validate_prior(scope_prior, contract)
         if noise_calibration is not None:
             sigma = validate_noise_calibration(noise_calibration, contract)
             numerical = replace(numerical, noise_std_mm=sigma)

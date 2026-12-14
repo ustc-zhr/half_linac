@@ -156,7 +156,7 @@ class MultipointPage(QWidget):
             row, column = divmod(i, 3)
             grid.addWidget(QLabel(label), row*2, column)
             grid.addWidget(control, row*2+1, column, Qt.AlignTop)
-        self.prior_path = QLineEdit(); self.prior_path.setPlaceholderText('Frozen transport prior JSON')
+        self.prior_path = QLineEdit(); self.prior_path.setClearButtonEnabled(True)
         self.prior_button = QPushButton('Load prior…'); self.prior_button.clicked.connect(self.choose_prior)
         grid.addWidget(self.prior_path, 4, 0, 1, 2); grid.addWidget(self.prior_button, 4, 2)
         self.ict1_enabled = QCheckBox('ICT1 constraint'); self.ict1_limit = ChargeLimitControl(parent=self)
@@ -202,7 +202,11 @@ class MultipointPage(QWidget):
         self.ict2_enabled.setEnabled(self.ict1_enabled.isChecked())
         self.ict2_limit.setEnabled(self.ict2_enabled.isChecked())
         physics = self.model.currentData() == 'physics_mean'
-        self.prior_path.setVisible(physics); self.prior_button.setVisible(physics)
+        self.prior_path.setPlaceholderText('Frozen transport prior JSON' if physics else 'Optional prior JSON for fixed conditions')
+        self.prior_button.setText('Load prior…' if physics else 'Load conditions…')
+        self.prior_button.setToolTip('Load the frozen beam-width prior and its fixed operating conditions.' if physics
+                                     else 'Use the fixed operating conditions from a frozen prior with ordinary GP.')
+        self.prior_path.setToolTip(self.prior_button.toolTip())
         self.refresh_note()
 
     def refresh_note(self):
@@ -289,13 +293,13 @@ class MultipointPage(QWidget):
                 minimum_budget=2*scan_points+numerical.initial_queries
                 if numerical.query_budget < minimum_budget:
                     raise ValueError(f'Total budget must be at least {minimum_budget} points')
-                prior = None
-                if numerical.model_mode == 'physics_mean':
-                    prior = load_physics_prior(json.loads(Path(self.prior_path.text()).read_text()))
+                prior = self.selected_prior()
+                physics = numerical.model_mode == 'physics_mean'
                 self.directory = self.root()/('multipoint_bax_'+datetime.now().strftime('%Y%m%d_%H%M%S')+'_'+uuid4().hex[:8])
                 worker = MultipointWorker(d.host.app_context, self.directory, paras=paras, variables=variables,
                     arguments=dict(numerical=numerical, target=self.target.currentData(), max_minutes=d.minutes.value(),
-                        solenoid_settle=d.solenoid_settle.value(), physics_prior=prior,
+                        solenoid_settle=d.solenoid_settle.value(), physics_prior=prior if physics else None,
+                        conditions_prior=None if physics else prior,
                         measurement_scan='adaptive_pyemittance' if matched else 'fixed',
                         noise_calibration=self.noise_calibration,
                         ict1_constraint=self.ict1_limit.constraint() if self.ict1_enabled.isChecked() else None,
@@ -453,9 +457,18 @@ class MultipointPage(QWidget):
         return box.selectedFiles()[0] if box.exec_() == QFileDialog.Accepted else None
 
     def choose_prior(self):
-        path = self.choose_file('Load frozen transport prior', 'Physics prior (*.json)')
+        title = 'Load frozen transport prior' if self.model.currentData() == 'physics_mean' else 'Load fixed conditions from a prior'
+        path = self.choose_file(title, 'Physics prior (*.json)')
         if path:
             self.prior_path.setText(path)
+
+    def selected_prior(self):
+        path = self.prior_path.text().strip()
+        if path:
+            return load_physics_prior(json.loads(Path(path).read_text()))
+        if self.model.currentData() == 'physics_mean':
+            raise ValueError('Load a frozen transport prior for the physics-mean model')
+        return None
 
     def set_noise_calibration(self, calibration):
         sigma = None if calibration is None else validate_noise_calibration(calibration)
@@ -519,9 +532,7 @@ class MultipointPage(QWidget):
             if paras.samples < 3:
                 raise ValueError('Set at least three frames per point in the main window')
             self.variable_names = [v.element_id for v in variables]
-            prior = None
-            if self.model.currentData() == 'physics_mean':
-                prior = load_physics_prior(json.loads(Path(self.prior_path.text()).read_text()))
+            prior = self.selected_prior()
             conditions = None
             if self.noise_calibration is not None:
                 bound = self.noise_calibration['export']['context'].get('operating_conditions')

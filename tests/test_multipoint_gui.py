@@ -6,7 +6,7 @@ from threading import Event
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 import test_emit_optimization_gui as gui
@@ -65,7 +65,8 @@ class ContinuousPageTests(unittest.TestCase):
         self.page.model.setCurrentIndex(1)
         self.assertFalse(self.page.prior_path.isHidden())
         self.page.model.setCurrentIndex(0)
-        self.assertTrue(self.page.prior_path.isHidden())
+        self.assertFalse(self.page.prior_path.isHidden())
+        self.assertEqual(self.page.prior_button.text(), 'Load conditions…')
         self.dialog.tabs.setCurrentIndex(1)
         self.assertTrue(self.dialog.info_active())
         self.assertIsNot(self.page, self.dialog.infobax_page)
@@ -96,6 +97,73 @@ class ContinuousPageTests(unittest.TestCase):
         self.assertEqual(worker.arguments['numerical'].recommendation_review_samples, 256)
         self.assertEqual(worker.arguments['numerical'].recommendation_review_features, 2048)
         self.assertEqual(worker.arguments['measurement_scan'],'fixed')
+        self.assertFalse(f.fixture.writes)
+
+    def test_ordinary_start_can_reuse_prior_conditions_without_noise_calibration(self):
+        self.real_dialog()
+        f = self.fixture()
+        prior = f.reference_prior()
+        path = f.fixture.directory/'prior.json'
+        path.write_text(json.dumps(prior.to_dict()))
+        with patch.object(self.page, 'choose_file', return_value=str(path)):
+            self.page.prior_button.click()
+        self.assertEqual(self.page.model.currentData(), 'ordinary')
+        self.assertEqual(self.page.prior_path.text(), str(path))
+        with (patch.object(self.dialog, 'selected_variables', return_value=f.variables),
+              patch.object(self.host, 'optimization_parameters', return_value=f.paras),
+              patch.object(self.page, 'root', return_value=f.fixture.directory),
+              patch.object(self.page, 'launch') as launch, patch.object(self.page, 'show_error') as error):
+            self.dialog.start_button.click()
+            ordinary = launch.call_args.args[0].arguments
+            self.assertIsNone(ordinary['physics_prior'])
+            self.assertIsNone(ordinary['noise_calibration'])
+            self.assertEqual(ordinary['conditions_prior'].fingerprint, prior.fingerprint)
+            self.page.start_noise(windows=10, interval_s=0.)
+            capture = launch.call_args.args[0].arguments
+            self.assertEqual(capture['physics_prior'].fingerprint, prior.fingerprint)
+            self.page.model.setCurrentIndex(self.page.model.findData('physics_mean'))
+            self.dialog.start_button.click()
+            enhanced = launch.call_args.args[0].arguments
+            self.assertEqual(enhanced['physics_prior'].fingerprint, prior.fingerprint)
+            self.assertIsNone(enhanced['conditions_prior'])
+            self.page.model.setCurrentIndex(self.page.model.findData('ordinary'))
+            self.page.prior_path.clear()
+            self.dialog.start_button.click()
+            self.assertIsNone(launch.call_args.args[0].arguments['conditions_prior'])
+        error.assert_not_called()
+        self.assertFalse(f.fixture.reads)
+        self.assertFalse(f.fixture.writes)
+
+    def test_start_displays_prior_scope_mismatch_before_camera_preparation(self):
+        self.real_dialog()
+        f = self.fixture()
+        f.paras.defer_measurement_prepare = True
+        artifact = f.reference_prior().to_dict()
+        artifact['provenance']['screen'] = 'PRF08'
+        path = f.fixture.directory/'wrong_screen.json'
+        path.write_text(json.dumps(artifact))
+        self.page.model.setCurrentIndex(self.page.model.findData('physics_mean'))
+        self.page.prior_path.setText(str(path))
+        prepare = Mock(side_effect=AssertionError('The prior mismatch must be detected before preparation'))
+
+        def build(*args, **kwargs):
+            return build_multipoint_experiment(*args, prepare=prepare, machine_options=f.options,
+                                               backend_factory=f.backend, **kwargs)
+
+        with (patch.object(self.page, 'root', return_value=f.fixture.directory),
+              patch.object(self.dialog, 'selected_variables', return_value=f.variables),
+              patch.object(self.host, 'optimization_parameters', return_value=f.paras),
+              patch.object(page_module, 'build_multipoint_experiment', side_effect=build),
+              patch.object(gui.main.epics, 'caget') as read):
+            self.dialog.start_button.click()
+            self.pump(lambda: not self.dialog.busy())
+        prepare.assert_not_called()
+        read.assert_not_called()
+        self.assertIn('Prior provenance differs from this experiment (screen)', self.dialog.status.text())
+        self.assertIsNone(self.page.workflow)
+        self.assertFalse(self.host._optimization_locked)
+        self.assertFalse(self.page.directory.exists())
+        self.assertFalse(f.fixture.reads)
         self.assertFalse(f.fixture.writes)
 
     def test_paired_trials_from_page_use_one_captured_dual_ict_calibration(self):
