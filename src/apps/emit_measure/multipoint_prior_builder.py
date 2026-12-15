@@ -12,10 +12,12 @@ import numpy as np
 from .algorithms.multipoint_bax import Domain, FrozenTransportPrior
 from .algorithms.multipoint_bax.types import fingerprint
 from .multipoint_conditions import SCHEMA as CONDITIONS_SCHEMA, validate_conditions
+from .multipoint_noise import repeat_width_observations
 
 EXPORT_SCHEMA = 'half_multipoint_transport_export_v1'
 UNITS = dict(reference_coordinates=['x_m', 'xp_rad', 'y_m', 'yp_rad'],
              current='A', k1='1/m^2', screen_width='mm')
+GRID_COORDINATE_ATOL = 1e-12
 
 
 @dataclass(frozen=True)
@@ -53,8 +55,8 @@ def _covariance(value):
 def fit_reference_covariance(measurements, *, structure='full', limits=None):
     """Weighted linear fit of independent width-squared measurements.
 
-    Rows must come from the same reference plane as the exported model. Width
-    SEM is propagated as 2*sigma*SEM (a first-order, small-noise approximation).
+    Rows must come from the same reference plane as the exported model. The
+    supplied width uncertainty is propagated as 2*sigma*error to first order.
     A block-diagonal fit is an explicit zero-coupling assumption, never an
     automatic repair for an unidentifiable full fit. Nonphysical fits are rejected.
     """
@@ -65,12 +67,20 @@ def fit_reference_covariance(measurements, *, structure='full', limits=None):
              if structure == 'full' or i//2 == j//2]
     if len(measurements) < len(pairs)+3:
         raise ValueError('At least three fit degrees of freedom are required')
-    ids, design, values, errors = set(), [], [], []
+    ids, observation_ids, design, values, errors = set(), set(), [], [], []
     for measurement in measurements:
         identifier = measurement.get('measurement_id')
         if not isinstance(identifier, str) or not identifier or identifier in ids:
             raise ValueError('Reference measurements need unique nonempty identifiers')
         ids.add(identifier)
+        contributing = measurement.get('observation_ids', [])
+        if not isinstance(contributing, list) or ('observation_ids' in measurement and not contributing):
+            raise ValueError('Reference observation IDs must be a nonempty list')
+        if 'observation_id' in measurement:
+            contributing = [*contributing, measurement['observation_id']]
+        if any(not isinstance(value, str) or not value.strip() for value in contributing):
+            raise ValueError('Reference observation IDs must be nonempty strings')
+        observation_ids.update(contributing)
         row = np.asarray(measurement['row'], dtype=float)
         width, error = float(measurement['width_mm']), float(measurement['error_mm'])
         if row.shape != (4,) or not np.all(np.isfinite(row)) or not np.any(row):
@@ -100,19 +110,108 @@ def fit_reference_covariance(measurements, *, structure='full', limits=None):
     chi_squared = float(residuals@residuals)
     if chi_squared/dof > limits.max_reduced_chi_squared:
         raise ValueError('Reference fit is inconsistent with the supplied measurement errors/model')
-    # Known observation SEM; this is not inflated/deflated by residual chi square.
+    # Conditional on the supplied error scale, without residual rescaling.
     inverse = np.linalg.pinv(scaled)
     parameter_covariance = (inverse@inverse.T)/scales[:, None]/scales[None, :]
-    return covariance, dict(method='weighted_linear_width_squared', structure=structure,
+    report = dict(method='weighted_linear_width_squared', structure=structure,
         parameter_order=[list(p) for p in pairs], parameters_mks=moments.tolist(),
         parameter_standard_errors_mks=np.sqrt(np.diag(parameter_covariance)).tolist(),
         parameter_covariance_mks=parameter_covariance.tolist(), rank=int(rank), scaled_condition=condition,
         measurement_count=len(measurements), degrees_of_freedom=dof, reduced_chi_squared=chi_squared/dof,
         max_absolute_standardized_residual=float(np.max(np.abs(residuals))),
         dataset_fingerprint=fingerprint(measurements), measurement_ids=sorted(ids),
-        assumptions=['first-order propagation of width SEM to variance error',
+        assumptions=['first-order propagation of supplied width uncertainty to variance error',
                      'independent measurement errors; exact supplied transport rows'] +
                     (['zero inter-plane covariance imposed explicitly'] if structure == 'block_diagonal' else []))
+    if observation_ids:
+        report['observation_ids'] = sorted(observation_ids)
+    return covariance, report
+
+
+def bind_repeat_reference(export, captures):
+    """Fit input from complete repeat windows at explicitly modeled coordinates."""
+    if export.get('schema') != EXPORT_SCHEMA:
+        raise ValueError('Repeat-window reference fitting requires a transport-row export')
+    reference = export['reference_beam']
+    if 'covariance_mks' in reference or 'measurements' in reference:
+        raise ValueError('Remove the supplied covariance or measurements before importing reference windows')
+    domain = Domain(**export['domain'])
+    captures = tuple(captures)
+    observations = repeat_width_observations(domain, export.get('operating_conditions'), captures)
+    identity = dict(export['identity'])
+    for key in ('machine_id', 'variables', 'quad', 'screen'):
+        if observations[key] != identity.get(key):
+            raise ValueError(f'Reference capture {key} differs from the transport model')
+    if observations['energy_mev'] != domain.energy_mev:
+        raise ValueError('Reference capture energy differs from the transport model')
+    acquisition = observations['repeat_window_acquisition']
+    if acquisition['configured_backend'] != 'real':
+        identity['usage'] = 'algorithm_test_only'
+
+    settings = {}
+    for sample in observations['samples']:
+        settings.setdefault((tuple(sample['current_a']), sample['k1']), []).append(sample)
+    measurements = []
+    for index, ((current, k1), windows) in enumerate(sorted(settings.items()), start=1):
+        ids = sorted(window['measurement_id'] for window in windows)
+        if len(windows) < 2:
+            raise ValueError(f'Reference setting {current}, K1={k1} needs repeated windows at the same recorded coordinates')
+        for plane in domain.planes:
+            widths = [window['widths_mm'][plane] for window in windows]
+            spread = float(np.std(widths, ddof=1))
+            if not np.isfinite(spread) or spread <= 0.:
+                raise ValueError(f'Reference setting {current}, K1={k1}, {plane} needs positive repeat-window variation')
+            measurements.append(dict(measurement_id=f'reference-setting-{index}-{plane}', observation_ids=ids,
+                current_a=list(current), k1=k1, plane=plane, width_mm=float(np.mean(widths)), error_mm=spread))
+    return dict(export, identity=identity, reference_beam=dict(reference, measurements=measurements,
+        repeat_window_acquisition=dict(acquisition, width_method=observations['width_method'],
+            capture_fingerprints={capture['source']: fingerprint(capture) for capture in captures},
+            window_intervals_s=sorted(sample['window_interval_s'] for sample in observations['samples']),
+            window_count=len(observations['samples']), setting_count=len(settings),
+            width_error='sample_sd_of_window_means_at_each_setting')))
+
+
+def _link_reference_rows(export, domain, measurements):
+    """Resolve measurement coordinates against explicitly exported transport rows."""
+    coordinate_fields = {'current_a', 'k1', 'plane'}
+    if all('row' in measurement for measurement in measurements):
+        return measurements, None
+    axes = [np.asarray(axis, dtype=float) for axis in export['axes_normalized']]
+    if any(axis.ndim != 1 or len(axis) < 2 or not np.isfinite(axis).all()
+           or axis[0] != 0. or axis[-1] != 1. or np.any(np.diff(axis) <= 0.) for axis in axes):
+        raise ValueError('Reference row links require increasing finite normalized grid axes')
+    rows = {plane: np.asarray(table) for plane, table in export['rows'].items()}
+    if set(rows) != set(domain.planes) or any(table.shape != (*map(len, axes), 4) for table in rows.values()):
+        raise ValueError('Reference row links require complete transport row tables for the target planes')
+    model_points = {(tuple(item['current_a']), item['k1']): item['rows'] for item in export['validation']}
+    linked, counts = [], dict(explicit=0, grid=0, validation=0)
+    for measurement in measurements:
+        if 'row' in measurement:
+            linked.append(measurement)
+            counts['explicit'] += 1
+            continue
+        if not coordinate_fields <= measurement.keys():
+            raise ValueError('Reference measurement is missing its transport row or current/K1/plane link')
+        plane = measurement['plane']
+        if plane not in domain.planes:
+            raise ValueError('Reference measurement plane is outside the exported target planes')
+        current, k1 = measurement['current_a'], measurement['k1']
+        setting = tuple(current), k1
+        normalized = domain.normalize(current, k1)
+        lower = [int(np.searchsorted(axis, value-GRID_COORDINATE_ATOL, side='left'))
+                 for axis, value in zip(axes, normalized)]
+        upper = [int(np.searchsorted(axis, value+GRID_COORDINATE_ATOL, side='right'))
+                 for axis, value in zip(axes, normalized)]
+        if all(hi-lo == 1 for lo, hi in zip(lower, upper)):
+            row = rows[plane][tuple(lower)].tolist()
+            counts['grid'] += 1
+        elif setting in model_points:
+            row = model_points[setting][plane]
+            counts['validation'] += 1
+        else:
+            raise ValueError(f'Reference measurement {measurement.get("measurement_id")} has no exact exported transport row')
+        linked.append(dict(measurement, row=row))
+    return linked, counts
 
 
 def validate_interpolation(prior, validation, *, limits=None):
@@ -134,7 +233,7 @@ def validate_interpolation(prior, validation, *, limits=None):
         if key in seen:
             raise ValueError('Duplicate interpolation validation coordinates')
         seen.add(key)
-        if all(np.any(np.isclose(a, x, atol=1e-12, rtol=0)) for a, x in zip(axes, point)):
+        if all(np.any(np.isclose(a, x, atol=GRID_COORDINATE_ATOL, rtol=0)) for a, x in zip(axes, point)):
             raise ValueError('Interpolation validation must use held-out points, not grid nodes')
         cells.add(tuple(int(np.clip(np.searchsorted(a, x, side='right')-1, 0, len(a)-2))
                         for a, x in zip(axes, point)))
@@ -158,7 +257,7 @@ def validate_interpolation(prior, validation, *, limits=None):
                   validation_fingerprint=fingerprint(validation), scope='interpolation against supplied model, not machine validation')
     for plane in rows:
         actual = np.asarray(rows[plane])
-        predicted, _ = prior._interpolate(plane, points)
+        predicted, _ = prior._interpolate(plane, points, derivatives_required=False)
         actual_width = np.linalg.norm(actual@factor, axis=1)
         predicted_width = np.linalg.norm(predicted@factor, axis=1)
         width_error = np.abs(predicted_width/actual_width-1)
@@ -199,8 +298,14 @@ def build_prior_from_export(export, *, limits=None):
     if ('covariance_mks' in reference) == ('measurements' in reference):
         raise ValueError('Supply either reference covariance or independent calibration measurements')
     if 'measurements' in reference:
-        covariance, fit_report = fit_reference_covariance(reference['measurements'],
+        measurements, row_sources = _link_reference_rows(export, domain, reference['measurements'])
+        covariance, fit_report = fit_reference_covariance(measurements,
             structure=reference.get('structure', 'full'), limits=limits)
+        if row_sources is not None:
+            fit_report.update(row_sources=row_sources, declared_dataset_fingerprint=fingerprint(reference['measurements']))
+        if 'repeat_window_acquisition' in reference:
+            fit_report['repeat_window_acquisition'] = reference['repeat_window_acquisition']
+            fit_report['assumptions'].append('repeat-window sample SD used as a weight; fit errors are conditional on this scale')
     else:
         covariance = _covariance(reference['covariance_mks'])
         fit_report = dict(method='supplied_reference_covariance', source=reference['source'])
@@ -240,7 +345,8 @@ def synthetic_export():
         operating_conditions=dict(schema=CONDITIONS_SCHEMA, source='Analytic example has no additional machine channels', checks=[]),
         identity=dict(machine_id='synthetic_example', variables=['SOL_EXAMPLE'], quad='QUAD_EXAMPLE',
                       screen='SCREEN_EXAMPLE', reference_point='synthetic entrance',
-                      model_id='synthetic-rotation-thin-lens-v1', source='declared analytic example; no machine data'),
+                      model_id='synthetic-rotation-thin-lens-v1', source='declared analytic example; no machine data',
+                      usage='algorithm_test_only'),
         axes_normalized=[a.tolist() for a in axes], rows=grid, validation=validation,
         reference_beam=dict(reference_point='synthetic entrance', purpose='pre_optimization_calibration',
                             source='declared synthetic covariance', covariance_mks=covariance.tolist()))

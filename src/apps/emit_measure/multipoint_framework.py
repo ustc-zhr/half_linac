@@ -108,9 +108,13 @@ def _preflight_contract(paras, variables, target, *, prior=None, conditions=None
                     measurement_contract=dict(quad=paras.quad_name, screen=paras.flag_name))
     provenance = None
     if prior is not None:
-        # The definitive K1 bounds can depend on the initial quadrupole readback.
+        k1_bounds = prior.domain.k1_bounds
+        # A relative range is resolved after reading the initial quadrupole setting.
+        if str(paras.k1_mode or 'absolute').strip().lower() == 'absolute':
+            grid = grid_for_parameters(paras, None)
+            k1_bounds = (grid[0], grid[-1])
         requested = Domain(tuple(v.low for v in variables), tuple(v.high for v in variables),
-                           prior.domain.k1_bounds, paras.EnergyMeV, target)
+                           k1_bounds, paras.EnergyMeV, target)
         provenance = _validate_prior_scope(prior, requested, contract)
     _bind_conditions(context, contract, prior_provenance=provenance, explicit=conditions, calibration=calibration)
     return contract
@@ -136,7 +140,8 @@ def build_noise_capture(paras, variables, directory, *, target='x', solenoid_set
                         windows=20, interval_s=1., max_minutes=10., lease=None,
                         prepare=prepare_measurement, machine_options=None,
                         progress=None, frame_progress=None, check=lambda: None,
-                        physics_prior=None, operating_conditions=None, ict1_enabled=False, ict2_enabled=False):
+                        physics_prior=None, operating_conditions=None, noise_calibration=None,
+                        ict1_enabled=False, ict2_enabled=False):
     """Freeze the same physical/acquisition context, without virtual scans or motion."""
     from .multipoint_noise_capture import NoiseCapture
     variables = tuple(variables)
@@ -148,7 +153,8 @@ def build_noise_capture(paras, variables, directory, *, target='x', solenoid_set
                                ChargeConstraint('ICT02') if ict2_enabled else None)
     for settings in charges.values():
         settings.pop('retention')
-    contract = _preflight_contract(paras, variables, target, prior=physics_prior, conditions=operating_conditions)
+    contract = _preflight_contract(paras, variables, target, prior=physics_prior,
+                                   conditions=operating_conditions, calibration=noise_calibration)
     with emittance_lease(paras.app_context, lease):
         check()
         if paras.defer_measurement_prepare:

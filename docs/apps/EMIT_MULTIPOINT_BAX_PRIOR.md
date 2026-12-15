@@ -1561,7 +1561,7 @@ python scripts/build_emit_multipoint_prior.py /tmp/transport_example.json --exam
 python scripts/build_emit_multipoint_prior.py /tmp/transport_example.json --output /tmp/prior_example
 ```
 
-示例身份为 `synthetic_example`，不能冒充 HALF 先验加载到 HALF 实验。
+示例身份为 `synthetic_example`，导出和构建后的先验均标记 `algorithm_test_only`。真机入口在设备读写前检查该标记。
 
 ## 模型导出合同
 
@@ -1589,6 +1589,8 @@ JSON 的 `schema` 为 `half_multipoint_transport_export_v1`。关键字段：
 声明及成功导入均不能证明物理模型真实或依赖清单完整，导出者仍需核对全部固定条件。
 
 ## 固定工况绑定
+
+启动增强实验或重复采样时，应用先核对先验的机器标识、按顺序排列的调谐变量、电流范围、扫描四极铁、屏幕、能量和目标平面，并检查固定工况声明能否解析到现有设备通道。配置不匹配会在相机和模型准备前返回，界面会显示冲突字段。K1 范围在准备阶段核对，相对模式以扫描四极铁初值换算绝对 K1 范围。固定工况的实际读回仍在设备动作前核对。
 
 模型导出中的 `operating_conditions` 会原样规范化并嵌入先验来源，随先验指纹保存。
 下面仅示意格式，**不是 HALF 的推荐设置或容差**：
@@ -1625,9 +1627,11 @@ JSON 的 `schema` 为 `half_multipoint_transport_export_v1`。关键字段：
 恢复初值只核对本次移动过的磁铁，允许相机或固定 RF 通道失联，不会主动改写这些外部固定通道。
 恢复成功只说明自身磁铁返回初值，不意味着原实验工况已恢复，继续实验仍须通过完整检查。
 
-**普通/增强对照：** 在物理先验模式下加载先验，再使用 **Measure noise…**，会将先验工况绑定到校准。
-切换到普通 GP 后保留这份校准，普通模式自动使用同一组固定工况检查；增强模式也要求声明完全一致。
-API 可向 `build_multipoint_experiment(..., operating_conditions=spec)` 显式传入同一声明。
+**普通/增强对照。** 普通 GP 页的 **Load conditions…** 可以选择增强组使用的传输先验 JSON。普通 GP 只采用其中的固定工况声明，并校验先验身份及范围，仍用普通束宽 GP。切换到增强模式后，界面沿用同一路径。普通 GP 单独运行时可清空文件框；若同时加载了带工况的噪声标定，可用 **Use manual** 清除这项标定。调用 API 时也可用 `conditions_prior` 传入同一先验，或用 `operating_conditions=spec` 直接传入固定工况声明。
+
+**首次参考采样。** 将上述固定工况对象单独保存为 JSON，在普通 GP 模式通过 **Load conditions…** 加载，再使用 **Measure noise…**。采集会检查并在窗口归档中保存固定工况，适用于先获得参考宽度和独立核验样本，再构建先验。此时普通 GP 也可以在同一工况声明下运行。进入增强模式时，用构建后的先验 JSON 替换工况文件。
+
+如果两组还需共用噪声标定，在任一模式加载该先验后使用 **Measure noise…**，采样会将先验工况绑定到校准。切换模式后可以沿用这份校准；先验和校准中的固定工况声明必须一致。
 旧校准不含这些条件时不能直接用于带条件的新先验实验，应重新采样；改变声明需要重新导出相应先验。
 更换工况时先用 **Use manual** 清除旧校准关联，再加载新先验并采样，避免同时提供两套不同的条件。
 
@@ -1653,7 +1657,23 @@ GUI 禁用这两项动作，设备流程也在任何新动作前拒绝。旧归�
 `width_mm` 和正的 `error_mm`。每个平面/坐标点的束宽作为一条记录，误差指束宽均值的标准误。
 行必须来自与导出网格相同的参考面和模型约定。
 
-拟合 `σ² = r Σ rᵀ`，使用 `2 σ SEM` 的一阶误差传播进行加权线性最小二乘。
+测量记录也可用 `current_a`、`k1`、`plane` 引用模型文件中已导出的传输行，省去逐项复制四个系数。电流和 K1 可指向唯一的模型网格节点，或与 `validation` 中一条已有模型计算点的物理坐标完全相同。缺少对应传输行时构建会失败，参考束矩阵拟合不使用插值行。报告记录显式提供、网格匹配和独立计算点匹配的行数。
+
+如果同一个相机窗口提供了 X、Y 两条参考拟合记录，为两个平面分配不同的 `measurement_id`，并把相同的 `observation_id` 写到两条记录。对 **Measure noise…** 归档，可用 `归档 source#窗口 id` 作 `observation_id`。独立束宽核验会拒绝复用这个原始窗口。拟合报告仍按独立测量误差的近似给出参数误差，共用图像造成的相关性需由采集者评估。
+
+已完成的 **Measure noise…** 归档也可以直接作为拟合输入。先在模型文件的 `reference_beam` 声明参考面、用途、来源和所需矩阵结构，省略 `covariance_mks` 和 `measurements` 字段，然后提供已采集的窗口文件。构建时只读取显式传入的文件。
+
+```bash
+python scripts/build_emit_multipoint_prior.py transport_export.json \
+  --reference-repeat-windows calibration_a/repeat_windows.json calibration_b/repeat_windows.json \
+  --output calibrated_prior
+```
+
+模型的设备标识、变量顺序、能量、目标平面和固定工况须与归档匹配。各窗口首尾的固定工况读回都要通过检查。按记录的电流和 K1 精确归组，每个设置的每个平面贡献一条束宽均值。拟合用窗口均值之间的样本标准差作误差尺度，未按窗口个数缩小误差。报告记录原始窗口 ID、采集时段、归档指纹、图像采样设置和窗口数。独立核验会拒绝与参考采集时段重叠的窗口，修改归档来源名称也无法绕过这一检查。手工观测未提供时间时，只能按已知测量 ID 核对复用。模拟后端的参考归档生成的先验只允许离线使用。物理模型精度仍由独立束宽核验评估。
+
+合成样例用 11 个设置的 110 个窗口拟合六个分量。另用三个设置的 30 个独立窗口核验，最大单窗口相对误差约 0.72%，最大设置均值相对误差约 0.48%。把参考归档改名并截取一个设置后再次提交，独立核验因采集时段重叠拒绝了输入。[离线核验报告](../../runs/multipoint-bax/offline_prior_holdout_validation/repeat_reference_overlap_check/independent_holdout.json) [重用检查](../../runs/multipoint-bax/offline_prior_holdout_validation/repeat_reference_overlap_check/audit.json)
+
+拟合 `σ² = r Σ rᵀ`，使用 `2 σ error_mm` 的一阶误差传播进行加权线性最小二乘。
 这是小相对噪声近似，假定各测量误差独立、传输行精确；报告不包含模型系统误差。
 输出参数顺序、参数误差与协方差、矩阵秩、列尺度归一化后的条件数和约化卡方。
 
@@ -1679,6 +1699,64 @@ GUI 禁用这两项动作，设备流程也在任何新动作前拒绝。旧归�
 `||(r_interpolated-r_model) L|| / ||r_model L||`，其中 `Σ=L Lᵀ`。
 后者为无量纲量，避免直接把无量纲坐标系数和米单位角度系数混合比较。
 两项都必须满足指定容差；参考束矩阵与插值验证报告、完整导出指纹嵌入先验。
+
+## 独立束宽核验
+
+先冻结传输先验，再用同一固定工况下独立采集的束宽检查预测误差。样本应包含拟优化区间内的多个电流和 K1 设置，并说明束宽估计方法。先验预测量是传输后的投影 RMS 束宽。使用高斯拟合宽度时，应考虑估计方法的差异。
+
+```bash
+python scripts/validate_emit_multipoint_prior_holdout.py prior.json holdout.json --output holdout_report.json
+```
+
+`holdout.json` 使用如下格式。`variables` 的顺序决定 `current_a` 的顺序，`widths_mm` 覆盖先验的全部目标平面。每个观测填写冻结先验中所声明的所有固定工况读回，单位沿用对应通道的原生单位。
+
+```json
+{
+  "schema": "half_multipoint_prior_holdout_v1",
+  "prior_fingerprint": "<构建报告中的 prior_fingerprint>",
+  "machine_id": "synthetic_example",
+  "variables": ["SOL_EXAMPLE"],
+  "quad": "QUAD_EXAMPLE",
+  "screen": "SCREEN_EXAMPLE",
+  "energy_mev": 50.0,
+  "source": "独立样本的采集与归档来源",
+  "width_method": "投影 RMS",
+  "samples": [
+    {
+      "measurement_id": "holdout-001",
+      "current_a": [0.31],
+      "k1": -0.25,
+      "widths_mm": {"x": 0.4, "y": 0.5},
+      "operating_readbacks": [{"element_id": "RF_EXAMPLE", "channel": "phase", "value": 1.0}]
+    }
+  ]
+}
+```
+
+报告包含输入文件哈希、逐点预测与残差、各平面误差统计、实际采样范围和可排查的参考拟合样本 ID 数。重复观测 ID 与已知的参考拟合 ID 重叠均会拒绝。外部提供的参考协方差若没有样本 ID，需从来源记录确认独立性。可选的 `--max-relative-error 0.05` 表示每个样本、每个平面相对于观测值的绝对误差不超过 5%。超限时仍写报告，退出码为 1。容差由实验人员预设，报告只评估所覆盖的样本，工具不读取 PV 或改变实验配置。
+
+`settings` 按相同的记录电流向量和 K1 汇总观测均值、预测值、均值残差和窗口间样本标准差。只有一条观测的设置，标准差为 `null`。各平面还列出等权的设置均值残差 RMSE 和最大均值相对误差所在的电流与 K1，便于识别反复采样的设置会掩盖哪些局部偏差。窗口间标准差描述重复波动，判据仍逐个样本计算。
+
+也可以直接使用 Continuous BAX 的 **Measure noise…** 所生成的已完成归档。冻结先验后，在单独安排的多个电流和 K1 设置采集复核窗口。用相同的成像设置和先验声明的固定工况，并将这些窗口留作独立复核。
+
+```bash
+python scripts/validate_emit_multipoint_prior_holdout.py prior.json \
+  capture_a/repeat_windows.json capture_b/repeat_windows.json \
+  --repeat-windows --output holdout_report.json
+```
+
+工具从每个窗口的归档拟合帧重算束宽，使用窗口开始时记录的电流设定值和该窗归档的 K1，核对窗口两端的固定工况与曝光。报告保留配置的后端、帧数、图像新鲜度标记、各输入文件哈希和每个窗口的预测误差。多个窗口可处于同一个设置，报告会分别计出窗口数和不同设置数。若这类窗口另用于参考束矩阵拟合，拟合记录应沿用 `归档 source#窗口 id` 作为测量 ID，便于自动拒绝同一窗口被重复用作核验。归档的实际来源仍由采集人员确认。
+
+若有两批各自独立的重复采样，可以先估计束宽模型误差范围，再用另一批电流检验这个范围能否沿用。两批按相同成像设置和固定工况采集，使用相同的 K1 设置和互不重复的电流向量。两批也须独立于参考束矩阵拟合。
+
+```bash
+python scripts/validate_emit_multipoint_prior_holdout.py prior.json \
+  check_a/repeat_windows.json check_b/repeat_windows.json --repeat-windows \
+  --error-calibration-repeat-windows calibration_a/repeat_windows.json calibration_b/repeat_windows.json \
+  --output holdout_report.json
+```
+
+`error_calibration` 按相同的记录 K1 比较每个平面的设置均值残差。在同一个 K1，校准组取设置均值绝对残差的最大值，核验组逐个报告是否超出这个观察范围。窗口间标准差单独报告，缺少相同 K1 的设置标记为未匹配。报告只用于审查采样范围和模型误差，经验误差范围没有置信水平，也不会写入优化器或改变束宽噪声。
 
 ## 证据与后续
 

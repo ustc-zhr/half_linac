@@ -1,5 +1,6 @@
 """Repeat-window calibration and experiment binding with injected devices only."""
 from copy import deepcopy
+import hashlib
 import json
 import unittest
 from unittest.mock import patch
@@ -73,6 +74,43 @@ class NoiseCalibrationTests(unittest.TestCase):
         self.assertEqual(before, output.read_bytes())
         validate_noise_calibration(json.loads(before), self.contract)
         self.assertFalse(f.fixture.reads); self.assertFalse(f.fixture.writes)
+
+    def test_window_averaging_diagnostic_validates_archive_and_uses_time_order(self):
+        from scripts.diagnose_emit_multipoint_window_noise import diagnose, main
+
+        f = self.fixture()
+        export = repeated_export(self.contract)
+        group = export['groups'][0]
+        group['windows'].reverse()
+        report = diagnose(export, [2, 4, 18])
+        means = np.asarray(calibrate_noise(export)['report']['groups'][0]['planes']['x']['window_means_mm'])
+        x = report['groups'][0]['signals']['x']
+        two = x['averaging']['2']['alignments'][0]
+        self.assertEqual(two['disjoint_averages'],5)
+        self.assertAlmostEqual(two['averaged_sd'],np.std(means.reshape(5,2).mean(axis=1),ddof=1))
+        self.assertAlmostEqual(two['equivalent_independent_windows'],(np.std(means,ddof=1)/two['averaged_sd'])**2)
+        self.assertEqual(x['averaging']['18']['alignments'],[])
+        self.assertIsNone(x['averaging']['18']['averaged_sd_across_alignments'])
+        self.assertEqual(report['groups'][0]['gap_between_windows_s']['maximum'],2.)
+        self.assertEqual(report['groups'][0]['elapsed_span_of_contiguous_averages_s']['4']['median'],10.)
+
+        original=calibrate_noise(export)
+        source=f.fixture.directory/'calibration.json'
+        source.write_text(json.dumps(original))
+        destination=f.fixture.directory/'averaging.json'
+        with patch('sys.argv',['diagnose',str(source),'--output',str(destination),'--windows-per-average','2','4','18']):
+            main()
+            before=destination.read_bytes()
+            with self.assertRaises(FileExistsError):
+                main()
+        self.assertEqual(destination.read_bytes(),before)
+        self.assertEqual(json.loads(before),{**report,'input_sha256':hashlib.sha256(source.read_bytes()).hexdigest()})
+        tampered=deepcopy(original)
+        tampered['report']['noise_std_mm']*=2
+        with self.assertRaisesRegex(ValueError,'changed'):
+            diagnose(tampered,[2])
+        self.assertFalse(f.fixture.reads)
+        self.assertFalse(f.fixture.writes)
 
     def test_rejects_unusable_reused_overlapping_or_insufficient_data(self):
         self.fixture()

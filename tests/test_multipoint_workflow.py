@@ -155,10 +155,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(w.core._fit()['ict1'].base.x),w.core.attempts)
 
     def test_invalid_charge_stops_and_absolute_baseline_limit_is_enforced(self):
-        settings=charge_settings();settings['ict1'].pop('retention');settings['ict1']['minimum_nc']=2.
-        w,m=self.make(settings=settings,name='baseline-limit')
-        self.assertEqual(w.run()['status'],'baseline_charge_below_limit')
-        self.assertEqual(len(w.records),5);self.assertIsNone(w.core)
+        for monitor, value in (('ict1',.85),('ict2',.775)):
+            with self.subTest(monitor=monitor):
+                settings=charge_settings();settings[monitor].pop('retention');settings[monitor]['minimum_nc']=2.
+                w,m=self.make(settings=settings,name=f'baseline-limit-{monitor}')
+                result=w.run()
+                self.assertEqual(result['status'],'baseline_charge_below_limit')
+                self.assertEqual(result['error'],f'Baseline {monitor.upper()} charge {value:g} nC is below 2 nC.')
+                self.assertEqual(result['restoration_status'],'succeeded')
+                self.assertEqual(len(w.records),5);self.assertIsNone(w.core)
         w,m=self.make(name='missing-charge')
         original=m.acquire_charge
         def missing(current,k1,check):
@@ -166,7 +171,9 @@ class WorkflowTests(unittest.TestCase):
             if m.calls==6:windows['ict2']['completed']=False
             return windows
         m.acquire_charge=missing
-        self.assertEqual(w.run()['status'],'failed')
+        result=w.run()
+        self.assertEqual(result['status'],'failed')
+        self.assertIn('ICT2: Missing or incomplete stable charge window',result['error'])
         self.assertEqual(w.core.attempts,1)
         self.assertIn('ict1',w.core.failures[0]['charges_nc'])
         self.assertNotIn('ict2',w.core.failures[0]['charges_nc'])
@@ -181,8 +188,17 @@ class WorkflowTests(unittest.TestCase):
         w,m=self.make(name='apply')
         self.assertEqual(w.run()['status'],'completed')
         self.assertTrue(w.confirmed_improvement)
-        m.bad_charge=True
-        with self.assertRaises(ValueError):w.manual_move(apply_verified=True)
+        measure_charge=m.acquire_charge
+
+        def low_ict2(current,k1,check):
+            windows=measure_charge(current,k1,check)
+            for sample in windows['ict2']['samples']:
+                sample['value']=.1
+            return windows
+
+        m.acquire_charge=low_ict2
+        with self.assertRaisesRegex(ValueError,'ICT2 charge 0.1 nC is below'):
+            w.manual_move(apply_verified=True)
         self.assertEqual(m.snapshot(),w.initial)
         self.assertEqual(w.restoration_status,'succeeded')
         self.assertFalse(w.confirmed_improvement)
@@ -211,6 +227,25 @@ class WorkflowTests(unittest.TestCase):
         restored=MultipointExperiment.load(w.config,w.objective,m,w.run_dir)
         self.assertEqual(restored.manual_move(apply_verified=True)['restoration_status'],'not_at_initial')
         self.assertEqual(m.snapshot()['current_a'],restored.recommendation['current_a'])
+
+    def test_apply_preflight_drift_leaves_devices_until_explicit_restore(self):
+        w,m=self.make()
+        self.assertTrue(w.run()['confirmed_improvement'])
+        m.current=[.6];m.k1=.25
+        changed=m.snapshot()
+        before=list(m.moves)
+
+        with self.assertRaisesRegex(RuntimeError,'Device drift'):
+            w.manual_move(apply_verified=True)
+        self.assertEqual(m.moves,before)
+        self.assertEqual(m.snapshot(),changed)
+
+        loaded=MultipointExperiment.load(w.config,w.objective,m,w.run_dir)
+        self.assertFalse(loaded.confirmed_improvement)
+        self.assertEqual(loaded.actions[-1],dict(kind='apply',state='failed',error='Device drift'))
+        loaded.manual_move()
+        self.assertEqual(m.moves,[*before,'restore'])
+        self.assertEqual(m.snapshot(),w.initial)
 
     def test_restore_failure_retains_recovery_and_drift_prevents_motion(self):
         w,m=self.make()

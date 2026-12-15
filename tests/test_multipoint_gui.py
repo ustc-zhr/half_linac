@@ -217,9 +217,15 @@ class ContinuousPageTests(unittest.TestCase):
         path = injected.directory/'fixture_prior.json'
         domain = Domain((0.,),(2.,),(-1.,1.),50.,'xy')
         prior = f.reference_prior(domain)
-        path.write_text(json.dumps(prior.to_dict()))
-        self.page.model.setCurrentIndex(self.page.model.findData('physics_mean'))
-        self.page.prior_path.setText(str(path))
+        prior_artifact = prior.to_dict()
+        path.write_text(json.dumps(prior_artifact))
+        conditions = prior_artifact['provenance']['operating_conditions']
+        conditions_path = injected.directory/'operating_conditions.json'
+        conditions_path.write_text(json.dumps(conditions))
+        with patch.object(self.page,'choose_file',return_value=str(conditions_path)):
+            self.page.prior_button.click()
+        self.assertEqual(self.page.model.currentData(),'ordinary')
+        self.assertEqual(self.page.prior_path.text(),str(conditions_path))
         self.page.target.setCurrentIndex(self.page.target.findData('xy'))
         self.page.protocol.setCurrentIndex(self.page.protocol.findData('paper_v5_matched'))
         self.page.budget.setValue(71)
@@ -247,11 +253,13 @@ class ContinuousPageTests(unittest.TestCase):
             calibration=self.page.noise_calibration
             self.assertEqual(calibration['report']['window_count'],10)
             self.assertEqual(set(calibration['report']['charge_window_std_nc']),{'ict1','ict2'})
+            self.assertEqual(calibration['export']['context']['operating_conditions']['spec'],conditions)
             self.assertFalse(injected.writes)
             for mode in ('ordinary','physics_mean'):
                 with self.subTest(mode=mode):
                     injected.images=0
                     self.page.model.setCurrentIndex(self.page.model.findData(mode))
+                    self.page.prior_path.setText(str(path if mode=='physics_mean' else conditions_path))
                     self.dialog.start_button.click()
                     wait_for_confirmation(lambda: not self.page.busy())
                     error.assert_not_called()
@@ -281,11 +289,13 @@ class ContinuousPageTests(unittest.TestCase):
             self.assertEqual((len(injected.reads),len(injected.writes),len(f.maps)),calls)
 
             charge_override['ict2']=.70
+            ict2_minimum=report['runs']['physics_mean']['verified_charge']['ict2']['minimum_nc']
             self.assertTrue(self.dialog.apply_button.isEnabled())
             with patch.object(QMessageBox,'exec_',return_value=QMessageBox.Yes):
                 self.dialog.apply_button.click()
                 wait_for_confirmation(lambda: not self.page.busy(),
-                                      expected_error='Applied workpoint failed charge verification')
+                                      expected_error='Applied workpoint failed charge verification · '
+                                                     f'ICT2 charge 0.7 nC is below {ict2_minimum:.6g} nC')
             self.assertEqual(self.page.saved['restoration_status'],'succeeded')
             self.assertEqual((injected.values[pvs['sr']],injected.values[pvs['k']]),(initial_current,0.))
             self.assertFalse(self.dialog.apply_button.isEnabled())
@@ -576,13 +586,13 @@ class ContinuousPageTests(unittest.TestCase):
                 box = self.app.activeModalWidget()
                 observed.append(isinstance(box, QFileDialog))
                 if isinstance(box, QFileDialog):
-                    box.selectFile(str(Path(__file__)))
+                    box.selectFile(str(Path(__file__).parent/'fixtures'/'multipoint_bax_scan_reference.json'))
                     for control in box.findChildren(gui.main.QComboBox):
                         if control.objectName() == 'fileTypeCombo':
                             control.showPopup(); self.app.processEvents(); control.hidePopup()
                     box.grab().save(str(screenshots/f'file_{theme}.png'))
                     box.reject()
-            for button in (self.dialog.open_run_button, self.page.noise_button):
+            for button in (self.dialog.open_run_button, self.page.noise_button, self.page.prior_button):
                 observed.clear()
                 QTimer.singleShot(30, inspect_file)
                 button.click()

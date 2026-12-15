@@ -150,6 +150,14 @@ def validate_verification_outcome(data):
     return improved
 
 
+def charge_window_error(summaries):
+    details = [f"{name.upper()}: {summary.get('error') or 'Invalid charge samples'}"
+               for name,summary in summaries.items() if summary['status'] != 'valid']
+    if details:
+        return 'Required charge window is invalid · ' + ' · '.join(details)
+    return None
+
+
 class MultipointExperiment:
     filename='multipoint_experiment.json'
     schema='half_multipoint_experiment_v1'
@@ -290,12 +298,18 @@ class MultipointExperiment:
         self.save()  # A crash from here is a billed, possibly executed operation.
         try:
             self.emit();self.check()
-            measurement=self.machine.acquire(current,k1,record['measurement_id'],self.check,self.run_dir)
+            started_at=time.time()
+            try:
+                measurement=self.machine.acquire(current,k1,record['measurement_id'],self.check,self.run_dir)
+            finally:
+                finished_at=time.time()
+                if finished_at>started_at:
+                    record['acquisition_interval_s']=[started_at,finished_at]
             record['measurement']=measurement
             summaries,charges,errors=self._charge(measurement)
             record['charge']=summaries
-            if any(s['status']!='valid' for s in summaries.values()):
-                raise RuntimeError('Required charge window is invalid')
+            if error := charge_window_error(summaries):
+                raise RuntimeError(error)
             Observation(record['measurement_id'],current,k1,measurement['widths_mm'],
                         measurement.get('errors_mm'),charges,errors)
             if any(p not in measurement['widths_mm'] for p in self.domain.planes):
@@ -312,12 +326,12 @@ class MultipointExperiment:
             raise
         summaries,_,_=self._charge(record.get('measurement',{}))
         record['charge']=summaries
-        if any(s['status']!='valid' for s in summaries.values()):
-            record.update(state='failed',error='Required charge window is invalid')
+        if error := charge_window_error(summaries):
+            record.update(state='failed',error=error)
             self.save()
             if phase=='search':self._commit(record)
             self.save()
-            raise RuntimeError(record['error'])
+            raise RuntimeError(error)
         self.save()  # Measurement is durable independently of the numerical commit.
         if phase=='search':self._commit(record)
         self.save()
@@ -400,16 +414,22 @@ class MultipointExperiment:
 
     def _resolved_config(self):
         limits={}
+        below_minimum = []
         for name,settings in self.config.charge_settings.items():
-            baseline=self.baseline_charge[name]
-            if baseline['value']<=0:raise ValueError('Baseline charge must be positive')
-            minimum=ChargeConstraint.from_settings(settings).minimum_at(baseline['value'])
-            if baseline['value']<minimum:raise ExperimentInterrupted('baseline_charge_below_limit')
+            baseline=self.baseline_charge[name]['value']
+            if baseline<=0:
+                raise ValueError(f'Baseline {name.upper()} charge must be positive ({baseline:.6g} nC).')
+            minimum=ChargeConstraint.from_settings(settings).minimum_at(baseline)
+            if baseline<minimum:
+                below_minimum.append(f'Baseline {name.upper()} charge {baseline:.6g} nC is below {minimum:.6g} nC.')
+                continue
             # Predict one future window, not the much more precise full-scan mean.
             window_errors=[r['charge'][name]['standard_error_nc'] for r in self.records
                            if r['phase']=='baseline' and r['state']=='observed']
             limits[name]=ChargeLimit(minimum,max(self.config.charge_noise_floor_nc,settings.get('repeat_window_sd_nc',0.),
                                                  float(np.median(window_errors))))
+        if below_minimum:
+            raise ExperimentInterrupted('baseline_charge_below_limit',detail=' '.join(below_minimum))
         remaining=self.config.numerical.query_budget-len([r for r in self.records if r['phase']=='baseline'])-self.config.scan_budget(self.domain.target)
         if remaining<self.config.numerical.initial_queries:raise ExperimentInterrupted('insufficient_search_budget')
         return replace(self.config.numerical,query_budget=remaining,**limits)
@@ -534,11 +554,17 @@ class MultipointExperiment:
             if apply_verified:
                 self._check_apply_evidence()
             action=dict(kind='apply' if apply_verified else 'restore',state='pending')
-            self.actions.append(action);self.restoration_status='pending';self.save()
+            self.actions.append(action)
+            previous_restoration = self.restoration_status
+            motion_requested = False
             try:
                 self.machine.prepare(self.initial,self.run_dir)
                 if apply_verified:
                     self.machine.verify_snapshot(self.initial)
+                self.restoration_status='pending'
+                self.save()  # Record the intent before the first possible device write.
+                motion_requested = True
+                if apply_verified:
                     self.machine.apply_current(self.recommendation['current_a'],lambda:None)
                     expected=copy.deepcopy(self.initial)
                     expected['current_a']=list(self.recommendation['current_a'])
@@ -547,8 +573,12 @@ class MultipointExperiment:
                         windows=self.machine.acquire_charge(self.recommendation['current_a'],self.initial['scan_k1'],lambda:None)
                         summaries,values,_=self._charge(dict(charge_windows=windows))
                         action['charge']=summaries
-                        if any(name not in values or values[name]<limit.minimum_nc for name,limit in self.core.charge_limits.items()):
-                            raise ValueError('Applied workpoint failed charge verification')
+                        if error := charge_window_error(summaries):
+                            raise ValueError(f'Applied workpoint failed charge verification · {error}')
+                        below = [f'{name.upper()} charge {values[name]:.6g} nC is below {limit.minimum_nc:.6g} nC'
+                                 for name,limit in self.core.charge_limits.items() if values[name]<limit.minimum_nc]
+                        if below:
+                            raise ValueError('Applied workpoint failed charge verification · '+' · '.join(below))
                     self.restoration_status='not_at_initial'
                 else:
                     self._restore()
@@ -556,9 +586,12 @@ class MultipointExperiment:
                 action['state']='completed'
             except Exception as error:
                 action.update(state='failed',error=str(error));self.confirmed_improvement=False
-                try:self._restore()
-                except Exception as restore_error:
-                    self.status,self.error,self.restoration_status='restore_failed',str(restore_error),'failed'
+                if motion_requested:
+                    try:self._restore()
+                    except Exception as restore_error:
+                        self.status,self.error,self.restoration_status='restore_failed',str(restore_error),'failed'
+                else:
+                    self.restoration_status = previous_restoration
                 raise
             finally:self.save();self.emit()
             return self.payload()

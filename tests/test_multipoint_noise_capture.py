@@ -89,6 +89,15 @@ class NoiseCaptureTests(unittest.TestCase):
         std = replay['report']['charge_window_std_nc']
         self.assertAlmostEqual(std['ict1'], .001*(55/6)**.5)
         self.assertAlmostEqual(std['ict2'], 2*std['ict1'])
+        from scripts.diagnose_emit_multipoint_window_noise import diagnose
+        signals = diagnose(export,[2])['groups'][0]['signals']
+        self.assertEqual(set(signals),{'x','ict1','ict2'})
+        for name in ('ict1','ict2'):
+            self.assertEqual(signals[name]['unit'],'nC')
+            self.assertAlmostEqual(signals[name]['single_window_sd'],std[name])
+            self.assertGreater(signals[name]['signed_half_difference'],0.)
+        self.assertAlmostEqual(signals['ict1']['averaging']['2']['alignments'][0]['averaged_sd']*2,
+                               signals['ict2']['averaging']['2']['alignments'][0]['averaged_sd'])
         samples = export['groups'][0]['windows'][0]['charge_windows']['ict2']['samples']
         samples[1]['source_timestamp'] = samples[0]['source_timestamp']
         with self.assertRaisesRegex(ValueError, 'ICT2.*reused timestamps'):

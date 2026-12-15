@@ -8,6 +8,7 @@ from .algorithms.multipoint_bax import Domain
 from .algorithms.multipoint_bax.types import fingerprint
 from .infobax_ict1 import scan_charge_summary
 from .measurement_service import PointAcquisitionResult
+from .multipoint_conditions import check_conditions, validate_conditions
 from .multipoint_workflow import MeasurementRejected, point_widths
 
 EXPORT_SCHEMA = 'half_multipoint_noise_export_v1'
@@ -164,6 +165,83 @@ def calibrate_noise(export):
         report['charge_window_std_nc'] = {name: max(g['charges'][name]['sample_std_nc'] for g in reports)
                                          for name in charge_settings}
     return dict(schema=CALIBRATION_SCHEMA, export=export, export_fingerprint=fingerprint(export), report=report)
+
+
+def _capture_readbacks(bound, snapshot, phase):
+    observed = snapshot['operating_condition_values']
+    channels = bound['bindings']
+    if observed.keys() != {c['pv'] for c in channels}:
+        raise ValueError('Capture must record every fixed operating condition at both window boundaries')
+    try:
+        check_conditions(bound, observed.__getitem__)
+    except RuntimeError as error:
+        raise ValueError(f'{phase}: {error}') from error
+    return [dict(element_id=c['element_id'], channel=c['channel'], value=observed[c['pv']]) for c in channels]
+
+
+def repeat_width_observations(domain, operating_conditions, exports):
+    """Validate completed captures and recover each original width observation."""
+    samples, intervals, sources = [], [], set()
+    acquisition, identity, condition_binding = None, None, None
+    spec = validate_conditions(operating_conditions)
+    if not spec['checks']:
+        raise ValueError('Repeat-window observations require fixed operating conditions')
+    expected_channels = [(c['element_id'], c['channel']) for c in spec['checks']]
+    for export in exports:
+        if export.get('capture_status') != 'completed':
+            raise ValueError('Supply a completed repeat-window capture')
+        source = export.get('source')
+        if not isinstance(source, str) or not source.strip() or source != source.strip():
+            raise ValueError('Capture source must be a nonempty string without surrounding whitespace')
+        if source in sources:
+            raise ValueError('Repeat-window capture source was supplied more than once')
+        sources.add(source)
+        context = export['context']
+        measurement = context['measurement_contract']
+        captured = dict(machine_id=context['machine_id'], variables=[v['element_id'] for v in context['variables']],
+                        quad=measurement['quad'], screen=measurement['screen'], energy_mev=context['domain']['energy_mev'])
+        current_acquisition = (measurement['measurement'], export.get('exposure'), context['backend'])
+        bound = context.get('operating_conditions')
+        if not bound or validate_conditions(bound.get('spec')) != spec:
+            raise ValueError('Capture fixed operating conditions must match the transport model')
+        bound_channels = [(b['element_id'], b['channel']) for b in bound['bindings']]
+        if (bound_channels != expected_channels
+                or len({b['pv'] for b in bound['bindings']}) != len(expected_channels)):
+            raise ValueError('Capture fixed operating condition channel bindings are invalid')
+        if identity is None:
+            identity, acquisition, condition_binding = captured, current_acquisition, bound
+        elif captured != identity or current_acquisition != acquisition or bound != condition_binding:
+            raise ValueError('Capture identity, image acquisition or fixed channel bindings differ across inputs')
+        if context['domain']['target'] != domain.target:
+            raise ValueError('Capture target planes must match the transport model')
+
+        report = calibrate_noise(export)['report']
+        for group, checked in zip(export['groups'], report['groups'], strict=True):
+            for index, window in enumerate(sorted(group['windows'], key=lambda w: float(w['started_at']))):
+                start, end = window['readback_start'], window['readback_end']
+                if start['exposure'] != export.get('exposure') or end['exposure'] != export.get('exposure'):
+                    raise ValueError('Repeat-window camera exposure differs from the capture settings')
+                interval = float(window['started_at']), float(window['finished_at'])
+                intervals.append(interval)
+                domain.normalize(start['current_a'], group['k1'])
+                samples.append(dict(measurement_id=f'{source}#{window["id"]}', current_a=start['current_a'],
+                    window_interval_s=list(interval),
+                    k1=group['k1'], widths_mm={p: checked['planes'][p]['window_means_mm'][index] for p in domain.planes},
+                    operating_readbacks=_capture_readbacks(bound, start, 'operating_readbacks'),
+                    operating_readbacks_end=_capture_readbacks(bound, end, 'operating_readbacks_end')))
+    if identity is None:
+        raise ValueError('Supply at least one completed repeat-window capture')
+    ordered = sorted(intervals)
+    if any(a[1] > b[0] for a, b in zip(ordered, ordered[1:])):
+        raise ValueError('Repeat-window observations overlap across captures')
+    measurement, exposure, backend = acquisition
+    return dict(**identity,
+                source='; '.join(sorted(sources)), width_method=measurement['method'], samples=samples,
+                repeat_window_acquisition=dict(frames_per_window=measurement['samples'],
+                                               image_freshness=measurement['freshness'], exposure=exposure,
+                                               configured_backend=backend,
+                                               image_processing_fingerprint=fingerprint(measurement),
+                                               operating_conditions_fingerprint=fingerprint(condition_binding)))
 
 
 def validate_noise_calibration(calibration, contract=None):

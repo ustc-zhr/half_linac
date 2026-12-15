@@ -85,7 +85,7 @@ class FrozenTransportPrior:
             raise ValueError('Missing physics prior plane')
         return TransportPlaneMean(self,name)
 
-    def _interpolate(self, plane, coordinates):
+    def _interpolate(self, plane, coordinates, *, derivatives_required=True):
         points = np.atleast_2d(np.asarray(coordinates,dtype=float))
         dimension = len(self._axes)
         if (points.shape[1] != dimension or not np.all(np.isfinite(points))
@@ -97,14 +97,15 @@ class FrozenTransportPrior:
             width = axis[index+1]-axis[index]
             indices.append(index);fractions.append((points[:,j]-axis[index])/width);widths.append(width)
         values = np.zeros((len(points),4))
-        derivatives = np.zeros((len(points),dimension,4))
+        derivatives = np.zeros((len(points),dimension,4)) if derivatives_required else None
         for corner in itertools.product((0,1),repeat=dimension):
             factors = np.array([fractions[j] if bit else 1-fractions[j] for j,bit in enumerate(corner)])
             row = self._rows[plane][tuple(indices[j]+bit for j,bit in enumerate(corner))]
             values += np.prod(factors,axis=0)[:,None]*row
-            for j,bit in enumerate(corner):
-                weight = (1 if bit else -1)*np.prod(np.delete(factors,j,axis=0),axis=0)/widths[j]
-                derivatives[:,j] += weight[:,None]*row
+            if derivatives is not None:
+                for j,bit in enumerate(corner):
+                    weight = (1 if bit else -1)*np.prod(np.delete(factors,j,axis=0),axis=0)/widths[j]
+                    derivatives[:,j] += weight[:,None]*row
         return values,derivatives
 
 
@@ -112,18 +113,23 @@ class TransportPlaneMean:
     def __init__(self, prior, plane):
         self.prior,self.plane = prior,plane
 
-    def value_gradient(self, coordinates):
-        rows,derivatives = self.prior._interpolate(self.plane,coordinates)
+    def _evaluate(self, coordinates, *, derivatives_required):
+        rows,derivatives = self.prior._interpolate(self.plane,coordinates,derivatives_required=derivatives_required)
         covariance_row = rows@self.prior._covariance
         variance = np.sum(covariance_row*rows,axis=1)
         if not np.all(np.isfinite(variance)) or np.any(variance <= 0):
             raise FloatingPointError('Interpolated physics prior has invalid screen variance')
         width_m = np.sqrt(variance)
+        if derivatives is None:
+            return width_m*1e3,None
         gradient = 1e3*np.einsum('ni,ndi->nd',covariance_row,derivatives)/width_m[:,None]
         return width_m*1e3,gradient
 
+    def value_gradient(self, coordinates):
+        return self._evaluate(coordinates,derivatives_required=True)
+
     def __call__(self, coordinates):
-        return self.value_gradient(coordinates)[0]
+        return self._evaluate(coordinates,derivatives_required=False)[0]
 
     def gradient(self, coordinates):
         return self.value_gradient(coordinates)[1]

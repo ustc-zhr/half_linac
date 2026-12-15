@@ -1,5 +1,6 @@
 """Frozen application factory and recovery with real mappings / injected PVs."""
 from dataclasses import replace
+import copy
 import json
 from types import SimpleNamespace
 import unittest
@@ -158,6 +159,7 @@ class FrameworkTests(unittest.TestCase):
         wrong_screen['provenance']['screen'] = 'PRF08'
         wrong_energy = self.reference_prior(replace(prior.domain, energy_mev=51.))
         wrong_currents = self.reference_prior(replace(prior.domain, current_high=(1.9,)))
+        wrong_k1 = self.reference_prior(replace(prior.domain, k1_bounds=(-.8, .8)))
         moving = prior.to_dict()
         moving['provenance']['operating_conditions']['checks'][0]['element_id'] = 'SS01'
         for name, bad_prior in (
@@ -165,6 +167,7 @@ class FrameworkTests(unittest.TestCase):
                 ('screen', FrozenTransportPrior.from_dict(wrong_screen)),
                 ('beam energy', wrong_energy),
                 ('upper current bounds', wrong_currents),
+                ('K1 bounds', wrong_k1),
                 ('operating conditions', self.reference_prior(conditions=False)),
                 ('fixed operating condition', FrozenTransportPrior.from_dict(moving))):
             with self.subTest(reason=name), self.assertRaisesRegex(ValueError, name):
@@ -190,10 +193,13 @@ class FrameworkTests(unittest.TestCase):
     def test_noise_capture_uses_the_same_static_prior_preflight(self):
         self.paras.defer_measurement_prepare = True
         prepare = Mock()
-        prior = self.reference_prior(replace(self.machine.domain, target='xy'))
-        with self.assertRaisesRegex(ValueError, 'target planes'):
-            build_noise_capture(self.paras, self.variables, self.directory,
-                                target='x', physics_prior=prior, prepare=prepare)
+        for message, domain in (
+                ('target planes', replace(self.machine.domain, target='xy')),
+                ('K1 bounds', replace(self.machine.domain, k1_bounds=(-.8, .8)))):
+            prior = self.reference_prior(domain)
+            with self.subTest(check=message), self.assertRaisesRegex(ValueError, message):
+                build_noise_capture(self.paras, self.variables, self.directory,
+                                    target='x', physics_prior=prior, prepare=prepare)
         prepare.assert_not_called()
         self.assertFalse(self.fixture.reads)
         self.assertFalse(self.fixture.writes)
@@ -246,6 +252,11 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual(restored.core.to_checkpoint(), workflow.core.to_checkpoint())
 
     def test_paired_matched_scans_with_both_constraints_use_same_framework_contract(self):
+        from test_multipoint_noise import repeated_export
+        from scripts.compare_emit_multipoint_experiments import main as compare_main
+        from scripts.validate_emit_multipoint_prior_holdout import holdout_from_repeat_windows
+        from unittest.mock import patch
+
         self.inject_joint_plane_measurement()
         domain = Domain((0.,), (2.,), (-1., 1.), 50., 'xy')
         base = experiment_config('paper_v5_adapted', base=self.config, query_budget=74)
@@ -269,15 +280,100 @@ class FrameworkTests(unittest.TestCase):
                 self.assertIsNone(workflow.core.physics_prior)
             outputs[mode] = self.directory
 
+        contract = json.loads((outputs['physics_mean']/CONTRACT_FILE).read_text())
+        repeated = repeated_export(contract)
+        repeated['capture_status'] = 'completed'
+        for group in repeated['groups']:
+            readback = dict(result['initial'], current_a=group['current_a'], scan_k1=group['k1'])
+            for window in group['windows']:
+                window.update(readback_start=copy.deepcopy(readback), readback_end=copy.deepcopy(readback))
+        holdout_path = self.fixture.directory/'repeat_windows.json'
+        holdout_path.write_text(json.dumps(repeated))
         reads, writes = self.fixture.reads[:], self.fixture.writes[:]
-        report = compare_runs(outputs['ordinary'], outputs['physics_mean'])
+        report = compare_runs(outputs['ordinary'], outputs['physics_mean'], holdout_paths=[holdout_path],
+                              repeat_windows=True, max_relative_error=0.)
         self.assertTrue(report['pairing_passed'], report['pairing_checks'])
         for outcome in report['runs'].values():
             self.assertEqual(outcome['points_by_phase'], {'baseline': 30, 'search': 14, 'verification': 30})
             self.assertEqual(set(outcome['verified_charge']), {'ict1', 'ict2'})
             self.assertTrue(all(r['passed'] for r in outcome['verified_charge'].values()))
+        self.assertEqual(report['prior_holdout']['prior_fingerprint'], frozen.fingerprint)
+        self.assertEqual(report['prior_holdout']['sample_count'], 20)
+        self.assertEqual(report['prior_holdout']['distinct_settings'], 2)
+        self.assertTrue(report['prior_holdout']['matches_experiment_width_method'])
+        self.assertTrue(report['prior_holdout']['matches_experiment_image_processing'])
+        self.assertTrue(report['prior_holdout']['matches_experiment_exposure'])
+        self.assertFalse(report['prior_holdout']['within_sample_error_limit'])
+        self.assertEqual(report['prior_holdout']['optimization_overlap_check'],
+                         dict(optimization_attempts=148, optimization_intervals=148, holdout_intervals_checked=20))
         self.assertEqual(self.fixture.reads, reads)
         self.assertEqual(self.fixture.writes, writes)
+
+        output = self.fixture.directory/'paired_report.json'
+        argv = ['compare', '--ordinary', str(outputs['ordinary']), '--physics-mean', str(outputs['physics_mean']),
+                '--prior-repeat-windows', str(holdout_path), '--max-relative-error', '0', '--output', str(output)]
+        with patch('sys.argv', argv):
+            self.assertEqual(compare_main(), 1)
+        self.assertEqual(json.loads(output.read_text()), report)
+
+        overlap = copy.deepcopy(repeated)
+        overlap['source'] = 'Relabelled acquisition'
+        window = overlap['groups'][0]['windows'][0]
+        window['started_at'], window['finished_at'] = result['records'][0]['acquisition_interval_s']
+        overlap_path = self.fixture.directory/'overlapping_repeat_windows.json'
+        overlap_path.write_text(json.dumps(overlap))
+        with self.assertRaisesRegex(ValueError, 'overlaps an archived optimization acquisition window'):
+            compare_runs(outputs['ordinary'], outputs['physics_mean'], holdout_paths=[overlap_path], repeat_windows=True)
+
+        wrong_backend = copy.deepcopy(repeated)
+        wrong_backend['context']['backend'] = 'vm'
+        backend_path = self.fixture.directory/'vm_repeat_windows.json'
+        backend_path.write_text(json.dumps(wrong_backend))
+        with self.assertRaisesRegex(ValueError, 'capture backend'):
+            compare_runs(outputs['ordinary'], outputs['physics_mean'], holdout_paths=[backend_path], repeat_windows=True)
+        wrong_mapping = copy.deepcopy(repeated)
+        binding = wrong_mapping['context']['operating_conditions']['bindings'][0]
+        old_pv = binding['pv']
+        binding['pv'] = 'changed-channel'
+        for group in wrong_mapping['groups']:
+            for window in group['windows']:
+                for phase in ('readback_start', 'readback_end'):
+                    values = window[phase]['operating_condition_values']
+                    values[binding['pv']] = values.pop(old_pv)
+        mapping_path = self.fixture.directory/'changed_repeat_windows.json'
+        mapping_path.write_text(json.dumps(wrong_mapping))
+        with self.assertRaisesRegex(ValueError, 'fixed channel mappings'):
+            compare_runs(outputs['ordinary'], outputs['physics_mean'], holdout_paths=[mapping_path], repeat_windows=True)
+
+        changed_camera = copy.deepcopy(repeated)
+        changed_camera['context']['measurement_contract']['measurement']['roi']['width'] -= 1
+        changed_camera['exposure'] += .5
+        for group in changed_camera['groups']:
+            for window in group['windows']:
+                for phase in ('readback_start', 'readback_end'):
+                    window[phase]['exposure'] = changed_camera['exposure']
+        camera_path = self.fixture.directory/'changed_camera_repeat_windows.json'
+        camera_path.write_text(json.dumps(changed_camera))
+        processed = compare_runs(outputs['ordinary'], outputs['physics_mean'],
+                                 holdout_paths=[camera_path], repeat_windows=True)['prior_holdout']
+        self.assertTrue(processed['matches_experiment_width_method'])
+        self.assertFalse(processed['matches_experiment_image_processing'])
+        self.assertFalse(processed['matches_experiment_exposure'])
+
+        manual = holdout_from_repeat_windows(frozen, [repeated])
+        manual_path = self.fixture.directory/'holdout.json'
+        manual_path.write_text(json.dumps(manual))
+        manual_report = compare_runs(outputs['ordinary'], outputs['physics_mean'],
+                                     holdout_paths=[manual_path])['prior_holdout']
+        self.assertIsNone(manual_report['matches_experiment_image_processing'])
+        self.assertIsNone(manual_report['matches_experiment_exposure'])
+        for change, message in (
+                (dict(prior_fingerprint='other-prior'), 'fingerprint'),
+                (dict(samples=[dict(manual['samples'][0], measurement_id=result['records'][0]['measurement_id'])]),
+                 'overlap')):
+            manual_path.write_text(json.dumps(dict(manual, **change)))
+            with self.subTest(reason=message), self.assertRaisesRegex(ValueError, message):
+                compare_runs(outputs['ordinary'], outputs['physics_mean'], holdout_paths=[manual_path])
 
     def test_benchmark_prior_is_rejected_before_real_factory_io(self):
         prior = frozen_prior(self.machine.domain, 'matched')

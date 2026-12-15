@@ -161,15 +161,21 @@ class EmitScanEffectiveLimitTest(unittest.TestCase):
 
     def test_absolute_k1_policy_intersects_machine_limit(self):
         context = self._context_with_k1_limit(1.75, 3.0)
-        self.assertEqual(
-            effective_k1_scan_limit(
-                context, "QT02", 1.5, 2.5, "absolute", "1/m^2", 2.0
-            ),
-            LimitRange(1.75, 2.5, "1/m^2"),
-        )
+        for initial_k1 in (None, 2.0):
+            with self.subTest(initial_k1=initial_k1):
+                self.assertEqual(
+                    effective_k1_scan_limit(
+                        context, "QT02", 1.5, 2.5, "absolute", "1/m^2", initial_k1
+                    ),
+                    LimitRange(1.75, 2.5, "1/m^2"),
+                )
+        with self.assertRaisesRegex(MachineProfileError, "outside physical limit"):
+            effective_k1_scan_limit(context, "QT02", 1.5, 2.5, "absolute", "1/m^2", 1.0)
 
     def test_relative_k1_policy_converts_before_intersection(self):
         context = self._context_with_k1_limit(-6, 6)
+        with self.assertRaisesRegex(MachineProfileError, "requires the initial K1 readback"):
+            effective_k1_scan_limit(context, "QT02", -2, 2, "relative", "1/m^2", None)
         self.assertEqual(
             effective_k1_scan_limit(
                 context, "QT02", -2, 2, "relative", "1/m^2", 5

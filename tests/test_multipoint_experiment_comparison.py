@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 import test_multipoint_workflow as workflow_tests
-from scripts.compare_emit_multipoint_experiments import audit_run, compare_runs
+from scripts.compare_emit_multipoint_experiments import audit_run, compare_charge_limits, compare_runs
 from half_linac.src.apps.emit_measure.algorithms.multipoint_bax.benchmark import transport
 from half_linac.src.apps.emit_measure.algorithms.multipoint_bax.types import fingerprint
 from half_linac.src.apps.emit_measure.multipoint_framework import CONTRACT_SCHEMA, _objective
@@ -20,8 +20,32 @@ class ExperimentComparisonTests(unittest.TestCase):
         fixture.setUp()
         try:
             cls.archives = {}
-            for mode in ('ordinary', 'physics_mean'):
-                workflow, _ = fixture.make(mode=mode, name=mode)
+            for name, mode in (('ordinary', 'ordinary'), ('physics_mean', 'physics_mean'),
+                               ('shifted_ict2', 'physics_mean'), ('one_ict2_dip', 'physics_mean')):
+                workflow, machine = fixture.make(mode=mode, name=name)
+                if name == 'shifted_ict2':
+                    original = machine.acquire_charge
+                    baseline_points = workflow.config.scan_budget(workflow.domain.target)
+
+                    def varied_baseline(current, k1, check):
+                        windows = original(current, k1, check)
+                        if machine.calls <= baseline_points:
+                            for sample, delta in zip(windows['ict2']['samples'], (-.03, -.02, -.01), strict=True):
+                                sample['value'] += delta
+                        return windows
+
+                    machine.acquire_charge = varied_baseline
+                if name == 'one_ict2_dip':
+                    original = machine.acquire_charge
+
+                    def varied_verification(current, k1, check):
+                        windows = original(current, k1, check)
+                        if workflow.phase == 'verification' and k1 == -1.5:
+                            for sample in windows['ict2']['samples']:
+                                sample['value'] = workflow.core.charge_limits['ict2'].minimum_nc - .001
+                        return windows
+
+                    machine.acquire_charge = varied_verification
                 contract = dict(schema=CONTRACT_SCHEMA, config=asdict(workflow.config),
                     domain=asdict(workflow.domain), scan_k1=workflow.objective.k1.tolist(),
                     projections={p: transport(workflow.objective.k1, p).tolist() for p in workflow.domain.planes})
@@ -29,7 +53,12 @@ class ExperimentComparisonTests(unittest.TestCase):
                 result = workflow.run()
                 if result['status'] != 'completed':
                     raise AssertionError(result['error'])
-                cls.archives[mode] = (contract, result)
+                if name == 'shifted_ict2':
+                    cls.shifted_ict2 = (contract, result)
+                elif name == 'one_ict2_dip':
+                    cls.one_ict2_dip = (contract, result)
+                else:
+                    cls.archives[mode] = (contract, result)
         finally:
             fixture.doCleanups()
 
@@ -54,12 +83,57 @@ class ExperimentComparisonTests(unittest.TestCase):
         before = {p: p.read_bytes() for p in self.root.rglob('*.json')}
         report = self.compare()
         self.assertTrue(report['pairing_passed'])
+        self.assertEqual(report['initial_settings_differences'], [])
         for run in report['runs'].values():
             self.assertEqual(run['measurements']['attempted_points'], 24)
             self.assertEqual(run['points_by_phase'], {'baseline': 5, 'search': 14, 'verification': 5})
             self.assertEqual(run['numerical_attempts'], 14)
             self.assertTrue(all(s['passed'] for s in run['verified_charge'].values()))
         self.assertEqual(before, {p: p.read_bytes() for p in self.root.rglob('*.json')})
+
+    def test_retention_policy_reports_resolved_ict2_difference(self):
+        self.data['physics_mean'] = copy.deepcopy(self.shifted_ict2)
+        self.write()
+        report = self.compare()
+        self.assertTrue(report['pairing_checks']['same_initial_settings'])
+        self.assertTrue(report['pairing_checks']['same_initial_queries'])
+        self.assertFalse(report['pairing_checks']['same_resolved_charge_limits'])
+        self.assertFalse(report['pairing_passed'])
+        comparison = report['charge_comparison']
+        self.assertEqual(comparison['ict2']['policy'], {'retention': .9})
+        for entry in comparison['ict2']['runs'].values():
+            self.assertAlmostEqual(entry['minimum_nc'], .9*entry['baseline_nc'])
+        self.assertEqual(comparison['ict1']['physics_mean_minus_ordinary'],
+                         dict(baseline_nc=0., minimum_nc=0., noise_std_nc=0.))
+        differences = comparison['ict2']['physics_mean_minus_ordinary']
+        self.assertAlmostEqual(differences['baseline_nc'], -.02)
+        self.assertAlmostEqual(differences['minimum_nc'], -.018)
+        self.assertGreater(differences['noise_std_nc'], 0.)
+
+    def test_verification_window_dip_visible_despite_scan_means_pass(self):
+        self.data['physics_mean'] = copy.deepcopy(self.one_ict2_dip)
+        self.write()
+        report = self.compare()
+        self.assertTrue(report['pairing_passed'])
+        run = report['runs']['physics_mean']
+        self.assertTrue(all(item['passed'] for item in run['verified_charge'].values()))
+        windows = run['verification_charge_windows']
+        self.assertEqual(windows['valid_windows'], 5)
+        self.assertEqual(windows['windows_below_any_limit'], 1)
+        dips = [w for w in windows['windows'] if w['below_limits']]
+        self.assertEqual(dips[0]['k1'], -1.5)
+        self.assertEqual(dips[0]['below_limits'], ['ict2'])
+        self.assertAlmostEqual(dips[0]['charge_nc']['ict2'], run['resolved_charge_limits']['ict2']['minimum_nc']-.001)
+
+    def test_charge_comparison_distinguishes_missing_resolution_from_absolute_policy(self):
+        settings = {'ict1': dict(element_id='ICT01', minimum_nc=.7)}
+        ordinary = dict(baseline_charge={'ict1': {'value': .8}},
+                        resolved_charge_limits={'ict1': dict(minimum_nc=.7, noise_std_nc=.002)})
+        incomplete = dict(baseline_charge={}, resolved_charge_limits=None)
+        comparison = compare_charge_limits(settings, dict(ordinary=ordinary, physics_mean=incomplete))['ict1']
+        self.assertEqual(comparison['policy'], {'minimum_nc': .7})
+        self.assertEqual(comparison['physics_mean_minus_ordinary'],
+                         dict(baseline_nc=None, minimum_nc=None, noise_std_nc=None))
 
     def test_reject_verification_leaking_into_training(self):
         data = self.data['ordinary'][1]
@@ -88,8 +162,17 @@ class ExperimentComparisonTests(unittest.TestCase):
         data['objective_fingerprint'] = _objective(contract).fingerprint
         data['core']['objective_fingerprint'] = data['objective_fingerprint']
         self.write()
-        with self.assertRaisesRegex(ValueError, 'contracts differ'):
+        with self.assertRaisesRegex(ValueError, r'contracts differ.*config\.max_minutes'):
             self.compare()
+
+    def test_initial_readback_difference_identifies_the_field(self):
+        self.data['physics_mean'][1]['initial']['exposure'] = 1.
+        self.data['ordinary'][1]['initial']['exposure'] = 2.
+        self.write()
+        report = self.compare()
+        self.assertFalse(report['pairing_passed'])
+        self.assertFalse(report['pairing_checks']['same_initial_settings'])
+        self.assertEqual(report['initial_settings_differences'], ['initial.exposure'])
 
     def test_keep_early_stop_without_counting_it_as_success(self):
         data = self.data['ordinary'][1]

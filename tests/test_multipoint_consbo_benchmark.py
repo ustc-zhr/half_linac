@@ -1,4 +1,5 @@
 """Full-scan costs, constraints and invalid data in the offline consBO control."""
+from dataclasses import replace
 import json
 import unittest
 from unittest.mock import patch
@@ -10,6 +11,48 @@ from half_linac.src.apps.emit_measure.algorithms.multipoint_bax import Recommend
 
 
 class ConstrainedBenchmarkTests(unittest.TestCase):
+    def test_consbo_and_bax_can_use_the_same_independent_terminal_noise(self):
+        def suggest(core):
+            return Suggestion('ready', (.5,), core.attempts/15.)
+
+        def full_scan_optimizer(evaluate, *args, **kwargs):
+            for _ in range(3):
+                evaluate((.5,))
+
+        common = dict(seed=7721, target='x', charges='dual', protocol='paper_v5_adapted',
+                      measurement_scan='adaptive_pyemittance', independent_terminal=True)
+        with (patch.object(benchmark.MultipointBAX, 'propose', suggest),
+              patch.object(benchmark.MultipointBAX, 'recommend', return_value=Recommendation('predicted', (.5,))),
+              patch('half_linac.src.apps.emit_measure.algorithms.emittance_constrained_bo.optimize_currents',
+                    side_effect=full_scan_optimizer)):
+            bax = benchmark.run_case(mode='ordinary', budget=32, **common)
+            cbo = benchmark.run_case(mode='consbo', budget=80, **common)
+        self.assertEqual(bax['verification_measurements'], 20)
+        self.assertEqual(cbo['verification_measurements'], 20)
+        self.assertNotEqual(bax['measurements'], cbo['measurements'])
+        for a, b in zip(bax['records'][-20:], cbo['records'][-20:], strict=True):
+            self.assertEqual({k:v for k,v in a.items() if k!='measurement_id'},
+                             {k:v for k,v in b.items() if k!='measurement_id'})
+
+    def test_recorded_inactive_ict2_is_paired_and_excluded_from_training(self):
+        base=benchmark.synthetic_model('xy','ict1')
+        model=replace(base,optimum_candidates=None,charge_limits={
+            **base.charge_limits,'ict2':benchmark.ChargeLimit(.95,.005)})
+        settings=dict(seed=7101,mode='matched',target='xy',budget=43,protocol='paper_v5_adapted',
+                      measurement_scan='adaptive_pyemittance',model=model,record_all_charge=True,
+                      search_charge_windows=(1,1))
+        one=benchmark.run_case(**settings,charges='ict1')
+        two=benchmark.run_case(**settings,charges='dual')
+        for a,b in zip(one['records'][:10],two['records'][:10],strict=True):
+            self.assertEqual(a['recorded_charges_nc'],b['recorded_charges_nc'])
+            self.assertEqual(a['charges_nc']['ict1'],b['charges_nc']['ict1'])
+            self.assertNotIn('ict2',a['charges_nc'])
+        self.assertIsNone(one['config']['ict2'])
+        self.assertTrue(all(set(observation['charges_nc'])=={'ict1'} for observation in one['checkpoint']['observations']))
+        self.assertTrue(one['charge_verification']['ict1']['passed'])
+        self.assertFalse(one['recorded_charge_verification']['ict2']['passed'])
+        self.assertIsNone(two['recommendation']['current_a'])
+
     def test_image_loss_bills_attempt_and_only_ablates_training_charge(self):
         settings=dict(seed=7271,mode='ordinary',target='xy',charges='dual',budget=42,
                       protocol='paper_v5_adapted',measurement_scan='adaptive_pyemittance',

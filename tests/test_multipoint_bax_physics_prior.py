@@ -72,6 +72,19 @@ class PhysicsPriorTests(unittest.TestCase):
             with self.assertRaises(ValueError):FrozenTransportPrior.from_dict(malformed)
         with self.assertRaises(ValueError):prior.plane('x')([[1.01,.5]])
 
+    def test_width_only_matches_joint_value_in_six_dimensions(self):
+        rng = np.random.default_rng(1226)
+        domain = Domain((0.,)*5,(1.,)*5,(-1.,1.),50.)
+        axes = [[0.,.37,1.]]*6
+        rows = rng.uniform(.1,1.,size=(3,)*6+(4,))
+        prior = FrozenTransportPrior(domain,axes,{'x':rows},np.eye(4)*4e-8,
+                                    model_id='six-coordinate-test',provenance={'source':'Synthetic fixture'})
+        points = np.vstack([np.zeros(6),np.ones(6),np.full(6,.37),rng.uniform(size=(20,6))])
+        mean = prior.plane('x')
+        widths, gradients = mean.value_gradient(points)
+        np.testing.assert_array_equal(mean(points),widths)
+        np.testing.assert_array_equal(mean.gradient(points),gradients)
+
     def test_residual_posterior_matches_independent_gaussian_conditioning(self):
         prior=prior_fixture().plane('x')
         x=np.array([[.1,.1],[.3,.7],[.8,.4]])

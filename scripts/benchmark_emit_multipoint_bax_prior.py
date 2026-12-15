@@ -90,7 +90,7 @@ def synthetic_model(target,charges):
 def run_case(*,seed,mode,target,charges,budget,protocol='local_fixed',prior_current_nodes=17,
              measurement_scan='fixed',model=None,search_charge_windows=None,acquisition_validity='legacy_fraction',
              simulated_window_correlation=0.,assumed_window_correlation=None,
-             search_image_failures=(),retain_failed_charge=True):
+             search_image_failures=(),retain_failed_charge=True,record_all_charge=False,independent_terminal=False):
     if charges not in ('none','ict1','dual'):raise ValueError('Unknown charge mode')
     if mode not in ('ordinary','matched','mismatched','consbo'):raise ValueError('Unknown optimizer mode')
     if mode=='consbo' and charges=='none':raise ValueError('consBO requires at least ICT1')
@@ -102,6 +102,10 @@ def run_case(*,seed,mode,target,charges,budget,protocol='local_fixed',prior_curr
     channels=() if charges=='none' else ('ict1',) if charges=='ict1' else ('ict1','ict2')
     if any(ch not in model.charge_limits for ch in channels):
         raise ValueError('Model must declare every requested charge limit')
+    if type(record_all_charge) is not bool or type(independent_terminal) is not bool:
+        raise ValueError('Charge recording and independent terminal noise options must be boolean')
+    measured_channels=(tuple(ch for ch in ('ict1','ict2') if ch in model.charge_limits)
+                       if record_all_charge else channels)
     if search_charge_windows is not None and (
             not channels or mode=='consbo' or not isinstance(search_charge_windows,(list,tuple))
             or len(search_charge_windows)!=2
@@ -162,7 +166,7 @@ def run_case(*,seed,mode,target,charges,budget,protocol='local_fixed',prior_curr
     charge_rng=np.random.default_rng(seed_for(seed,'charge-measurement'))
     # An explicit plan pairs held-out noise across arms even if search stops early.
     terminal_width_rng,terminal_charge_rng=width_rng,charge_rng
-    if search_charge_windows is not None:
+    if independent_terminal or search_charge_windows is not None:
         terminal_width_rng=np.random.default_rng(seed_for(seed,'terminal-width-measurement'))
         terminal_charge_rng=np.random.default_rng(seed_for(seed,'terminal-charge-measurement'))
     records=[]
@@ -174,12 +178,12 @@ def run_case(*,seed,mode,target,charges,budget,protocol='local_fixed',prior_curr
         image_noise,electrometer_noise=((terminal_width_rng,terminal_charge_rng) if phase=='verification'
                                        else (width_rng,charge_rng))
         measured={p:float(w[0]+image_noise.normal(0,config.noise_std_mm)) for p,w in widths.items()}
-        truth=model.charge_values(current,core.charge_limits)
+        truth=model.charge_values(current,measured_channels)
         sampled_noise=mean_noise(charge_windows,simulated_window_correlation)
         assumed_noise=mean_noise(charge_windows,assumed_window_correlation)
         errors={p:model.charge_limits[p].noise_std_nc*assumed_noise for p in channels}
         charge={p:float(truth[p]+electrometer_noise.normal(0,model.charge_limits[p].noise_std_nc*sampled_noise))
-                for p in channels}
+                for p in measured_channels}
         injected_failure=phase=='search' and len(records) in image_failures
         valid=not injected_failure and all(np.isfinite(v) and v>0 for v in measured.values())
         if injected_failure:
@@ -187,7 +191,9 @@ def run_case(*,seed,mode,target,charges,budget,protocol='local_fixed',prior_curr
         elif not valid:
             measured={p:v if np.isfinite(v) else None for p,v in measured.items()}
         row=dict(measurement_id=str(len(records)),current_a=list(current),k1=float(k1),phase=phase,
-                 widths_mm=measured,charges_nc=charge,valid=valid)
+                 widths_mm=measured,charges_nc={p:charge[p] for p in channels},valid=valid)
+        if record_all_charge:
+            row['recorded_charges_nc']=charge
         if search_charge_windows is not None:
             row.update(charge_windows_per_monitor=charge_windows,charge_errors_nc=errors)
         records.append(row)
@@ -259,9 +265,19 @@ def run_case(*,seed,mode,target,charges,budget,protocol='local_fixed',prior_curr
         current=predicted.current_a
         checkpoint=core.to_checkpoint()
     verification,verified,verification_scan=([],None,None) if current is None else full_scan(current,'verification')
-    charge_verification={p:dict(mean_nc=float(np.mean([r['charges_nc'][p] for r in verification])),
-        minimum_nc=limit.minimum_nc,passed=bool(np.mean([r['charges_nc'][p] for r in verification])>=limit.minimum_nc))
-        for p,limit in core.charge_limits.items()} if verification else {}
+
+    def summarize_charge(names, field):
+        result={}
+        if verification:
+            for p in names:
+                mean=float(np.mean([r[field][p] for r in verification]))
+                minimum=model.charge_limits[p].minimum_nc
+                result[p]=dict(mean_nc=mean,minimum_nc=minimum,passed=mean>=minimum)
+        return result
+
+    charge_verification=summarize_charge(channels,'charges_nc')
+    recorded_charge=(dict(recorded_charge_verification=summarize_charge(measured_channels,'recorded_charges_nc'))
+                     if record_all_charge else {})
 
     # Evaluator-only reference. It is never passed to GP, search or prior setup.
     def reference_value(current):
@@ -324,7 +340,8 @@ def run_case(*,seed,mode,target,charges,budget,protocol='local_fixed',prior_curr
         reference_emittance=truth,reference_feasible=truth_feasible,
         native_reference_emittance=native,
         relative_regret=None if truth is None or not truth_feasible or reference is None else truth/reference-1,
-        elapsed_seconds=time.perf_counter()-started,records=records,checkpoint=checkpoint,**charge_plan,**image_loss)
+        elapsed_seconds=time.perf_counter()-started,records=records,checkpoint=checkpoint,
+        **charge_plan,**image_loss,**recorded_charge)
 
 
 def execute(task):
