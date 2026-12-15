@@ -12,7 +12,9 @@ from half_linac.src.apps.emit_measure.algorithms.multipoint_bax import (
 )
 from half_linac.src.apps.emit_measure.algorithms.multipoint_bax.acquisition import OutputInformation
 from half_linac.src.apps.emit_measure.algorithms.multipoint_bax.benchmark import transport
-from half_linac.src.apps.emit_measure.algorithms.multipoint_bax.charge import CurrentGaussianProcess, feasibility
+from half_linac.src.apps.emit_measure.algorithms.multipoint_bax.charge import (
+    ChargeBaseline, CurrentGaussianProcess, baseline_mean_error, feasibility,
+)
 from half_linac.src.apps.emit_measure.algorithms.multipoint_bax.information_mixture import mixture_information
 from half_linac.src.apps.emit_measure.algorithms.multipoint_bax.model import GaussianProcess
 from half_linac.src.apps.emit_measure.algorithms.multipoint_bax.search import search_minimum
@@ -39,6 +41,47 @@ def core_with_data(dual=True, target='x'):
 
 
 class ChargeConstraintTests(unittest.TestCase):
+    def test_baseline_error_keeps_window_noise_and_serial_variation(self):
+        errors = [.004] * 16
+        self.assertAlmostEqual(baseline_mean_error([.4] * 16, errors), .001)
+        alternating = [.398, .402] * 8
+        self.assertGreater(baseline_mean_error(sorted(alternating), errors),
+                           baseline_mean_error(alternating, errors))
+
+    def test_flat_charge_at_two_currents_does_not_collapse_signal_scale(self):
+        for repeats in (1, 5):
+            currents = [[0.], [1.]] * repeats
+            gp = CurrentGaussianProcess(currents, [.39] * len(currents), [.004] * len(currents),
+                                        regularize=True)
+            self.assertGreaterEqual(gp.base.amplitude, 1 / np.sqrt(2) - 1e-12)
+            self.assertGreater(gp.predict([[.5, .5]])[1][0], 0.)
+            with self.assertRaisesRegex(ValueError, 'amplitude'):
+                CurrentGaussianProcess(currents, [.39] * len(currents), [.004] * len(currents),
+                                       regularize=True, parameters=[-4., 0.])
+
+    def test_baseline_charge_recovers_feasible_start_without_training_widths(self):
+        fixture = core_with_data()
+        start = ChargeBaseline((.43,), {'ict1': .426, 'ict2': .398}, {'ict1': .001, 'ict2': .001})
+        config = replace(fixture.config, ict1=ChargeLimit(.415, .006), ict2=ChargeLimit(.395, .0035))
+        legacy = MultipointBAX(fixture.domain, fixture.objective, config)
+        core = MultipointBAX(fixture.domain, fixture.objective, config, charge_baseline=start)
+        for row in fixture.observations[:5] + fixture.observations[-5:]:
+            sample = replace(row, charges_nc={'ict1': .425, 'ict2': .391})
+            core.observe(sample)
+            legacy.observe(sample)
+        self.assertEqual(core.attempts, 10)
+        np.testing.assert_array_equal(core._fit()['x'].parameters, legacy._fit()['x'].parameters)
+        self.assertEqual(legacy.recommend().status, 'no_feasible_recommendation')
+        self.assertEqual(core.propose().status, 'ready')
+        saved = json.loads(json.dumps(core.to_checkpoint()))
+        loaded = MultipointBAX.from_checkpoint(core.objective, saved)
+        self.assertEqual(loaded.charge_baseline, start)
+        self.assertEqual(loaded.propose(), core.propose())
+        self.assertEqual(loaded.recommend(), core.recommend())
+        saved.pop('charge_baseline')
+        with self.assertRaisesRegex(ValueError, 'baseline'):
+            MultipointBAX.from_checkpoint(core.objective, saved)
+
     def test_contracts_and_atomic_missing_charge_rejection(self):
         with self.assertRaises(ValueError): Config(ict2=ChargeLimit(.3,.01))
         with self.assertRaises(ValueError): ChargeLimit(0.,.01)

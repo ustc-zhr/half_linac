@@ -152,7 +152,45 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(w.run()['status'],'completed',w.error)
         self.assertEqual(len(w.core.failures),1)
         self.assertIn('ict2',w.core.failures[0]['charges_nc'])
-        self.assertEqual(len(w.core._fit()['ict1'].base.x),w.core.attempts)
+        self.assertEqual(len(w.core._fit()['ict1'].base.x),w.core.attempts+1)
+
+    def test_fixed_scan_trains_charges_once_and_checks_the_baseline_on_reload(self):
+        w,m = self.make()
+        def pause(machine, check):
+            if machine.calls == 8:
+                w.request_pause()
+                check()
+        m.hook = pause
+        self.assertEqual(w.run()['status'], 'paused')
+        loaded = MultipointExperiment.load(w.config, w.objective, m, w.run_dir)
+        self.assertEqual(loaded.run()['status'], 'completed')
+        core = loaded.core
+        self.assertEqual(len(core._fit()['x'].x), len(core.observations))
+        for name, summary in loaded.baseline_charge.items():
+            self.assertEqual(core.charge_baseline.charges_nc[name], summary['value'])
+            self.assertAlmostEqual(core.charge_baseline.charge_errors_nc[name], .001 / np.sqrt(5))
+            self.assertEqual(len(core._fit()[name].base.x), len(core.observations) + 1)
+        saved = json.loads(w.path.read_text())
+        saved['records'][0]['measurement']['charge_windows']['ict2']['samples'][0]['value'] += .01
+        w.path.write_text(json.dumps(saved))
+        with self.assertRaisesRegex(ValueError, 'Baseline charge window'):
+            MultipointExperiment.load(w.config, w.objective, m, w.run_dir)
+
+    def test_legacy_pause_during_baseline_resumes_without_new_charge_model(self):
+        w,m = self.make()
+        def pause(machine, check):
+            if machine.calls == 2:
+                w.request_pause()
+                check()
+        m.hook = pause
+        self.assertEqual(w.run()['status'], 'paused')
+        saved = json.loads(w.path.read_text())
+        saved.pop('use_charge_baseline')
+        w.path.write_text(json.dumps(saved))
+        loaded = MultipointExperiment.load(w.config, w.objective, m, w.run_dir)
+        self.assertEqual(loaded.run()['status'], 'completed')
+        self.assertIsNone(loaded.core.charge_baseline)
+        self.assertEqual(len(loaded.core._fit()['ict1'].base.x), len(loaded.core.observations))
 
     def test_invalid_charge_stops_and_absolute_baseline_limit_is_enforced(self):
         for monitor, value in (('ict1',.85),('ict2',.775)):

@@ -19,6 +19,7 @@ import time
 import numpy as np
 
 from .algorithms.multipoint_bax import ChargeLimit, Config, load_physics_prior, MultipointBAX, Observation
+from .algorithms.multipoint_bax.charge import ChargeBaseline, baseline_mean_error
 from .algorithms.multipoint_bax.physics_prior import require_offline_prior
 from .algorithms.multipoint_bax.types import fingerprint
 from .control import emittance_lock
@@ -179,6 +180,7 @@ class MultipointExperiment:
         self.initial=self.core=self.recommendation=None
         self.baseline_fit=self.verification_fit=None
         self.baseline_charge,self.verification_charge={},{}
+        self.use_charge_baseline = bool(config.charge_settings) and config.numerical.scan_backend == 'fixed'
         self.scan_summaries={}
         self.confirmed_improvement=False
         self.records,self.actions=[],[]
@@ -210,6 +212,7 @@ class MultipointExperiment:
             records=self.records,actions=self.actions,recommendation=self.recommendation,
             baseline_fit=self.baseline_fit,verification_fit=self.verification_fit,
             baseline_charge=self.baseline_charge,verification_charge=self.verification_charge,
+            use_charge_baseline=self.use_charge_baseline,
             scan_summaries=self.scan_summaries,
             confirmed_improvement=self.confirmed_improvement,status=self.status,phase=self.phase,error=self.error,
             restoration_status=self.restoration_status,elapsed_seconds=self.elapsed(),
@@ -412,6 +415,24 @@ class MultipointExperiment:
             raise ExperimentInterrupted(f'{phase}_fit_failed')
         return summary['emittance_mm_mrad'],self._scan_charge(phase,records)
 
+    def _charge_baseline(self):
+        if not self.use_charge_baseline:
+            return None
+        records = [r for r in self.records if r['phase'] == 'baseline' and r['state'] == 'observed']
+        if [r['scan_index'] for r in records] != list(range(len(self.objective.k1))):
+            raise ValueError('Incomplete baseline charge scan')
+        windows = [self._charge(r['measurement']) for r in records]
+        if any(summary != record['charge'] or charge_window_error(summary)
+               for (summary, _, _), record in zip(windows, records)):
+            raise ValueError('Baseline charge window disagrees with raw readings')
+        if self._scan_charge('baseline', records) != self.baseline_charge:
+            raise ValueError('Baseline charge summary disagrees with raw readings')
+        values = {name: summary['value'] for name, summary in self.baseline_charge.items()}
+        errors = {name: baseline_mean_error([q[name] for _, q, _ in windows],
+                                            [err[name] for _, _, err in windows])
+                  for name in values}
+        return ChargeBaseline(self.initial['current_a'], values, errors)
+
     def _resolved_config(self):
         limits={}
         below_minimum = []
@@ -464,7 +485,8 @@ class MultipointExperiment:
                     self.baseline_fit,self.baseline_charge=self._scan('baseline',self.initial['current_a'])
                     self.save()
                 if self.core is None:
-                    self.core=MultipointBAX(self.domain,self.objective,self._resolved_config(),physics_prior=self.physics_prior)
+                    self.core = MultipointBAX(self.domain, self.objective, self._resolved_config(),
+                                              physics_prior=self.physics_prior, charge_baseline=self._charge_baseline())
                     self.save()
                 self.phase='search'
                 while self.recommendation is None and self.core.attempts<self.core.config.query_budget:
@@ -614,6 +636,12 @@ class MultipointExperiment:
         elif physics_prior is not None or data.get('physics_prior_fingerprint') is not None:
             raise ValueError('Physics prior missing from experiment')
         obj=cls(config,objective,machine,run_dir,physics_prior=physics_prior,**kwargs)
+        # Archives created before charge-only baselines must resume with their
+        # original training policy, including runs paused during the first scan.
+        use_baseline = data.get('use_charge_baseline', False)
+        if type(use_baseline) is not bool or (use_baseline and not obj.use_charge_baseline):
+            raise ValueError('Invalid baseline charge policy')
+        obj.use_charge_baseline = use_baseline
         for name in ('initial','records','actions','recommendation','baseline_fit','verification_fit','baseline_charge',
                      'verification_charge','confirmed_improvement','status','phase','error','restoration_status','elapsed_seconds'):
             setattr(obj,name,data[name])
@@ -647,6 +675,8 @@ class MultipointExperiment:
                 obj.scan_summaries[phase]=summary
         if data['core'] is not None:
             obj.core=MultipointBAX.from_checkpoint(objective,data['core'],physics_prior=physics_prior)
+            if obj.core.charge_baseline != obj._charge_baseline():
+                raise ValueError('Numerical charge baseline disagrees with archived scan')
             if obj.core.config!=obj._resolved_config():raise ValueError('Numerical and experiment charge/budget settings disagree')
             if not obj.core._ids.issubset({r['measurement_id'] for r in obj.records if r['phase']=='search'}):
                 raise ValueError('Numerical model contains unjournaled or verification measurements')

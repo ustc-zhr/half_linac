@@ -11,7 +11,8 @@ from scipy.optimize import minimize
 
 
 class GaussianProcess:
-    def __init__(self, x, y, noise, *, seed=0, restarts=2, iterations=60, parameters=None):
+    def __init__(self, x, y, noise, *, seed=0, restarts=2, iterations=60, parameters=None,
+                 min_amplitude=0.):
         self.x = np.array(x, dtype=float, copy=True)
         y, noise = np.asarray(y, dtype=float), np.asarray(noise, dtype=float)
         if (self.x.ndim != 2 or not len(self.x) or y.shape != (len(self.x),)
@@ -21,16 +22,19 @@ class GaussianProcess:
         self.offset = float(np.mean(y))
         self.scale = max(float(np.std(y)), float(np.median(noise)), 1e-8)
         self.y, self.noise = (y-self.offset)/self.scale, noise/self.scale
-        self.parameters = np.asarray(parameters, dtype=float) if parameters is not None else self._train(seed, restarts, iterations)
+        self.parameters = (np.asarray(parameters, dtype=float) if parameters is not None
+                           else self._train(seed, restarts, iterations, min_amplitude))
         if self.parameters.shape != (self.x.shape[1]+1,) or not np.all(np.isfinite(self.parameters)):
             raise ValueError("Invalid GP hyperparameters")
         self.amplitude = float(np.exp(self.parameters[0]))
+        if self.amplitude < min_amplitude * (1 - 1e-12):
+            raise ValueError("GP amplitude below the configured minimum")
         self.lengths = np.exp(self.parameters[1:])
         matrix = self.kernel(self.x, self.x)+np.diag(self.noise**2+1e-10)
         self.factor = cho_factor(matrix, lower=True)
         self.alpha = cho_solve(self.factor, self.y)
 
-    def _train(self, seed, restarts, iterations):
+    def _train(self, seed, restarts, iterations, min_amplitude):
         d = self.x.shape[1]
         delta2 = (self.x[:, None, :]-self.x[None, :, :])**2
         def loss(theta):
@@ -48,8 +52,9 @@ class GaussianProcess:
         rng = np.random.default_rng(seed)
         starts = [np.r_[0., np.full(d, np.log(.3))]]
         starts.extend(np.r_[0., rng.uniform(np.log(.1), np.log(1.), d)] for _ in range(restarts-1))
+        lower = max(-4., np.log(min_amplitude)) if min_amplitude else -4.
         results = [minimize(loss, s, jac=True, method="L-BFGS-B",
-                            bounds=[(-4., 4.)]+[(np.log(.03), np.log(3.))]*d,
+                            bounds=[(lower, 4.)]+[(np.log(.03), np.log(3.))]*d,
                             options={"maxiter": iterations}) for s in starts]
         return min(results, key=lambda r: r.fun).x
 

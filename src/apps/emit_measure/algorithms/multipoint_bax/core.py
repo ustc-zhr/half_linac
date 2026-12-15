@@ -7,7 +7,7 @@ import copy
 import numpy as np
 
 from .acquisition import OutputInformation
-from .charge import CurrentGaussianProcess, feasibility, query_coordinates
+from .charge import ChargeBaseline, CurrentGaussianProcess, feasibility, query_coordinates
 from .initialization import initial_coordinate
 from .model import GaussianProcess
 from .physics_prior import FrozenTransportPrior, FrozenSimulationPrior, PhysicsMeanGaussianProcess, load_physics_prior
@@ -16,12 +16,21 @@ from .types import Config, Domain, Observation, Recommendation, Suggestion, char
 
 
 SCHEMA = "half_multipoint_bax_v1"
-IMPLEMENTATION = "rbf-width-output-neighborhood-v11"
+IMPLEMENTATION = "rbf-width-output-neighborhood-v12"
+LEGACY_IMPLEMENTATION = "rbf-width-output-neighborhood-v11"
+_VERSIONS = {f"rbf-width-output-neighborhood-v{n}": n for n in range(2, 13)}
 
 
 class MultipointBAX:
-    def __init__(self, domain: Domain, objective, config: Config | None = None, *, physics_prior=None):
+    def __init__(self, domain: Domain, objective, config: Config | None = None, *, physics_prior=None,
+                 charge_baseline: ChargeBaseline | None = None):
         self.domain, self.objective, self.config = domain, objective, config or Config()
+        self.charge_baseline = copy.deepcopy(charge_baseline)
+        self._baseline_current = None
+        if charge_baseline is not None:
+            if charge_baseline.charges_nc.keys() != self.charge_limits.keys():
+                raise ValueError("Baseline charge monitors differ from the enabled constraints")
+            self._baseline_current = domain.normalize(charge_baseline.current_a, domain.k1_bounds[0])[:-1]
         if self.config.model_mode == "physics_mean":
             if not isinstance(physics_prior,(FrozenTransportPrior,FrozenSimulationPrior)) or physics_prior.domain != domain:
                 raise ValueError("Physics mode requires a frozen prior for the same domain")
@@ -47,6 +56,13 @@ class MultipointBAX:
     @property
     def attempts(self):
         return len(self.observations)+len(self.failures)
+
+    def _current_starts(self):
+        if self._baseline_current is None:
+            return self._previous_minima
+        # Include the measured starting point even for a narrow feasible region.
+        # Like every other candidate it must pass both charge and width checks.
+        return [self._baseline_current, *self._previous_minima]
 
     def observe(self, observation: Observation):
         if not isinstance(observation, Observation):
@@ -91,13 +107,16 @@ class MultipointBAX:
                 for p in self.domain.planes}
             # Charge windows remain useful when the accompanying image fails.
             records = [asdict(o) for o in self.observations]+self.failures
+            if self.charge_baseline is not None:
+                records.append(asdict(self.charge_baseline))
             for name, limit in self.charge_limits.items():
                 rows = [r for r in records if name in r.get("charges_nc", {})]
                 models[name] = CurrentGaussianProcess(
-                    [self.domain.normalize(r['current_a'], r['k1'])[:-1] for r in rows],
+                    [self.domain.normalize(r['current_a'], self.domain.k1_bounds[0])[:-1] for r in rows],
                     [r['charges_nc'][name] for r in rows],
                     [r.get('charge_errors_nc', {}).get(name, limit.noise_std_nc) for r in rows],
                     seed=seed_for(self.config.seed, 'charge_gp', len(rows), name),
+                    regularize=self.charge_baseline is not None,
                     restarts=self.config.gp_restarts, iterations=self.config.gp_iterations,
                     parameters=None if parameters is None else parameters[name])
             self._models = models
@@ -128,7 +147,7 @@ class MultipointBAX:
                                                 for name, limit in self.charge_limits.items()])
                 current, _, trace = self._search(lambda u: self.objective.evaluate(path, u), self.domain.dimension,
                                                  seed_for(seed, "inner", i), multiplier=multiplier,
-                                                 extras=self._previous_minima,
+                                                 extras=self._current_starts(),
                                                  value_gradient=gradient, constraints=constraints)
                 outputs.append(current)
                 points = self.objective.execution_coordinates(path, trace)
@@ -217,7 +236,7 @@ class MultipointBAX:
                 return (feasibility(self._fit(), self.charge_limits, u)[1]
                         -self.config.minimum_feasibility_probability)[:, None]
         current, score, _ = self._search(lambda u: statistics(u)[0], self.domain.dimension, seed,
-                                        extras=self._previous_minima, constraints=constraints)
+                                        extras=self._current_starts(), constraints=constraints)
         if current is None:
             return Recommendation("no_feasible_recommendation" if self.charge_limits else "no_valid_recommendation")
         _, fraction, values = statistics(current)
@@ -252,7 +271,9 @@ class MultipointBAX:
 
     def to_checkpoint(self):
         parameters = None if not self.observations else {p: gp.parameters.tolist() for p, gp in self._fit().items()}
-        return {"schema": SCHEMA, "implementation": IMPLEMENTATION, "domain": asdict(self.domain),
+        baseline = self.charge_baseline
+        return {"schema": SCHEMA, "implementation": IMPLEMENTATION if baseline else LEGACY_IMPLEMENTATION,
+                **({"charge_baseline": asdict(baseline)} if baseline else {}), "domain": asdict(self.domain),
                 "config": asdict(self.config), "objective_fingerprint": self.objective.fingerprint,
                 "physics_prior": None if self.physics_prior is None else self.physics_prior.to_dict(),
                 "physics_prior_fingerprint": None if self.physics_prior is None else self.physics_prior.fingerprint,
@@ -262,24 +283,25 @@ class MultipointBAX:
 
     @classmethod
     def from_checkpoint(cls, objective, data, *, physics_prior=None):
-        if data.get("schema") != SCHEMA or data.get("implementation") not in (
-                IMPLEMENTATION, "rbf-width-output-neighborhood-v10", "rbf-width-output-neighborhood-v9", "rbf-width-output-neighborhood-v8", "rbf-width-output-neighborhood-v2", "rbf-width-output-neighborhood-v3",
-                "rbf-width-output-neighborhood-v4", "rbf-width-output-neighborhood-v5", "rbf-width-output-neighborhood-v6",
-                "rbf-width-output-neighborhood-v7"):
+        version = _VERSIONS.get(data.get("implementation"))
+        if data.get("schema") != SCHEMA or version is None:
             raise ValueError("Unsupported checkpoint engine or version")
         if data.get("objective_fingerprint") != objective.fingerprint:
             raise ValueError("Frozen transport/virtual scan differs from checkpoint")
         config = dict(data["config"])
-        if data['implementation'] not in (IMPLEMENTATION, "rbf-width-output-neighborhood-v10", "rbf-width-output-neighborhood-v9") and config.get('width_noise_mode', 'observed') != 'observed':
+        baseline = data.get("charge_baseline")
+        if (baseline is not None) != (version >= 12):
+            raise ValueError("Charge baseline disagrees with checkpoint version")
+        if version < 9 and config.get('width_noise_mode', 'observed') != 'observed':
             raise ValueError('Legacy checkpoints cannot change the width likelihood mode')
-        if data['implementation'] not in (IMPLEMENTATION, "rbf-width-output-neighborhood-v10") and config.get('acquisition_validity', 'legacy_fraction') != 'legacy_fraction':
+        if version < 10 and config.get('acquisition_validity', 'legacy_fraction') != 'legacy_fraction':
             raise ValueError('Legacy checkpoints cannot change the acquisition validity policy')
-        if data['implementation'] != IMPLEMENTATION and any(config.get(name, 0) != 0 for name in
+        if version < 11 and any(config.get(name, 0) != 0 for name in
                 ('recommendation_review_samples', 'recommendation_review_features')):
             raise ValueError('Legacy checkpoints cannot enable recommendation review')
-        if data["implementation"] == "rbf-width-output-neighborhood-v2":
+        if version == 2:
             config.setdefault("initial_design", "random")
-        if data["implementation"] in ("rbf-width-output-neighborhood-v2", "rbf-width-output-neighborhood-v3"):
+        if version <= 3:
             config.setdefault("information_estimator", "analytic_marginal")
         stored = data.get('physics_prior')
         if stored is not None:
@@ -291,7 +313,8 @@ class MultipointBAX:
             physics_prior = archived
         elif physics_prior is not None or data.get('physics_prior_fingerprint') is not None:
             raise ValueError('Cannot add or replace the prior of an archived run')
-        obj = cls(Domain(**data["domain"]), objective, Config(**config),physics_prior=physics_prior)
+        obj = cls(Domain(**data["domain"]), objective, Config(**config), physics_prior=physics_prior,
+                  charge_baseline=ChargeBaseline(**baseline) if baseline is not None else None)
         for row in data["observations"]:
             obj.observe(Observation(**row))
         for row in data["failures"]:
