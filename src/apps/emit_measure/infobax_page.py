@@ -9,7 +9,7 @@ from threading import Event
 from uuid import uuid4
 
 from PyQt5.QtCore import Qt, pyqtSignal
-from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox,
+from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QComboBox, QScrollArea, QFrame, QSplitter,
     QCheckBox, QSpinBox, QPushButton, QTableWidget, QTableWidgetItem, QHeaderView,
     QMessageBox, QFileDialog, QAbstractItemView)
 from matplotlib.figure import Figure
@@ -109,26 +109,21 @@ class InfoBAXPage(QWidget):
         self.read_only=False
         self.error=None
         box=QVBoxLayout(self)
-        row=QHBoxLayout()
-        row.addWidget(QLabel("Posterior"))
+        box.setContentsMargins(12, 12, 12, 12)
+        self.controls = QWidget()
+        grid = QGridLayout(self.controls)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(10)
         self.model = QComboBox()
         self.model.addItem("transport_moments", "transport_moments")
         self.model.addItem("Direct variance GP (M0)", "M0")
         self.model.setItemData(self.model.findData("M0"),
                                "Gaussian process for beam-size variance (σ²) over solenoid currents and K1.",
                                Qt.ToolTipRole)
-        row.addWidget(self.model)
-        row.addWidget(QLabel("Active query limit"))
         self.active = QSpinBox()
         self.active.setRange(0, 2**31 - 1)
         self.active.setValue(3)
         self.active.setToolTip("Maximum additional single-point measurements after initialization, within the remaining query pool and run time budget.")
-        row.addWidget(self.active)
-        self.clear_button=QPushButton("Clear run / archive")
-        self.clear_button.clicked.connect(self.clear_archive)
-        row.addWidget(self.clear_button)
-        box.addLayout(row)
-        design_row = QHBoxLayout()
         self.current_candidate_count = QSpinBox()
         self.current_candidate_count.setRange(2, 99)
         self.current_candidate_count.setValue(DEFAULT_CURRENT_CANDIDATES)
@@ -140,46 +135,73 @@ class InfoBAXPage(QWidget):
             "K1 points at each of the two most separated current candidates. "
             "Minimum: 1 for M0 or 3 for transport_moments. Maximum: the main-window K1 grid size."
         )
-        for label, control in (("Current candidates", self.current_candidate_count),
-                               ("Initial K1 points per end", self.initial_points_per_end)):
+        for row, (label, control) in enumerate((
+                ("Posterior", self.model), ("Active query limit", self.active),
+                ("Current candidates", self.current_candidate_count),
+                ("Initial K1 points / end", self.initial_points_per_end))):
             caption = QLabel(label)
+            caption.setProperty('role', 'caption')
             caption.setBuddy(control)
-            design_row.addWidget(caption)
-            design_row.addWidget(control)
-        design_row.addStretch()
-        box.addLayout(design_row)
-        charge_row = QHBoxLayout()
+            grid.addWidget(caption, row, 0)
+            grid.addWidget(control, row, 1)
+        grid.setColumnStretch(1, 1)
         self.ict1_enabled = QCheckBox("ICT1 constraint")
         self.ict1_limit = ChargeLimitControl(parent=self)
         self.ict1_limit.setEnabled(False)
-        charge_row.addWidget(self.ict1_enabled)
-        charge_row.addWidget(self.ict1_limit)
-        charge_row.addStretch()
-        box.addLayout(charge_row)
-        ict2_row = QHBoxLayout()
         self.ict2_enabled = QCheckBox("ICT2 constraint")
         self.ict2_enabled.setToolTip("Also require ICT2 to meet its charge limit, as in Constrained BO.")
         self.ict2_enabled.setEnabled(False)
         self.ict2_limit = ChargeLimitControl("ICT02", self)
         self.ict2_limit.setEnabled(False)
-        ict2_row.addWidget(self.ict2_enabled)
-        ict2_row.addWidget(self.ict2_limit)
-        ict2_row.addStretch()
-        box.addLayout(ict2_row)
-        self.note=QLabel();self.note.setWordWrap(True);box.addWidget(self.note)
+        for row, (check, limit) in enumerate(((self.ict1_enabled, self.ict1_limit),
+                                              (self.ict2_enabled, self.ict2_limit)), 4):
+            grid.addWidget(check, row, 0)
+            grid.addWidget(limit, row, 1)
+        heading = QHBoxLayout()
+        title = QLabel('Beam size variance')
+        title.setProperty('role', 'cardTitle')
+        heading.addWidget(title)
+        heading.addStretch()
+        self.clear_button = QPushButton("Clear run / archive")
+        self.clear_button.clicked.connect(self.clear_archive)
+        heading.addWidget(self.clear_button)
+        box.addLayout(heading)
+        self.note = QLabel()
+        self.note.setProperty('role', 'caption')
+        self.note.setWordWrap(True)
+        box.addWidget(self.note)
         self.proposal=QLabel("Baseline: full scan → endpoint initialization → model-selected queries → full verification")
         self.proposal.setWordWrap(True);box.addWidget(self.proposal)
-        self.posterior=QLabel("Best-workpoint probabilities: —");self.posterior.setWordWrap(True);box.addWidget(self.posterior)
+        self.posterior = QLabel("Best-workpoint probabilities: —")
+        self.posterior.setWordWrap(True)
+        self.posterior.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        probabilities = QScrollArea()
+        probabilities.setWidgetResizable(True)
+        probabilities.setFrameShape(QFrame.NoFrame)
+        probabilities.setWidget(self.posterior)
+        probabilities.setMaximumHeight(96)
+        probabilities.setMinimumHeight(24)
+        box.addWidget(probabilities)
+        splitter = QSplitter(Qt.Vertical)
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(7)
+        box.addWidget(splitter, 1)
         self.figure=Figure(figsize=(7,2.5),tight_layout=True)
         self.canvas=FigureCanvasQTAgg(self.figure);self.axes=self.figure.add_subplot(111)
-        self.canvas.setMinimumHeight(140);box.addWidget(self.canvas)
+        self.canvas.setMinimumHeight(140);splitter.addWidget(self.canvas)
         self.table=QTableWidget(0,6)
         self.table.setHorizontalHeaderLabels(["Stage","Current (A)","K1","Variance (mm²)","Repeatability SEM","State"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        self.table.horizontalHeader().setDefaultSectionSize(160)
+        self.table.horizontalHeader().setDefaultSectionSize(105)
+        self.table.setColumnWidth(2, 62)
+        self.table.setColumnWidth(4, 134)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.cellDoubleClicked.connect(self.open_diagnostics)
-        box.addWidget(self.table,1)
+        splitter.addWidget(self.table)
+        splitter.setSizes([300, 220])
         self.model.currentIndexChanged.connect(self.update_initial_points_minimum)
         for signal in (self.model.currentIndexChanged,self.active.valueChanged,
                        self.current_candidate_count.valueChanged,self.initial_points_per_end.valueChanged,
@@ -198,7 +220,9 @@ class InfoBAXPage(QWidget):
         self.axes.tick_params(colors=palette['plot_text'],labelsize=8)
         for spine in self.axes.spines.values():spine.set_color(palette['plot_spine'])
         self.axes.xaxis.label.set_color(palette['plot_text']);self.axes.yaxis.label.set_color(palette['plot_text'])
-        self.axes.grid(alpha=.25,color=palette['plot_grid'])
+        for line in self.axes.lines:
+            line.set_color(palette['plot_point'])
+        self.axes.grid(alpha=.4,color=palette['plot_grid'])
 
     def state(self):
         return self.workflow.payload() if self.workflow is not None else self.saved

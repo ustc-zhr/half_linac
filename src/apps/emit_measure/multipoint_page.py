@@ -121,6 +121,7 @@ class MultipointPage(QWidget):
         self.unbound_prior = False
         self.variable_names = []
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
         self.controls = QWidget(self)
         grid = QGridLayout(self.controls)
         grid.setContentsMargins(0, 0, 0, 0)
@@ -134,15 +135,11 @@ class MultipointPage(QWidget):
         self.budget.setToolTip('Total point attempts, including baseline, initialization, failed points and independent verification.')
         self.noise = QDoubleSpinBox(); self.noise.setDecimals(4); self.noise.setRange(.0001, 10.); self.noise.setValue(.01)
         self.noise.setSuffix(' mm'); self.noise.setToolTip('Floor for the uncertainty of each mean beam width.')
-        noise_control = QWidget(self.controls)
-        noise_layout = QVBoxLayout(noise_control); noise_layout.setContentsMargins(0, 0, 0, 0)
-        noise_actions = QHBoxLayout(); noise_actions.setContentsMargins(0, 0, 0, 0)
+        noise_actions = QHBoxLayout()
         self.noise_button = QPushButton('Load noise…'); self.noise_button.clicked.connect(self.choose_noise)
         self.measure_noise_button = QPushButton('Measure noise…'); self.measure_noise_button.clicked.connect(self.measure_noise)
         self.measure_noise_button.setToolTip('Repeat image and enabled ICT windows at the current currents and K1.')
-        noise_layout.addWidget(self.noise)
         noise_actions.addWidget(self.noise_button); noise_actions.addWidget(self.measure_noise_button)
-        noise_actions.addStretch(1); noise_layout.addLayout(noise_actions)
         self.seed = QSpinBox(); self.seed.setRange(0, 2**31-1)
         self.protocol = QComboBox()
         self.protocol.addItem('Local fixed-scan comparison', 'local_fixed')
@@ -151,25 +148,43 @@ class MultipointPage(QWidget):
         self.protocol.setToolTip('Paper-adapted: 10 uniform random initial queries, fixed GP width noise, '
             '10+10 adaptive virtual scans and 70% fit-error cutoff. Matched scans also use the same '
             'adaptive rule for baseline and verification. Local MI/search approximations remain.')
-        for i, (label, control) in enumerate((('Posterior', self.model), ('Target', self.target),
-                ('Total point budget', self.budget), ('Width noise', noise_control), ('Seed', self.seed),
-                ('Protocol', self.protocol))):
-            row, column = divmod(i, 3)
-            grid.addWidget(QLabel(label), row*2, column)
-            grid.addWidget(control, row*2+1, column, Qt.AlignTop)
+        for row, (label, control) in enumerate((('Posterior', self.model), ('Target', self.target),
+                ('Point budget', self.budget), ('Seed', self.seed), ('Protocol', self.protocol),
+                ('Width noise', self.noise))):
+            caption = QLabel(label)
+            caption.setProperty('role', 'caption')
+            caption.setBuddy(control)
+            grid.addWidget(caption, row, 0)
+            grid.addWidget(control, row, 1)
+        grid.setColumnStretch(1, 1)
+        grid.addLayout(noise_actions, 6, 0, 1, 2)
         self.prior_path = QLineEdit(); self.prior_path.setClearButtonEnabled(True)
         self.prior_button = QPushButton('Load prior…'); self.prior_button.clicked.connect(self.choose_prior)
-        grid.addWidget(self.prior_path, 4, 0, 1, 2); grid.addWidget(self.prior_button, 4, 2)
+        prior = QHBoxLayout()
+        prior.addWidget(self.prior_path, 1)
+        prior.addWidget(self.prior_button)
+        grid.addLayout(prior, 7, 0, 1, 2)
         self.ict1_enabled = QCheckBox('ICT1 constraint'); self.ict1_limit = ChargeLimitControl(parent=self)
-        self.ict2_enabled = QCheckBox('Also require ICT2'); self.ict2_limit = ChargeLimitControl('ICT02', self)
-        grid.addWidget(self.ict1_enabled, 5, 0); grid.addWidget(self.ict1_limit, 5, 1, 1, 2)
-        grid.addWidget(self.ict2_enabled, 6, 0); grid.addWidget(self.ict2_limit, 6, 1, 1, 2)
+        self.ict2_enabled = QCheckBox('ICT2 constraint'); self.ict2_limit = ChargeLimitControl('ICT02', self)
+        grid.addWidget(self.ict1_enabled, 8, 0)
+        grid.addWidget(self.ict1_limit, 8, 1)
+        grid.addWidget(self.ict2_enabled, 9, 0)
+        grid.addWidget(self.ict2_limit, 9, 1)
         self.recommendation_review = QCheckBox('Independent model review')
         self.recommendation_review.setToolTip('Check the selected candidate with independent posterior samples before '
             'measurement verification. Adds computation, no beam measurements. A failed review stops the run and restores initial settings.')
-        grid.addWidget(self.recommendation_review, 7, 0, 1, 3)
-        layout.addWidget(self.controls)
+        grid.addWidget(self.recommendation_review, 10, 0, 1, 2)
+        heading = QHBoxLayout()
+        title = QLabel('Point history')
+        title.setProperty('role', 'cardTitle')
+        heading.addWidget(title)
+        heading.addStretch()
+        self.clear_button = QPushButton('Clear run / archive')
+        self.clear_button.clicked.connect(self.clear_archive)
+        heading.addWidget(self.clear_button)
+        layout.addLayout(heading)
         self.note = QLabel(); self.note.setWordWrap(True); layout.addWidget(self.note)
+        self.note.setProperty('role', 'caption')
         self.summary = QLabel('Baseline → continuous queries → independent verification → restore initial')
         self.summary.setWordWrap(True); self.summary.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(self.summary)
@@ -180,8 +195,10 @@ class MultipointPage(QWidget):
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.cellDoubleClicked.connect(self.diagnostics)
         layout.addWidget(self.table, 1)
-        self.clear_button = QPushButton('Clear run / archive'); self.clear_button.clicked.connect(self.clear_archive)
-        layout.addWidget(self.clear_button, alignment=Qt.AlignRight)
+        self.table.setAlternatingRowColors(True)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        for column, width in enumerate((98, 118, 64, 116, 80, 80)):
+            self.table.setColumnWidth(column, width)
         for signal in (self.model.currentIndexChanged, self.ict1_enabled.toggled, self.ict2_enabled.toggled,
                        self.protocol.currentIndexChanged):
             signal.connect(self.settings_changed)

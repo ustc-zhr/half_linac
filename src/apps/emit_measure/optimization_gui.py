@@ -9,7 +9,8 @@ from threading import Event
 from uuid import uuid4
 
 from PyQt5 import sip
-from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
+from PyQt5.QtCore import QEvent, Qt, QThread, QTimer, pyqtSignal
+from PyQt5.QtGui import QColor, QPalette
 from PyQt5.QtWidgets import (
     QAbstractButton, QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
     QFileDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton,
@@ -35,11 +36,6 @@ from .optimization_diagnostics import (
 )
 
 ICT2_ELEMENT_ID = 'ICT02'
-
-
-class CompactScrollContent(QWidget):
-    def sizeHint(self):
-        return self.minimumSizeHint()
 
 
 class OptimizationWorker(QThread):
@@ -215,6 +211,36 @@ def _plot_charge_history(axes, records, limits):
     return charge_axes
 
 
+def _style_emittance_plot(axes, charge_axes, palette):
+    axes.figure.set_facecolor(palette['plot_card_bg'])
+    axes.set_facecolor(palette['plot_bg'])
+    axes.tick_params(colors=palette['plot_text'], labelsize=8)
+    for spine in axes.spines.values():
+        spine.set_color(palette['plot_spine'])
+    axes.set_xlabel('Measurement', color=palette['plot_text'])
+    axes.set_ylabel('εn (mm·mrad)', color=palette['plot_text'])
+    colors = {'X': palette['plot_point'], 'Y': palette['metric_warning_fg']}
+    for line in axes.lines:
+        line.set_color(colors[line.get_label()])
+    for text in axes.texts:
+        text.set_color(palette['muted_fg'])
+    axes.grid(axis='y', color=palette['plot_grid'], alpha=0.5)
+    axes.set_axisbelow(True)
+    if charge_axes is not None:
+        color = palette['plot_text']
+        for line in charge_axes.lines:
+            line.set_color(palette['plot_error' if line.get_label().startswith('ICT01') else 'plot_fit'])
+        charge_axes.tick_params(colors=color, labelsize=8)
+        charge_axes.yaxis.label.set_color(color)
+    lines = list(axes.lines)
+    if charge_axes is not None:
+        lines.extend(charge_axes.lines)
+    if lines:
+        axes.legend(lines, [line.get_label() for line in lines], loc='best',
+                         facecolor=palette['plot_bg'], edgecolor=palette['plot_spine'],
+                         labelcolor=palette['plot_text'], fontsize=8, ncol=2)
+
+
 class MeasurementDiagnosticsDialog(QDialog):
     """Read-only evidence behind one optimization measurement result."""
     def __init__(self, record, *, run_dir=None, parent=None):
@@ -374,8 +400,6 @@ class OptimizationRunReviewDialog(QDialog):
                     self.axes.plot([record['index'] for record in available],
                                    [record['values'][plane] for record in available],
                                    '.-', label=plane.upper())
-            if self.axes.lines:
-                self.axes.legend(loc='upper right')
         else:
             self.axes.text(.5, .5, 'No valid measurements in this archive',
                            ha='center', va='center', transform=self.axes.transAxes)
@@ -388,8 +412,12 @@ class OptimizationRunReviewDialog(QDialog):
         limits = {primary.get('element_id', 'ICT01'): primary,
                   **payload.get('additional_charge_constraints', {})}
         self.charge_axes = _plot_charge_history(self.axes, valid, limits)
-        if self.charge_axes is not None:
-            lines = self.axes.lines + self.charge_axes.lines
+        if parent is not None and hasattr(parent, 'host'):
+            _style_emittance_plot(self.axes, self.charge_axes, parent.host._palette())
+        elif self.axes.lines:
+            lines = list(self.axes.lines)
+            if self.charge_axes is not None:
+                lines.extend(self.charge_axes.lines)
             self.axes.legend(lines, [line.get_label() for line in lines], loc='upper right')
         self.canvas.setMinimumHeight(220)
         layout.addWidget(self.canvas, 1)
@@ -439,50 +467,83 @@ class OptimizationDialog(QDialog):
         self.stopped_timers = []
         self.setWindowTitle('Emittance Optimization · HALF')
         self.setObjectName('emitOptimization')
-        self.resize(1120, 940)
         self.setMinimumSize(800, 720)
-        self.apply_theme()
+        screen = host.screen().availableGeometry()
+        self.resize(min(1200, screen.width() - 32), min(900, screen.height() - 56))
         outer_layout = QVBoxLayout(self)
-        outer_layout.setContentsMargins(0, 0, 0, 0)
-        self.scroll_area = QScrollArea(self)
+        outer_layout.setContentsMargins(12, 12, 12, 12)
+        outer_layout.setSpacing(9)
+
+        header = QFrame(self)
+        header.setObjectName('summaryPanel')
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(14, 9, 12, 9)
+        identity = QVBoxLayout()
+        identity.setSpacing(2)
+        title = QLabel('Emittance Optimization', header)
+        title.setObjectName('optTitle')
+        identity.addWidget(title)
+        self.context_label = QLabel(header)
+        self.context_label.setProperty('role', 'caption')
+        self.context_label.setWordWrap(True)
+        identity.addWidget(self.context_label)
+        header_layout.addLayout(identity, 1)
+        self.energy = QLabel(header)
+        self.energy.setToolTip('Energy from the main measurement window.')
+        header_layout.addWidget(self.energy)
+        header_layout.addWidget(QLabel('MeV', header))
+        header_layout.addSpacing(10)
+        backend = QLabel(f'HALF  ·  {host.machine_type.upper()}', header)
+        backend.setObjectName('optBackend')
+        header_layout.addWidget(backend)
+        header_layout.addSpacing(12)
+        self.setup_button = QPushButton('Hide setup', header)
+        self.setup_button.setCheckable(True)
+        self.setup_button.setToolTip('Expand the results area or bring back the search controls.')
+        header_layout.addWidget(self.setup_button)
+        self.open_run_button = QPushButton('Open Run…', header)
+        header_layout.addWidget(self.open_run_button)
+        self.theme_button = QToolButton(header)
+        self.theme_button.setObjectName('themeToggleButton')
+        self.theme_button.clicked.connect(host._toggle_theme)
+        header_layout.addWidget(self.theme_button)
+        outer_layout.addWidget(header)
+        self.apply_theme()
+
+        workspace = QSplitter(Qt.Horizontal, self)
+        workspace.setChildrenCollapsible(False)
+        workspace.setHandleWidth(10)
+        outer_layout.addWidget(workspace, 1)
+        self.scroll_area = QScrollArea(workspace)
+        self.setup_button.toggled.connect(self.toggle_setup)
         self.scroll_area.setWidgetResizable(True)
         self.scroll_area.setFrameShape(QFrame.NoFrame)
         self.scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll_content = CompactScrollContent(self.scroll_area)
+        self.scroll_area.setMinimumWidth(415)
+        self.scroll_content = QWidget()
         self.scroll_content.setObjectName('optScrollContent')
-        self.scroll_content.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        layout = QVBoxLayout(self.scroll_content)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(8)
+        setup_layout = QVBoxLayout(self.scroll_content)
+        setup_layout.setContentsMargins(10, 10, 10, 10)
+        setup_layout.setSpacing(10)
         self.scroll_area.setWidget(self.scroll_content)
-        outer_layout.addWidget(self.scroll_area)
-        header = QHBoxLayout()
-        title = QLabel('Emittance Optimization', self)
-        title.setObjectName('optTitle')
-        header.addWidget(title)
-        header.addStretch()
-        layout.addLayout(header)
-        self.context_label = QLabel(self)
-        self.context_label.setProperty('role', 'caption')
-        self.context_label.setWordWrap(True)
-        layout.addWidget(self.context_label)
-
-        setup_card, setup_layout = self.make_card('Search Setup')
-        layout.addWidget(setup_card)
-        self.settings = QWidget(self)
+        self.settings = QWidget(self.scroll_content)
         self.settings.setObjectName('optSettings')
-        settings_layout = QHBoxLayout(self.settings)
+        settings_layout = QVBoxLayout(self.settings)
         settings_layout.setContentsMargins(0, 0, 0, 0)
-        settings_layout.setSpacing(18)
+        settings_layout.setSpacing(10)
         self.variables = QTableWidget(0, 5, self.settings)
-        self.variables.setHorizontalHeaderLabels(['Use', 'Element', 'Initial (A)', 'Lower (A)', 'Upper (A)'])
+        self.variables.setHorizontalHeaderLabels(['Use', 'Element', 'Initial', 'Lower', 'Upper'])
         self.variables.verticalHeader().hide()
-        self.variables.verticalHeader().setDefaultSectionSize(27)
-        self.variables.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        self.variables.horizontalHeader().resizeSection(0, 40)
+        self.variables.verticalHeader().setMinimumSectionSize(24)
+        self.variables.verticalHeader().setDefaultSectionSize(26)
+        header = self.variables.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.Stretch)
+        header.setSectionResizeMode(0, QHeaderView.Fixed)
+        header.resizeSection(0, 42)
         self.variables.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.variables.setMinimumHeight(148)
-        self.variables.setMaximumHeight(165)
+        self.variables.setAlternatingRowColors(True)
+        self.variables.setShowGrid(False)
+        self.variables.setToolTip('Select solenoids upstream of the scan quadrupole. Edit Lower and Upper in amperes.')
         self.variable_rows = {}
         default_selected = False
         for element in host.machine_profile.elements:
@@ -517,6 +578,8 @@ class OptimizationDialog(QDialog):
                 limit = LimitRange.from_mapping(limit)
                 for column in (3, 4):
                     self.variables.item(row, column).setToolTip(f'Absolute current in A. Machine range: {limit.describe()}')
+        self.variables.horizontalHeader().setFixedHeight(28)
+        self.variables.setFixedHeight(30 + 26 * min(5, self.variables.rowCount()))
         self.variable_panel = QWidget(self.settings)
         self.variable_panel.setObjectName('optVariablePanel')
         variable_layout = QVBoxLayout(self.variable_panel)
@@ -529,8 +592,8 @@ class OptimizationDialog(QDialog):
         self.budget_note.setProperty('role', 'caption')
         self.budget_note.setWordWrap(True)
         variable_actions = QHBoxLayout()
-        variable_heading = QLabel('Variables · current (A)', self.settings)
-        variable_heading.setProperty('role', 'caption')
+        variable_heading = QLabel('Solenoid currents (A)', self.settings)
+        variable_heading.setProperty('role', 'cardTitle')
         variable_actions.addWidget(variable_heading)
         variable_actions.addStretch()
         variable_actions.addWidget(self.read_button)
@@ -545,6 +608,7 @@ class OptimizationDialog(QDialog):
             spin.setRange(0, 1e6)
             spin.setDecimals(3)
             spin.setToolTip('Offset from the displayed initial current for each checked variable.')
+            spin.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             spin.setFixedHeight(32)
             caption = QLabel(label, self.settings)
             caption.setProperty('role', 'caption')
@@ -556,8 +620,10 @@ class OptimizationDialog(QDialog):
         self.range_button.clicked.connect(self.set_relative_bounds)
         offset_layout.addWidget(self.range_button, 1, 2)
         variable_layout.addLayout(offset_layout)
-        variable_layout.addStretch()
-        settings_layout.addWidget(self.variable_panel, 3)
+        settings_layout.addWidget(self.variable_panel)
+        self.setup_heading = QLabel('Search settings', self.settings)
+        self.setup_heading.setProperty('role', 'cardTitle')
+        settings_layout.addWidget(self.setup_heading)
 
         self.options_panel = QWidget(self.settings)
         self.options_panel.setObjectName('optOptionsPanel')
@@ -576,13 +642,13 @@ class OptimizationDialog(QDialog):
         self.algorithm.setToolTip(
             'RCDS is the default local search. BO uses expected improvement. '
             'Constrained BO models ICT01 charge, with optional ICT2 and other-plane limits.')
-        self.other_limit_enabled = QCheckBox('Enabled', self.settings)
+        self.other_limit_enabled = QCheckBox('Limit other plane', self.settings)
         self.other_limit_enabled.setChecked(True)
         self.other_limit_enabled.setToolTip(
             'When disabled, only the minimized plane must reconstruct successfully. '
             'The other plane is recorded when available but is not constrained.')
         self.other_limit = QLineEdit(self.settings)
-        self.other_limit.setPlaceholderText('Required when enabled')
+        self.other_limit.setPlaceholderText('Required')
         self.other_limit.setToolTip('Upper limit for the other plane, in mm·mrad.')
         self.count = QSpinBox(self.settings)
         self.count.setRange(5, 1000)
@@ -597,13 +663,10 @@ class OptimizationDialog(QDialog):
         self.solenoid_settle.setDecimals(1)
         self.solenoid_settle.setValue(OptimizationConfig.__dataclass_fields__['settle_time'].default)
         self.solenoid_settle.setToolTip('Wait after all selected solenoids reach their targets, then verify again. Independent of the main-window scan quadrupole settle time.')
-        self.energy = QLabel(self.settings)
         fields = (
             ('Algorithm', self.algorithm), ('Minimize', self.plane),
             ('Max. scans', self.count), ('Time budget (min)', self.minutes),
-            ('Main-window energy (MeV)', self.energy), ('Solenoid settle time (s)', self.solenoid_settle),
-            ('Limit other plane', self.other_limit_enabled),
-            ('Other-plane upper limit (mm·mrad)', self.other_limit),
+            ('Solenoid settle (s)', self.solenoid_settle),
         )
         self._option_fields = []
         self.options_grid = options_grid
@@ -618,7 +681,10 @@ class OptimizationDialog(QDialog):
             control.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         options_grid.setColumnStretch(0, 1)
         options_grid.setColumnStretch(1, 1)
-        settings_layout.addWidget(self.options_panel, 2)
+        self.other_limit_enabled.setProperty('role', 'limit')
+        self.other_limit.setFixedHeight(32)
+        self.other_limit.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        settings_layout.addWidget(self.options_panel)
         setup_layout.addWidget(self.settings)
 
         self.algorithm_settings = QWidget(self)
@@ -711,6 +777,7 @@ class OptimizationDialog(QDialog):
         bo_layout.addWidget(self.bo_kappa_label, 2, 0, 1, 2)
         bo_layout.addWidget(self.bo_kappa, 3, 0, 1, 2)
         self.advanced_button = QToolButton(self.algorithm_settings)
+        self.advanced_button.setObjectName('optAdvanced')
         self.advanced_button.setText('Advanced')
         self.advanced_button.setCheckable(True)
         self.advanced_button.setArrowType(Qt.RightArrow)
@@ -757,14 +824,16 @@ class OptimizationDialog(QDialog):
         algorithm_layout.addWidget(self.bo_settings)
         algorithm_layout.addWidget(self.advanced_button, alignment=Qt.AlignLeft)
         algorithm_layout.addWidget(self.bo_advanced)
-        setup_layout.addWidget(self.budget_note)
+        setup_layout.addWidget(self.algorithm_settings)
         self.measurement_note = QLabel(self)
         self.measurement_note.setProperty('role', 'caption')
         self.measurement_note.setWordWrap(True)
-        setup_layout.addWidget(self.measurement_note)
 
-        run_card, run_layout = self.make_card('Run Control')
-        layout.addWidget(run_card)
+        run_card = QFrame(self)
+        run_card.setObjectName('optRun')
+        run_layout = QVBoxLayout(run_card)
+        run_layout.setContentsMargins(12, 9, 12, 10)
+        run_layout.setSpacing(8)
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         self.start_button = QPushButton('Start Optimization', self)
@@ -772,38 +841,71 @@ class OptimizationDialog(QDialog):
         self.stop_button = QPushButton('Stop and Restore', self)
         self.apply_button = QPushButton('Apply Best', self)
         self.restore_button = QPushButton('Restore Initial', self)
-        for button in (self.start_button, self.stop_button):
+        self.pause_button = QPushButton('Pause and Restore', self)
+        self.pause_button.hide()
+        self.stop_button.setObjectName('optStop')
+        for button in (self.start_button, self.stop_button, self.pause_button):
             buttons.addWidget(button)
         buttons.addStretch()
         for button in (self.apply_button, self.restore_button):
             buttons.addWidget(button)
-        run_layout.addLayout(buttons)
         self.status = QLabel('Ready. The run restores initial currents; Apply Best requires two verification scans.', self)
         self.status.setWordWrap(True)
+        self.status.setObjectName('optStatus')
+        self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
         run_layout.addWidget(self.status)
         self.progress_bar = QProgressBar(self)
         self.progress_bar.setRange(0, self.count.value())
         self.progress_bar.setValue(0)
         self.progress_bar.setFormat('0 / %m scans')
-        self.progress_bar.setFixedHeight(18)
         run_layout.addWidget(self.progress_bar)
-        results_card, results_layout = self.make_card('Results')
-        results_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
-        layout.addWidget(results_card, 1)
-        self.results = QLabel('Initial currents: —    ·    Baseline: —    ·    Best candidate: —', self)
+        run_layout.addLayout(buttons)
+        outer_layout.addWidget(run_card)
+
+        self._active_tab = 0
+        self.tabs = QTabWidget(workspace)
+        self.tabs.setObjectName('optModes')
+        self.tabs.setMinimumWidth(350)
+        workspace.setStretchFactor(0, 0)
+        workspace.setStretchFactor(1, 1)
+        workspace.setSizes([440, 730])
+        conventional = QWidget()
+        results_layout = QVBoxLayout(conventional)
+        results_layout.setContentsMargins(12, 12, 12, 12)
+        results_layout.setSpacing(8)
+        heading = QLabel('Normalized emittance (mm·mrad)', conventional)
+        heading.setProperty('role', 'cardTitle')
+        results_layout.addWidget(heading)
+        metrics = QGridLayout()
+        metrics.setVerticalSpacing(3)
+        self.baseline_value = QLabel('—')
+        self.candidate_value = QLabel('—')
+        self.verification_value = QLabel('—')
+        for column, (title, value) in enumerate((
+                ('Baseline', self.baseline_value), ('Best candidate', self.candidate_value),
+                ('Verification mean', self.verification_value))):
+            caption = QLabel(title)
+            caption.setProperty('role', 'caption')
+            caption.setWordWrap(True)
+            value.setProperty('role', 'metric')
+            value.setWordWrap(True)
+            value.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            metrics.addWidget(caption, 0, column)
+            metrics.addWidget(value, 1, column, Qt.AlignTop)
+            metrics.setColumnStretch(column, 1)
+        results_layout.addLayout(metrics)
+        self.results = QLabel(conventional)
+        self.results.setProperty('role', 'caption')
+        self.results.hide()
         self.results.setWordWrap(True)
-        self.open_run_button = QPushButton('Open Run…', self)
-        self.open_run_button.setToolTip('Open an archived optimization.json in a read-only review window.')
-        results_header = QHBoxLayout()
-        results_header.addWidget(self.results, 1)
-        results_header.addWidget(self.open_run_button, 0, Qt.AlignTop)
-        results_layout.addLayout(results_header)
+        self.results.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        results_layout.addWidget(self.results)
 
         splitter = QSplitter(Qt.Vertical, self)
         splitter.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         splitter.setMinimumHeight(250)
         splitter.setChildrenCollapsible(False)
-        splitter.setHandleWidth(5)
+        splitter.setHandleWidth(7)
         self.figure = Figure(figsize=(7, 3), tight_layout=True)
         self.canvas = FigureCanvasQTAgg(self.figure)
         self.canvas.setMinimumHeight(140)
@@ -813,7 +915,7 @@ class OptimizationDialog(QDialog):
         self.draw_empty_plot()
         splitter.addWidget(self.canvas)
         self.table = QTableWidget(0, 6, self)
-        self.table.setMinimumHeight(90)
+        self.table.setMinimumHeight(110)
         self.table.setHorizontalHeaderLabels(['Scan / Stage', 'Currents (A)', 'εnx', 'εny', 'Status', 'Archive'])
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -822,12 +924,28 @@ class OptimizationDialog(QDialog):
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(30)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        self.table.horizontalHeader().setDefaultSectionSize(160)
+        self.table.horizontalHeader().setDefaultSectionSize(104)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        for column, width in enumerate((110, 164, 64, 64, 112)):
+            self.table.setColumnWidth(column, width)
         self.table.setToolTip('Double-click a completed row to inspect fit diagnostics.')
-        splitter.addWidget(self.table)
+        history = QWidget()
+        history_layout = QVBoxLayout(history)
+        history_layout.setContentsMargins(0, 4, 0, 0)
+        history_heading = QHBoxLayout()
+        history_title = QLabel('Scan history')
+        history_title.setProperty('role', 'cardTitle')
+        history_heading.addWidget(history_title)
+        hint = QLabel('Double-click for diagnostics')
+        hint.setProperty('role', 'caption')
+        hint.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        history_heading.addWidget(hint, 1)
+        history_layout.addLayout(history_heading)
+        history_layout.addWidget(self.table)
+        splitter.addWidget(history)
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 2)
-        splitter.setSizes([175, 100])
+        splitter.setSizes([320, 240])
         results_layout.addWidget(splitter, 1)
         self.start_button.clicked.connect(self.start)
         self.stop_button.clicked.connect(self.stop)
@@ -867,27 +985,24 @@ class OptimizationDialog(QDialog):
             elif isinstance(widget, QAbstractButton) and widget.isCheckable():
                 widget.toggled.connect(self.measurement_changed)
         from .infobax_page import InfoBAXPage
-        self._active_tab = 0
-        self.tabs = QTabWidget(self)
-        conventional = QWidget(self.tabs)
-        conventional_layout = QVBoxLayout(conventional)
-        layout.removeWidget(results_card)
-        conventional_layout.addWidget(self.algorithm_settings)
-        conventional_layout.addWidget(results_card, 1)
-        self.tabs.addTab(conventional, "Conventional · RCDS / BO / CBO")
+        from .multipoint_page import MultipointPage
+        self.tabs.addTab(conventional, "Conventional")
+        self.tabs.setTabToolTip(0, "RCDS, BO and Constrained BO")
         self.infobax_page = InfoBAXPage(self)
         self.tabs.addTab(self.infobax_page, "InfoBAX")
-        from .multipoint_page import MultipointPage
         self.multipoint_page = MultipointPage(self)
         self.tabs.addTab(self.multipoint_page, "Continuous BAX")
-        layout.addWidget(self.tabs, 1)
-        layout.removeWidget(run_card)
-        outer_layout.addWidget(run_card)
-        self.open_run_button.setParent(run_card)
-        buttons.insertWidget(3, self.open_run_button)
-        self.pause_button = QPushButton("Pause and Restore", self)
-        self.pause_button.setVisible(False)
-        buttons.insertWidget(2, self.pause_button)
+        for page in (self.infobax_page, self.multipoint_page):
+            setup_layout.addWidget(page.controls)
+            page.controls.hide()
+        setup_layout.addWidget(self.budget_note)
+        setup_layout.addWidget(self.measurement_note)
+        setup_layout.addStretch()
+        for button in self.findChildren(QPushButton):
+            button.setAutoDefault(False)
+        for field in self.scroll_content.findChildren((QComboBox, QSpinBox, QDoubleSpinBox)):
+            field.installEventFilter(self)
+        self.style_placeholders()
         self.pause_button.clicked.connect(lambda: self.tabs.currentWidget().stop(pause=True))
         self.tabs.currentChanged.connect(self.optimization_tab_changed)
         self.update_search_options()
@@ -895,60 +1010,155 @@ class OptimizationDialog(QDialog):
         self.update_algorithm_settings()
         self.update_budget_note()
         self.update_buttons()
-        layout.activate()
-        self.scroll_content.setMinimumHeight(max(680, layout.minimumSize().height()))
+
+    def toggle_setup(self, hidden):
+        self.scroll_area.setVisible(not hidden)
+        self.setup_button.setText('Show setup' if hidden else 'Hide setup')
+
+    def eventFilter(self, obj, event):
+        # A wheel gesture in the settings column should scroll, never edit a setpoint.
+        if event.type() == QEvent.Wheel and isinstance(obj, (QComboBox, QSpinBox, QDoubleSpinBox)):
+            event.ignore()
+            return True
+        return super().eventFilter(obj, event)
 
     def apply_theme(self):
         palette = self.host._palette()
+        self.theme_button.setText(self.host.theme_toggle_button.text())
+        self.theme_button.setToolTip(self.host.theme_toggle_button.toolTip())
+        icons = (Path(__file__).resolve().parent / 'icons').as_posix()
+        accent = palette['metric_active_fg']
+        warning = palette['metric_warning_fg']
+        backend = warning if self.host.machine_type == 'real' else accent
         self.setStyleSheet(f"""
-            QDialog#emitOptimization QLabel {{ font-weight: normal; }}
+            QDialog#emitOptimization, QDialog#emitOptimization QDialog {{
+                background: {palette['window_bg']}; color: {palette['window_fg']};
+            }}
+            QDialog#emitOptimization QLabel {{
+                background: transparent; color: {palette['window_fg']}; font-weight: normal;
+            }}
             QDialog#emitOptimization QLabel[role="caption"] {{ color: {palette['muted_fg']}; }}
-            QDialog#emitOptimization QLabel#optTitle {{ font-size: 20px; font-weight: bold; }}
-            QDialog#emitOptimization QPushButton#optStart:enabled {{
-                background: {palette['metric_active_fg']}; color: {palette['window_bg']};
-                border-color: {palette['metric_active_fg']};
+            QDialog#emitOptimization QLabel#optTitle {{ font-size: 21px; font-weight: bold; }}
+            QDialog#emitOptimization QLabel#optBackend, QDialog#emitOptimization QLabel#optStatus {{
+                border-left: 4px solid {backend}; padding-left: 9px; font-weight: 600;
             }}
-            QDialog#emitOptimization QPushButton {{
-                min-height: 20px; max-height: 20px; padding: 2px 12px;
-            }}
-            QDialog#emitOptimization QSplitter::handle {{ background: {palette['panel_border']}; }}
-            QDialog#emitOptimization QTableWidget {{ font-size: 12px; }}
-            QDialog#emitOptimization QHeaderView::section {{ font-size: 11px; }}
-            QDialog#emitOptimization QFrame[optimizationCard="true"] {{
-                background: {palette['panel_bg']};
-                border: 1px solid {palette['panel_border']}; border-radius: 10px;
+            QDialog#emitOptimization QLabel#optStatus {{ border-color: {palette['status_item_idle_bar']}; }}
+            QDialog#emitOptimization QLabel[role="metric"] {{
+                color: {palette['metric_idle_fg']}; font-size: 14px; font-weight: bold;
             }}
             QDialog#emitOptimization QLabel[role="cardTitle"] {{
-                color: {palette['window_fg']}; font-size: 13px; font-weight: bold;
-                background: transparent; border: none;
+                color: {palette['summary_title_fg']}; font-size: 15px; font-weight: bold;
             }}
-            QDialog#emitOptimization QLabel {{ background: transparent; border: none; }}
-            QDialog#emitOptimization QWidget#optSettings,
-            QDialog#emitOptimization QWidget#optOptionsPanel,
-            QDialog#emitOptimization QWidget#optVariablePanel,
-            QDialog#emitOptimization QWidget#optRcdsSettings,
-            QDialog#emitOptimization QWidget#optBoSettings,
-            QDialog#emitOptimization QWidget#optBoAdvanced,
-            QDialog#emitOptimization QWidget#optChargeSettings,
-            QDialog#emitOptimization QWidget#optAlgorithmSettings {{ background: transparent; }}
+            QDialog#emitOptimization QPushButton {{
+                min-height: 22px; max-height: 22px; padding: 3px 10px; border-radius: 9px;
+            }}
+            QDialog#emitOptimization QPushButton#optStart:enabled {{
+                background: {accent}; color: {palette['window_bg']}; border-color: {accent};
+            }}
+            QDialog#emitOptimization QPushButton#optStop:enabled {{
+                color: {warning}; border-color: {warning};
+            }}
+            QDialog#emitOptimization QToolButton#optAdvanced {{
+                background: transparent; color: {accent}; border: none; font-size: 12px;
+            }}
+            QDialog#emitOptimization QFrame#optRun, QWidget#optScrollContent {{
+                background: {palette['panel_bg']}; border: 1px solid {palette['panel_border']};
+                border-radius: 12px;
+            }}
+            QDialog#emitOptimization QSplitter::handle {{ background: {palette['window_bg']}; }}
+            QDialog#emitOptimization QSplitter::handle:vertical {{ background: {palette['panel_border']}; }}
+            QDialog#emitOptimization QSplitter::handle:hover {{ background: {palette['input_border']}; }}
+            QTabWidget#optModes::pane {{ background: {palette['panel_bg']}; border: none; }}
+            QTabWidget#optModes QTabBar::tab {{ min-width: 0; padding: 8px 3px; margin-right: 2px; }}
+            QTabWidget#optModes QTabBar::tab:selected {{
+                color: {accent}; border-top: 2px solid {accent}; background: {palette['panel_bg']};
+            }}
+            QWidget#optScrollContent .QWidget, QTabWidget#optModes .QWidget,
+            QWidget#optScrollContent QStackedWidget, QTabWidget#optModes QStackedWidget,
+            QTabWidget#optModes QSplitter, QTabWidget#optModes QScrollArea {{
+                background-color: transparent;
+            }}
+            QDialog#emitOptimization QTableWidget, QDialog#emitOptimization QAbstractItemView,
+            QDialog#emitOptimization QComboBox, QDialog#emitOptimization QLineEdit,
+            QDialog#emitOptimization QAbstractSpinBox {{
+                background: {palette['input_bg']}; color: {palette['input_fg']}; font-size: 13px;
+                selection-background-color: {palette['input_border']}; selection-color: {palette['window_fg']};
+            }}
+            QDialog#emitOptimization QAbstractSpinBox {{
+                border: 1px solid {palette['input_border']}; border-radius: 8px;
+                min-height: 22px; padding: 3px 6px;
+            }}
+            QDialog#emitOptimization QAbstractSpinBox::up-button,
+            QDialog#emitOptimization QAbstractSpinBox::down-button {{
+                width: 20px; border: none; background: transparent;
+            }}
+            QDialog#emitOptimization QAbstractSpinBox::up-button:hover,
+            QDialog#emitOptimization QAbstractSpinBox::down-button:hover {{
+                background: {palette['button_hover_bg']};
+            }}
+            QDialog#emitOptimization QAbstractSpinBox::up-arrow {{
+                image: url("{icons}/step-up.svg"); width: 10px; height: 7px;
+            }}
+            QDialog#emitOptimization QAbstractSpinBox::down-arrow,
+            QDialog#emitOptimization QComboBox::down-arrow {{
+                image: url("{icons}/step-down.svg"); width: 10px; height: 7px;
+            }}
+            QDialog#emitOptimization QCheckBox[role="limit"] {{
+                spacing: 4px; font-weight: normal;
+            }}
+            QDialog#emitOptimization QCheckBox[role="limit"]::indicator {{
+                width: 12px; height: 12px; border-radius: 4px;
+            }}
+            QDialog#emitOptimization QAbstractSpinBox:focus, QDialog#emitOptimization QComboBox:focus,
+            QDialog#emitOptimization QLineEdit:focus {{ border-color: {accent}; }}
+            QDialog#emitOptimization QAbstractSpinBox:disabled, QDialog#emitOptimization QComboBox:disabled,
+            QDialog#emitOptimization QLineEdit:disabled, QDialog#emitOptimization QCheckBox:disabled {{
+                color: {palette['button_disabled_fg']};
+            }}
+            QDialog#emitOptimization QTableWidget {{ font-size: 12px; }}
+            QDialog#emitOptimization QTableWidget::item {{ padding: 2px 4px; }}
+            QDialog#emitOptimization QTableWidget::item:disabled {{ color: {palette['muted_fg']}; }}
+            QDialog#emitOptimization QHeaderView::section {{ padding: 5px 3px; font-size: 11px; }}
+            QDialog#emitOptimization QProgressBar {{
+                min-height: 18px; max-height: 18px; font-size: 12px; border-radius: 6px;
+            }}
+            QDialog#emitOptimization QProgressBar::chunk {{
+                background: {palette['input_border']}; border-radius: 5px;
+            }}
+            QDialog#emitOptimization QScrollBar:horizontal {{
+                background: {palette['panel_bg']}; height: 10px; margin: 0;
+            }}
+            QDialog#emitOptimization QScrollBar::handle:horizontal {{
+                background: {palette['plot_spine']}; min-width: 26px; border-radius: 5px;
+            }}
+            QDialog#emitOptimization QScrollBar::add-line:horizontal,
+            QDialog#emitOptimization QScrollBar::sub-line:horizontal {{ width: 0; }}
+            QDialog#emitOptimization QScrollBar:vertical {{
+                background: {palette['panel_bg']}; width: 10px; margin: 0;
+            }}
+            QDialog#emitOptimization QScrollBar::handle:vertical {{
+                background: {palette['plot_spine']}; min-height: 26px; border-radius: 5px;
+            }}
+            QDialog#emitOptimization QScrollBar::add-line:vertical,
+            QDialog#emitOptimization QScrollBar::sub-line:vertical {{ height: 0; }}
+            QDialog#emitOptimization QScrollBar::add-page:horizontal,
+            QDialog#emitOptimization QScrollBar::sub-page:horizontal,
+            QDialog#emitOptimization QScrollBar::add-page:vertical,
+            QDialog#emitOptimization QScrollBar::sub-page:vertical {{ background: none; }}
         """)
-        if hasattr(self, 'axes'):
+        if hasattr(self, 'infobax_page'):
+            self.style_placeholders()
             self.style_plot()
             self.canvas.draw_idle()
-        if hasattr(self, 'infobax_page'):
             self.infobax_page.style_plot()
             self.infobax_page.canvas.draw_idle()
 
-    def make_card(self, title):
-        card = QFrame(self)
-        card.setProperty('optimizationCard', True)
-        box = QVBoxLayout(card)
-        box.setContentsMargins(14, 10, 14, 12)
-        box.setSpacing(8)
-        heading = QLabel(title, card)
-        heading.setProperty('role', 'cardTitle')
-        box.addWidget(heading)
-        return card, box
+    def style_placeholders(self):
+        palette = self.host._palette()
+        for edit in self.scroll_content.findChildren(QLineEdit):
+            colors = edit.palette()
+            colors.setColor(QPalette.PlaceholderText, QColor(palette['muted_fg']))
+            edit.setPalette(colors)
 
     def info_active(self):
         return hasattr(self, "tabs") and self.tabs.currentIndex() == 1
@@ -959,10 +1169,17 @@ class OptimizationDialog(QDialog):
     def update_search_options(self):
         while self.options_grid.count():
             self.options_grid.takeAt(0)
-        conventional_only = (self.algorithm, self.other_limit_enabled, self.other_limit, self.count)
+        conventional = not (self.info_active() or self.multipoint_active())
+        self.algorithm_settings.setVisible(conventional)
+        self.infobax_page.controls.setVisible(self.info_active())
+        self.multipoint_page.controls.setVisible(self.multipoint_active())
+        self.setup_heading.setText(('Search settings', 'InfoBAX settings', 'Continuous BAX settings')[self.tabs.currentIndex()])
+        self.open_run_button.setToolTip('Review an optimization.json archive.' if conventional
+                                       else 'Load an archived run for the selected mode.')
+        conventional_only = (self.algorithm, self.count)
         visible = []
         for label, control in self._option_fields:
-            show = not (self.info_active() or self.multipoint_active()) or control not in conventional_only
+            show = conventional or control not in conventional_only
             if self.multipoint_active() and control is self.plane:
                 show = False
             label.setVisible(show)
@@ -974,7 +1191,12 @@ class OptimizationDialog(QDialog):
             self.options_grid.addWidget(label, row * 2, column, alignment=Qt.AlignBottom)
             self.options_grid.addWidget(control, row * 2 + 1, column, alignment=Qt.AlignTop)
         charge_row = 2 * ((len(visible) + 1) // 2)
-        self.options_grid.addWidget(self.charge_settings, charge_row, 0, 1, 2)
+        for widget in (self.other_limit, self.other_limit_enabled):
+            widget.setVisible(conventional)
+        if conventional:
+            self.options_grid.addWidget(self.other_limit_enabled, charge_row - 2, 1)
+            self.options_grid.addWidget(self.other_limit, charge_row - 1, 1)
+            self.options_grid.addWidget(self.charge_settings, charge_row, 0, 1, 2)
 
     def optimization_tab_changed(self, index):
         if (self.busy() or self.fault) and index != self._active_tab:
@@ -982,7 +1204,9 @@ class OptimizationDialog(QDialog):
             self.tabs.setCurrentIndex(self._active_tab)
             self.tabs.blockSignals(blocked)
             return
-        self._active_tab=index
+        self._active_tab = index
+        self.setup_button.setChecked(False)
+        self.scroll_area.verticalScrollBar().setValue(0)
         self.update_search_options()
         self.update_algorithm_settings()
         self.budget_note.setVisible(index == 0)
@@ -1046,7 +1270,7 @@ class OptimizationDialog(QDialog):
     def other_limit_toggled(self, enabled):
         self.other_limit.setEnabled(enabled)
         self.other_limit.setPlaceholderText(
-            'Required when enabled' if enabled else 'Not limited')
+            'Required' if enabled else 'Not limited')
         self.settings_changed()
 
     def update_algorithm_settings(self):
@@ -1113,6 +1337,10 @@ class OptimizationDialog(QDialog):
         return tuple(variables)
 
     def update_budget_note(self):
+        other = 'y' if self.plane.currentData() == 'x' else 'x'
+        self.other_limit_enabled.setText(f'Limit εn{other} (mm·mrad)')
+        if not self.session and not self.info_active() and not self.multipoint_active():
+            self.progress_bar.setMaximum(self.count.value())
         n = len(self.selected_names())
         search = max(0, self.count.value() - 4)
         bo_note = (f' · {self.bo_initial_samples.value()} initial samples'
@@ -1123,7 +1351,7 @@ class OptimizationDialog(QDialog):
         algorithm_name = {
             'bo': 'Bayesian Optimization', 'cbo': 'Constrained Bayesian Optimization',
         }.get(self.algorithm.currentData(), 'RCDS')
-        self.budget_note.setText(f'{n} selected · {algorithm_name}{bo_note} · up to {search} search scans; 4 reserved for baseline / verification.'
+        self.budget_note.setText(f'{n} selected · {algorithm_name}{bo_note} · {search} search scans + 4 baseline / verification scans.'
                                 + invalid_note
                                 + (' More variables usually need more scans.' if n > 1 else ''))
 
@@ -1203,10 +1431,6 @@ class OptimizationDialog(QDialog):
     def measurement_changed(self, *_args):
         if not self.busy() and not self.fault:
             self.refresh_note()
-            if hasattr(self, "infobax_page"):
-                self.infobax_page.refresh_note()
-            if hasattr(self, "multipoint_page"):
-                self.multipoint_page.refresh_note()
             self.settings_changed()
 
     def refresh_note(self):
@@ -1215,37 +1439,25 @@ class OptimizationDialog(QDialog):
         quad, screen = self.host.comboBox.currentText(), self.host.comboBox_4.currentText()
         strategy = self.host.scan_strategy_combo.currentText()
         self.setWindowTitle(f'Emittance Optimization · HALF · {quad} → {screen}')
-        self.context_label.setText(f'Measurement: {quad} → {screen} · {strategy} · Normalized projected emittance')
+        self.context_label.setText(f'{quad} → {screen}   ·   {strategy}   ·   Local fit   ·   {self.host._beam_width_method()}')
         self.energy.setText(self.host.lineEdit_2.text())
+        if self.info_active():
+            self.infobax_page.refresh_note()
+            return
+        if self.multipoint_active():
+            self.multipoint_page.refresh_note()
+            return
         self.measurement_note.setText(
-            f'Local fit · {self.host._beam_width_method()} · '
-            'Main-window scan mode, sampling, energy, ROI and background frozen at start. '
+            'Scan mode, sampling, energy, ROI and background are fixed at start. '
             'Select solenoids upstream of the scan quadrupole.')
 
     def style_plot(self):
         palette = self.host._palette()
-        self.figure.set_facecolor(palette['plot_card_bg'])
-        self.axes.set_facecolor(palette['plot_bg'])
-        self.axes.tick_params(colors=palette['plot_text'], labelsize=8)
-        for spine in self.axes.spines.values():
-            spine.set_color(palette['plot_spine'])
-        self.axes.set_xlabel('Measurement', color=palette['plot_text'])
-        self.axes.set_ylabel('εn (mm·mrad)', color=palette['plot_text'])
-        self.axes.grid(axis='y', color=palette['plot_grid'], alpha=0.5)
-        self.axes.set_axisbelow(True)
-        if self.charge_axes is not None:
-            color = palette['plot_text'] if self.session.config.additional_charge_constraints else '#f0b45a'
-            self.charge_axes.tick_params(colors=color, labelsize=8)
-            self.charge_axes.yaxis.label.set_color(color)
-        legend = self.axes.get_legend()
-        if legend:
-            legend.get_frame().set_facecolor(palette['plot_bg'])
-            for text in legend.get_texts():
-                text.set_color(palette['plot_text'])
+        _style_emittance_plot(self.axes, self.charge_axes, palette)
 
     def draw_empty_plot(self):
         self.axes.text(
-            0.5, 0.5, 'Emittance trend will appear after the first valid scan',
+            0.5, 0.5, 'Waiting for the first valid scan',
             ha='center', va='center', transform=self.axes.transAxes,
             color=self.host._palette()['muted_fg'], fontsize=10,
         )
@@ -1283,6 +1495,8 @@ class OptimizationDialog(QDialog):
             self.open_run_button.setEnabled(not busy and not self.fault)
             self.read_button.setEnabled(not busy and not self.fault and self.host.machine_type == "real")
             self.range_button.setEnabled(not busy and not self.fault)
+            if self.host.machine_type != 'real' and not state:
+                self.status.setText('Unavailable in VM: solenoid current channels are not configured.')
             return
         self.start_button.setText("Start Optimization")
         self.settings.setEnabled(not busy and not self.fault)
@@ -1298,6 +1512,7 @@ class OptimizationDialog(QDialog):
             self.status.setText('Unavailable in VM: solenoid current channels are not configured.')
 
     def error(self, text):
+        self.setup_button.setChecked(False)
         self.status.setText(str(text))
         QMessageBox.warning(self, 'Emittance Optimization', str(text))
 
@@ -1435,7 +1650,7 @@ class OptimizationDialog(QDialog):
             self._visible_records = []
             self.progress_bar.setRange(0, config.max_measurements)
             self.progress_bar.setValue(0)
-            self.results.setText('Initial currents: —    ·    Baseline: —    ·    Best candidate: —')
+            self.show_results()
             if self.charge_axes is not None:
                 self.charge_axes.remove()
                 self.charge_axes = None
@@ -1561,7 +1776,11 @@ class OptimizationDialog(QDialog):
         self.progress_bar.setFormat('%v / %m scans')
         records = payload.get('records', [])
         self._visible_records = list(records)
+        scroll = self.table.verticalScrollBar()
+        follow = scroll.value() == scroll.maximum()
         _populate_record_table(self.table, self._visible_records)
+        if follow:
+            self.table.scrollToBottom()
         valid = [r for r in records if r.get('valid')]
         if self.charge_axes is not None:
             self.charge_axes.remove()
@@ -1575,10 +1794,7 @@ class OptimizationDialog(QDialog):
                                [record['values'][plane] for record in available],
                                '.-', label=plane.upper())
         self.charge_axes = _plot_charge_history(self.axes, valid, self.session.charge_limits)
-        if valid:
-            lines = self.axes.lines + (self.charge_axes.lines if self.charge_axes is not None else [])
-            self.axes.legend(lines, [line.get_label() for line in lines], loc='upper right')
-        else:
+        if not valid:
             self.draw_empty_plot()
         self.style_plot()
         self.canvas.draw_idle()
@@ -1624,25 +1840,26 @@ class OptimizationDialog(QDialog):
         best = s.best
         initial = s.config.named(s.initial) if s.initial is not None else {}
         self.display_initial(initial)
-        text = f'Initial currents: {self.format_currents(initial) if initial else "—"} A'
-        if baseline:
-            baseline_values = ', '.join(
-                f'εn{plane}={baseline[plane]:.4g}'
-                for plane in ('x', 'y') if plane in baseline)
-            text += f' · Baseline {baseline_values}'
+
+        def emittance(values):
+            return '   '.join(f'{plane.upper()}\u00a0{values[plane]:.4g}'
+                              for plane in ('x', 'y') if plane in values) or '—'
+
+        self.baseline_value.setText(emittance(baseline or {}))
+        self.candidate_value.setText(emittance(best['values'] if best else {}))
+        mean = s.summary.get('verification_mean')
+        self.verification_value.setText(f'{s.config.plane.upper()}\u00a0{mean:.4g}' if mean is not None else '—')
+        details = []
+        if initial:
+            details.append(f'Initial: {self.format_currents(initial)} A')
         for element_id, limit in s.charge_limits.items():
-            text += f" · {format_charge_limit(_charge_label(element_id), limit['baseline'], limit['minimum'])}"
+            details.append(format_charge_limit(_charge_label(element_id), limit['baseline'], limit['minimum']))
         if best:
-            best_values = ', '.join(
-                f'εn{plane}={best["values"][plane]:.4g}'
-                for plane in ('x', 'y') if plane in best['values'])
-            text += (f'\nBest candidate: {self.format_currents(best["currents"])} A · '
-                     f'{best_values}')
+            details.append(f'Candidate: {self.format_currents(best["currents"])} A')
             for element_id, charge in _record_charges(best).items():
-                text += f' · {_charge_label(element_id)}={charge:.4g} nC'
-        if 'verification_mean' in s.summary:
-            text += f' · Verified objective mean={s.summary["verification_mean"]:.4g}'
-        self.results.setText(text)
+                details.append(f'{_charge_label(element_id)}={charge:.4g} nC')
+        self.results.setText('  ·  '.join(details))
+        self.results.setVisible(bool(details))
 
     def finished(self):
         self.worker.wait()

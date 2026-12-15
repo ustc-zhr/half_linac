@@ -13,7 +13,8 @@ os.environ.setdefault('MPLCONFIGDIR', '/tmp/emit-optimization-test-mpl')
 from repo_bootstrap import ensure_repo_import_path
 ensure_repo_import_path(__file__)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/apps/emit_measure'))
-from PyQt5.QtCore import QPoint, Qt, QThread, pyqtSignal, QTimer
+from PyQt5.QtGui import QWheelEvent
+from PyQt5.QtCore import QPoint, QPointF, Qt, QThread, pyqtSignal, QTimer
 from PyQt5.QtWidgets import QApplication, QTableWidget, QTableWidgetItem
 from half_linac.src.apps.emit_measure import main
 from half_linac.src.apps.emit_measure.measurement_service import ScanChargeMonitor
@@ -95,54 +96,99 @@ class DialogTests(unittest.TestCase):
         main.epics.caput.assert_not_called()
 
     def test_default_size_and_compact_command_buttons(self):
-        self.assertGreaterEqual(self.dialog.width(), 1120)
-        self.assertGreaterEqual(self.dialog.height(), 940)
-        self.assertTrue(self.dialog.other_limit_enabled.isChecked())
-        self.assertTrue(self.dialog.other_limit.isEnabled())
-        for button in (self.dialog.read_button, self.dialog.start_button,
-                       self.dialog.stop_button, self.dialog.apply_button,
-                       self.dialog.restore_button):
-            self.assertEqual(button.height(), 26)
-        self.assertEqual(self.dialog.advanced_button.height(), 26)
+        d = self.dialog
+        screen = self.host.screen().availableGeometry()
+        self.assertLessEqual(d.width(), max(d.minimumWidth(), screen.width()))
+        self.assertLessEqual(d.height(), max(d.minimumHeight(), screen.height()))
+        self.assertTrue(d.other_limit_enabled.isChecked())
+        self.assertTrue(d.other_limit.isEnabled())
+        for button in (d.read_button, d.start_button, d.stop_button, d.apply_button,
+                       d.restore_button, d.open_run_button):
+            self.assertTrue(28 <= button.height() <= 38)
+            self.assertFalse(button.autoDefault())
+        self.assertEqual(d.advanced_button.height(), 26)
 
-    def test_search_setup_widgets_do_not_overlap_at_supported_sizes(self):
-        def dialog_rect(widget):
-            return widget.geometry().translated(widget.parentWidget().mapTo(self.dialog, QPoint(0, 0)))
+    def test_setup_scroll_keeps_results_and_run_controls_visible(self):
+        d = self.dialog
 
-        for width, height in ((980, 900), (800, 720)):
-            with self.subTest(size=(width, height)):
-                self.dialog.resize(width, height)
-                self.app.processEvents()
-                table = dialog_rect(self.dialog.variables)
-                read = dialog_rect(self.dialog.read_button)
-                budget = dialog_rect(self.dialog.budget_note)
-                variables = dialog_rect(self.dialog.variable_panel)
-                options = dialog_rect(self.dialog.options_panel)
-                algorithm = dialog_rect(self.dialog.algorithm_settings)
-                note = dialog_rect(self.dialog.measurement_note)
-                self.assertLessEqual(read.bottom(), table.top())
-                self.assertFalse(read.intersects(budget))
-                self.assertLessEqual(variables.right(), options.left())
-                self.assertTrue(dialog_rect(self.dialog.tabs).contains(algorithm))
-                self.assertFalse(options.intersects(algorithm))
-                self.assertLessEqual(table.bottom(), dialog_rect(self.dialog.lower_offset).top())
-                self.assertLessEqual(variables.bottom(), budget.top())
-                self.assertLessEqual(options.bottom(), dialog_rect(self.dialog.tabs).top())
-                self.assertLessEqual(dialog_rect(self.dialog.scroll_area).bottom(),
-                                     dialog_rect(self.dialog.start_button).top())
-                self.assertGreaterEqual(self.dialog.variables.height(), 148)
-                if height == 720:
-                    self.assertGreater(self.dialog.scroll_area.verticalScrollBar().maximum(), 0)
+        def rect(widget):
+            return widget.rect().translated(widget.mapTo(d, QPoint(0, 0)))
 
-
-        self.dialog.algorithm.setCurrentIndex(self.dialog.algorithm.findData('bo'))
-        self.dialog.advanced_button.setChecked(True)
+        for size in ((1200, 900), (980, 800), (800, 720)):
+            d.resize(*size)
+            for index, (settings, table) in enumerate((
+                    (d.algorithm_settings, d.table), (d.infobax_page.controls, d.infobax_page.table),
+                    (d.multipoint_page.controls, d.multipoint_page.table))):
+                with self.subTest(size=size, mode=index):
+                    d.tabs.setCurrentIndex(index)
+                    self.app.processEvents()
+                    self.assertEqual((d.width(), d.height()), size)
+                    self.assertTrue(settings.isVisible())
+                    self.assertTrue(d.scroll_content.isAncestorOf(settings))
+                    self.assertLessEqual(d.scroll_content.width(), d.scroll_area.viewport().width())
+                    self.assertLess(rect(d.scroll_area).right(), rect(d.tabs).left())
+                    self.assertLess(rect(d.tabs).bottom(), rect(d.status).top())
+                    self.assertLess(rect(d.read_button).bottom(), rect(d.variables).top())
+                    self.assertLess(rect(d.variables).bottom(), rect(d.lower_offset).top())
+                    self.assertLess(rect(d.options_panel).bottom(), rect(settings).top())
+                    self.assertEqual(d.variables.horizontalScrollBar().maximum(), 0)
+                    self.assertEqual(d.variables.verticalScrollBar().maximum(), 0)
+                    self.assertTrue(d.tabs.tabBar().rect().contains(d.tabs.tabBar().tabRect(2)))
+                    before = [rect(w) for w in (table, d.status, d.start_button)]
+                    self.assertTrue(all(d.rect().contains(r) for r in before))
+                    scroll = d.scroll_area.verticalScrollBar()
+                    if size == (800, 720):
+                        self.assertGreater(scroll.maximum(), 0)
+                    scroll.setValue(scroll.maximum())
+                    self.app.processEvents()
+                    self.assertEqual(before, [rect(w) for w in (table, d.status, d.start_button)])
+                    for button in (d.start_button, d.stop_button, d.pause_button,
+                                   d.apply_button, d.restore_button):
+                        if button.isVisible():
+                            self.assertGreaterEqual(button.width(), button.sizeHint().width())
+        d.tabs.setCurrentIndex(0)
+        d.algorithm.setCurrentIndex(d.algorithm.findData('bo'))
+        d.advanced_button.setChecked(True)
         self.app.processEvents()
-        self.assertLessEqual(self.dialog.scroll_content.width(), self.dialog.scroll_area.viewport().width())
-        self.assertLessEqual(dialog_rect(self.dialog.bo_settings).bottom(),
-                             dialog_rect(self.dialog.advanced_button).top())
-        self.assertLessEqual(dialog_rect(self.dialog.advanced_button).bottom(),
-                             dialog_rect(self.dialog.bo_advanced).top())
+        self.assertLess(rect(d.bo_settings).bottom(), rect(d.advanced_button).top())
+        self.assertLess(rect(d.advanced_button).bottom(), rect(d.bo_advanced).top())
+
+    def test_expand_results_preserves_settings_and_theme(self):
+        d = self.dialog
+        d.resize(800, 720)
+        d.other_limit.setText('2.5')
+        self.app.processEvents()
+        width = d.table.width()
+        d.setup_button.click()
+        self.app.processEvents()
+        self.assertFalse(d.scroll_area.isVisible())
+        self.assertGreater(d.table.width(), width)
+        self.assertTrue(d.status.isVisible())
+        old_theme = self.host.current_theme
+        d.theme_button.click()
+        self.assertNotEqual(self.host.current_theme, old_theme)
+        self.assertEqual(d.theme_button.text(), self.host.theme_toggle_button.text())
+        d.tabs.setCurrentIndex(1)
+        self.assertTrue(d.scroll_area.isVisible())
+        d.tabs.setCurrentIndex(0)
+        self.assertEqual(d.other_limit.text(), '2.5')
+        main.epics.caput.assert_not_called()
+
+    def test_wheel_does_not_edit_search_inputs(self):
+        d = self.dialog
+        for control, read in ((d.count, d.count.value), (d.minutes, d.minutes.value),
+                              (d.algorithm, d.algorithm.currentIndex)):
+            control.setFocus()
+            before = read()
+            event = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(0, -120),
+                                Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+            self.app.sendEvent(control, event)
+            self.assertEqual(read(), before)
+            self.assertFalse(event.isAccepted())
+        d.plane.setCurrentIndex(1)
+        self.assertIn('εnx', d.other_limit_enabled.text())
+        d.count.setValue(30)
+        self.assertEqual(d.progress_bar.maximum(), 30)
 
     def test_host_controls_and_timers_restored_exactly(self):
         button = self.host.pushButton
@@ -620,6 +666,9 @@ class DialogTests(unittest.TestCase):
             self.pump(lambda: not self.dialog.busy())
         self.assertEqual(session.summary['status'], 'complete')
         self.assertEqual(len(session.records), 5)
+        self.assertIn('X', self.dialog.baseline_value.text())
+        self.assertIn('Y', self.dialog.candidate_value.text())
+        self.assertIn('X', self.dialog.verification_value.text())
         self.assertTrue(session.summary['restored'])
         self.assertEqual(sentinel.read_text(), 'ordinary measurement')
 
