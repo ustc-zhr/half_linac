@@ -40,6 +40,7 @@ from PyQt5.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -82,6 +83,7 @@ from half_linac.src.apps.energy_feedback.profile_runtime import (
     WORKFLOW_NAME,
     activate_measurement_source,
     build_measurement_provider,
+    configure_session_calibration,
     feedback_modes,
     load_runtime_config,
     select_feedback_mode,
@@ -1270,8 +1272,11 @@ class EnergyFeedbackWindow(QMainWindow):
 
         feedback_card, feedback_grid = self._create_section_card(
             "Feedback Loop",
-            "Configured actuator corrections are written only after confirmation",
+            "Configured actuator corrections are written only after confirmation"
+            if self.config.get("feedback_ready", True)
+            else "Enter calibration in Feedback Settings before starting feedback",
         )
+        self.feedback_loop_caption = feedback_card.findChild(QLabel, "sectionCaption")
         self.feedback_start_button = QPushButton("Start")
         self.feedback_stop_button = QPushButton("Stop")
         feedback_grid.addWidget(self._field_label("Feedback"), 0, 0)
@@ -1563,6 +1568,7 @@ class EnergyFeedbackWindow(QMainWindow):
         heading.setProperty("role", "sectionTitle")
         layout.addWidget(heading)
         caption_label = QLabel(caption)
+        caption_label.setObjectName("sectionCaption")
         caption_label.setProperty("role", "sectionCaption")
         caption_label.setWordWrap(True)
         layout.addWidget(caption_label)
@@ -1597,7 +1603,7 @@ class EnergyFeedbackWindow(QMainWindow):
         layout.setSpacing(10)
 
         note = QLabel(
-            "Settings are applied together and can only be changed while "
+            "Changes apply to the current session and can only be made while "
             "feedback is off."
         )
         note.setProperty("role", "hint")
@@ -1671,7 +1677,8 @@ class EnergyFeedbackWindow(QMainWindow):
             self.rf_phase_limit_spin.setToolTip("Maximum absolute drift from the captured phase, for each RF channel")
             limits_grid.addWidget(self._field_label("RF Phase Drift Limit"), 3, 0)
             limits_grid.addWidget(self.rf_phase_limit_spin, 3, 1)
-        if "rf_safety" in source:
+        session_calibration = self.config["workflow"].get("allow_session_calibration") is True
+        if "rf_safety" in source and not session_calibration:
             hv_limit = source["rf_safety"]["safety"]["hv_readback_tolerance_kv"]
             fct_min = source["calibration"]["fct_min"]
             hv_unit = self.config["control_groups"][0].actuators[0].unit
@@ -1689,6 +1696,38 @@ class EnergyFeedbackWindow(QMainWindow):
         limits_grid.setColumnStretch(1, 1)
         layout.addWidget(limits_group)
 
+        self.session_calibration_fields: dict[str, QLineEdit] = {}
+        if session_calibration:
+            calibration_group = QGroupBox("Session Calibration")
+            calibration_group.setProperty("themeCard", True)
+            calibration_grid = QGridLayout(calibration_group)
+            calibration_grid.setContentsMargins(12, 32, 12, 10)
+            unit = self.config["control_groups"][0].actuators[0].unit
+            position_unit = self.observable_unit
+            beam_label, beam_unit = source["beam_label"], source["beam_unit"]
+            fields = (
+                ("response_q_mm_per_unit", f"Signed response [{position_unit}/{unit}]"),
+                ("deadband", f"Deadband [{position_unit}]"),
+                ("fct_min", f"{beam_label} minimum [{beam_unit}]"),
+                ("phase_limit_deg", "RF phase drift limit [°]"),
+                ("hv_readback_tolerance", f"HV tracking tolerance [{unit}]"),
+            )
+            for row, (key, label) in enumerate(fields):
+                field = QLineEdit()
+                field.setAccessibleName(label)
+                self.session_calibration_fields[key] = field
+                calibration_grid.addWidget(self._field_label(label), row, 0)
+                calibration_grid.addWidget(field, row, 1)
+            self.session_calibration_note = QLabel()
+            self.session_calibration_note.setProperty("role", "hint")
+            self.session_calibration_note.setWordWrap(True)
+            calibration_grid.addWidget(self.session_calibration_note, len(fields), 0, 1, 2)
+            self.session_calibration_apply = QPushButton("Apply Calibration")
+            self.session_calibration_apply.clicked.connect(self._apply_session_calibration)
+            calibration_grid.addWidget(self.session_calibration_apply, len(fields) + 1, 0, 1, 2)
+            calibration_grid.setColumnStretch(1, 1)
+            layout.addWidget(calibration_group)
+
         buttons = QDialogButtonBox(
             QDialogButtonBox.Ok | QDialogButtonBox.Cancel, parent=dialog
         )
@@ -1703,6 +1742,63 @@ class EnergyFeedbackWindow(QMainWindow):
         self.feedback_settings_buttons = buttons
         self.feedback_settings_apply_button = apply_button
         self._controller_mode_changed(self.controller_mode_combo.currentText())
+
+    def _load_session_calibration(self) -> None:
+        if not self.session_calibration_fields:
+            return
+        workflow = self.config["workflow"]
+        values = dict(workflow["measurement"]["calibration"])
+        if values["ready"]:
+            limits = workflow["safety"]["limits"]
+            values.update(
+                deadband=workflow["control_groups"][0]["deadband"],
+                phase_limit_deg=min(limits["phase_limit_deg"].values()),
+                hv_readback_tolerance=limits["hv_readback_tolerance"],
+            )
+        stopped = self.worker is None
+        for key, field in self.session_calibration_fields.items():
+            value = values.get(key)
+            field.setText("" if value is None else f"{float(value):.12g}")
+            field.setEnabled(stopped)
+        self.session_calibration_apply.setEnabled(stopped)
+        self.session_calibration_note.setText(
+            "Apply Calibration uses the Operating Limits above."
+            if stopped else "Stop acquisition to change calibration."
+        )
+
+    def _apply_session_calibration(self) -> None:
+        if self.worker is not None:
+            self.session_calibration_note.setText("Stop acquisition to change calibration.")
+            return
+        values = {}
+        for key, field in self.session_calibration_fields.items():
+            try:
+                values[key] = float(field.text())
+            except ValueError:
+                self.session_calibration_note.setText(f"Enter a numeric value for {field.accessibleName()}.")
+                field.setFocus()
+                return
+        settings = self._feedback_settings_values()
+        values.update(
+            max_knob_step=float(settings["max_knob_step"]),
+            q_action_range_mm=float(settings["action_window_mev"]),
+            max_session_delta=float(settings["max_session_delta"]),
+        )
+        try:
+            self.context, self.config = configure_session_calibration(
+                self.context, self.config["workflow"], values
+            )
+        except MachineProfileError as exc:
+            self.session_calibration_note.setText(str(exc))
+            return
+        self._target_initialized = False
+        self.capture_target_button.setEnabled(False)
+        self._refresh_write_control_state()
+        self.feedback_loop_caption.setText("Start acquisition and capture the current target")
+        self.source_detail_value.setText(self.config["measurement_label"])
+        self._set_status_item("action", "Calibration applied", "success")
+        self.event_value.setText("Session calibration applied. Start acquisition to capture the target.")
+        self._apply_feedback_settings()
 
     def _feedback_settings_values(self) -> dict[str, float | str]:
         values = {
@@ -1746,6 +1842,7 @@ class EnergyFeedbackWindow(QMainWindow):
             )
             return
         self._load_feedback_settings(self._committed_feedback_settings)
+        self._load_session_calibration()
         self.feedback_settings_dialog.open()
 
     def _apply_feedback_settings(self) -> None:
@@ -2075,7 +2172,7 @@ class EnergyFeedbackWindow(QMainWindow):
         QLabel[role="metricValue"] {{
             color: {theme['metric']}; font-size: 17px; font-weight: 700;
         }}
-        QPushButton, QComboBox, QDoubleSpinBox {{
+        QPushButton, QComboBox, QDoubleSpinBox, QLineEdit {{
             background: {theme['section']}; border: 1px solid {theme['border']};
             border-radius: 9px; color: {theme['text']};
             min-height: 18px; padding: 5px 8px; font-weight: 700;
@@ -2090,10 +2187,10 @@ class EnergyFeedbackWindow(QMainWindow):
             min-height: 24px; padding: 4px 8px; color: {theme['text']};
         }}
         QComboBox QAbstractItemView::item:disabled {{ color: {theme['muted']}; }}
-        QPushButton:hover, QComboBox:hover, QDoubleSpinBox:hover {{
+        QPushButton:hover, QComboBox:hover, QDoubleSpinBox:hover, QLineEdit:hover {{
             background: {theme['button_hover']};
         }}
-        QPushButton:disabled, QComboBox:disabled, QDoubleSpinBox:disabled {{
+        QPushButton:disabled, QComboBox:disabled, QDoubleSpinBox:disabled, QLineEdit:disabled {{
             color: {theme['muted']}; background: {theme['window']};
         }}
         QMessageBox {{

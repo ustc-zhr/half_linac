@@ -125,8 +125,15 @@ shows BPM05 and all three BPM traces without requiring a feedback reference.
 `null` calibration fields and zero limits are deliberate unset values, not
 measured settings or recommended operating limits.
 
-Complete `feedback_modes.bl01` in
-`configs/machines/half/apps/energy_feedback.json` after commissioning:
+For a machine trial, stop acquisition and open **Feedback Settings**. Enter
+the measured values under **Session Calibration** and **Operating Limits**,
+then select **Apply Calibration**. Start acquisition, wait for a complete
+window, capture the current target, and start feedback. Applying calibration
+does not issue a control command. The calibration is cleared when switching
+modes or closing the application, and is recorded in the run metadata.
+
+Use the following measurements for the trial. For permanent defaults,
+record them in `feedback_modes.bl01` in the machine profile:
 
 - Measure the signed KLY01 response and enter
   `measurement.calibration.response_q_mm_per_unit` in mm/V.
@@ -139,12 +146,9 @@ Complete `feedback_modes.bl01` in
   RF `phase_limit_deg`, and `safety.limits.hv_readback_tolerance` in V.
   Verify the selected LLRF01/LLRFPB phase readbacks represent the intended RF
   signals. BPM sums and RF amplitudes are recorded as additional diagnostics.
-- After validating the response, settling time and guards, record a calibration
-  `version` and mark `ready=true`. BL01 already uses `real_status=commissioning`
-  and `write_control.real=allowed`. Restart the application to load
-  the calibration, acquire stable data, and use Set Current as Target before
-  enabling feedback. Pending automatic-loop limits may remain zero for manual
-  commissioning; marking the calibration ready requires valid nonzero limits.
+- For permanent defaults, record a calibration `version` and mark `ready=true`
+  after validating the response, settling time and guards. Restart the
+  application to load the profile.
 
 The default HALF mode and IRFEL calibration/write policies are independent of
 the BL01 mode. Configuration changes do not perform any PV operation.

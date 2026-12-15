@@ -164,6 +164,7 @@
   "feedback_modes": {
     "bl01": {
       "label": "BL01 · BPM05 → KLY01",
+      "allow_session_calibration": true,
       "control_backends": [
         "real"
       ],
@@ -273,15 +274,15 @@
         ],
         "max_knob_step": [
           0.0,
-          0.0
+          5.0
         ],
         "action_window": [
           0.0,
-          0.0
+          3.0
         ],
         "max_session_delta": [
           0.0,
-          0.0
+          30.0
         ]
       },
       "runtime": {

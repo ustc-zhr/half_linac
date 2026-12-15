@@ -6,6 +6,7 @@ import copy
 import hashlib
 import math
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -54,6 +55,40 @@ def select_feedback_mode(context: AppContext, mode_id: str) -> AppContext:
     })
     resolve_energy_feedback_workflow(profile)
     return replace(context, profile=profile)
+
+
+def configure_session_calibration(
+    context: AppContext,
+    workflow: Mapping[str, Any],
+    values: Mapping[str, float],
+) -> tuple[AppContext, dict[str, Any]]:
+    """Validate an operator-entered calibration without changing profile files."""
+    if workflow.get("allow_session_calibration") is not True:
+        raise MachineProfileError("This mode does not support session calibration")
+    if not all(math.isfinite(value) for value in values.values()):
+        raise MachineProfileError("Calibration values must be finite")
+    if not 0 < values["phase_limit_deg"] < 180:
+        raise MachineProfileError("RF phase drift limit must be between 0° and 180°")
+    trial = copy.deepcopy(dict(workflow))
+    trial["measurement"]["calibration"].update(
+        ready=True,
+        version=f"operator-session-{datetime.now(timezone.utc):%Y%m%dT%H%M%S%fZ}",
+        response_q_mm_per_unit=values["response_q_mm_per_unit"],
+        fct_min=values["fct_min"],
+        q_action_range_mm=values["q_action_range_mm"],
+    )
+    group = trial["control_groups"][0]
+    group.update(deadband=values["deadband"], max_knob_step=values["max_knob_step"])
+    group["actuators"][0].update(
+        max_step=values["max_knob_step"],
+        max_session_delta=values["max_session_delta"],
+    )
+    limits = trial["safety"]["limits"]
+    limits["hv_readback_tolerance"] = values["hv_readback_tolerance"]
+    limits["phase_limit_deg"] = dict.fromkeys(limits["phase_limit_deg"], values["phase_limit_deg"])
+    profile = replace(context.profile, workflows={**context.profile.workflows, WORKFLOW_NAME: trial})
+    trial_context = replace(context, profile=profile)
+    return trial_context, load_runtime_config(trial_context)
 
 
 def load_runtime_config(

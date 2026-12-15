@@ -231,6 +231,61 @@ class HalfBl01GuiTests(unittest.TestCase):
         from PyQt5.QtWidgets import QApplication
         cls.app = QApplication.instance() or QApplication([])
 
+    def test_session_calibration_unlocks_feedback_with_valid_inputs_and_reference(self):
+        from types import SimpleNamespace
+        from half_linac.src.apps.energy_feedback.bpm_dispersion import FirSessionReference
+        from half_linac.src.apps.energy_feedback.main import EnergyFeedbackWindow
+
+        context = load_app_context("energy_feedback", machine_id="half", control_backend="real")
+        window = EnergyFeedbackWindow(context, auto_start=False)
+        try:
+            window.feedback_mode_combo.setCurrentIndex(window.feedback_mode_combo.findData("bl01"))
+            window.feedback_settings_button.click()
+            window.session_calibration_apply.click()
+            self.assertFalse(window.config["feedback_ready"])
+            self.assertTrue(window.feedback_settings_dialog.isVisible())
+
+            for key, value in {
+                "response_q_mm_per_unit": "-0.2",
+                "deadband": "0.03",
+                "fct_min": "0.3",
+                "phase_limit_deg": "0.5",
+                "hv_readback_tolerance": "0.12",
+            }.items():
+                window.session_calibration_fields[key].setText(value)
+            window.step_limit_spin.setValue(0.5)
+            window.action_window_spin.setValue(0.2)
+            window.session_limit_spin.setValue(0.1)
+            window.session_calibration_apply.click()
+            self.assertFalse(window.config["feedback_ready"])
+            self.assertIn("at least one step", window.session_calibration_note.text())
+
+            window.session_limit_spin.setValue(2.0)
+            window.session_calibration_apply.click()
+            self.assertTrue(window.config["feedback_ready"])
+            self.assertFalse(window.feedback_settings_dialog.isVisible())
+            self.assertFalse(window.feedback_start_button.isEnabled())
+
+            source = window.config["measurement_sources"]["bl01_bpm05"]
+            actuator = window.config["control_groups"][0].actuators[0]
+            self.assertEqual(source["calibration"]["response_q_mm_per_unit"], -0.2)
+            self.assertEqual(source["rf_safety"]["safety"]["hv_readback_tolerance_kv"], 0.00012)
+            self.assertEqual(actuator.max_session_delta, 2.0)
+            self.assertFalse(context.profile.workflows["energy_feedback"]["feedback_modes"]["bl01"]["measurement"]["calibration"]["ready"])
+
+            readings = {key: PVReading(key, key, 1, True, 100, monitor_received_at=100) for key in source["signal_keys"]}
+            q = BpmDispersionProvider(FakeClient(readings), source).sample(100)
+            window.worker = SimpleNamespace(isRunning=lambda: True)
+            window._latest_measurement = q
+            window._latest_readbacks = {actuator.id: PVReading("rb", "test", 800, True, 100)}
+            window._latest_setpoints = {actuator.id: PVReading("sp", "test", 800, True, 100)}
+            window._on_reference_captured(FirSessionReference(q.control_value, 1), "Captured")
+            self.assertTrue(window.feedback_start_button.isEnabled())
+        finally:
+            window.worker = None
+            self.app.processEvents()
+            window.close()
+
     def test_switch_resets_targets_and_uses_bl01_units_without_starting_io(self):
         from half_linac.src.apps.energy_feedback.main import EnergyFeedbackWindow
         context = load_app_context("energy_feedback", machine_id="half", control_backend="real")
@@ -271,6 +326,20 @@ class HalfBl01GuiTests(unittest.TestCase):
                 self.assertTrue(window._phase_controls[actuator.id][2].isEnabled())
                 self.assertFalse(window.feedback_start_button.isEnabled())
                 window.worker = None
+                window.feedback_settings_button.click()
+                for spin, value in (
+                    (window.step_limit_spin, 0.5),
+                    (window.action_window_spin, 0.2),
+                    (window.session_limit_spin, 2.0),
+                ):
+                    self.assertEqual(spin.value(), 0.0)
+                    spin.setValue(value)
+                window.feedback_settings_apply_button.click()
+                params = window._operator_parameters()
+                self.assertAlmostEqual(params["max_knob_step"], 0.5)
+                self.assertAlmostEqual(params["action_window_mev"], 0.2)
+                self.assertAlmostEqual(params["max_session_delta"], 2.0)
+                self.assertFalse(window.feedback_start_button.isEnabled())
                 client.assert_not_called()
             finally:
                 window.worker = None
