@@ -98,7 +98,7 @@ class HalfBl01Tests(unittest.TestCase):
     def test_pending_audit_and_control_window_do_not_need_fake_calibration(self):
         values = {key: 1.0 for key in self.source["closed_loop_keys"]}
         diagnostics, _, _, issue = safety_audit_fields(self.source, values, "", None)
-        self.assertIsNone(diagnostics["safety.fct_minimum"])
+        self.assertEqual(diagnostics["safety.fct_minimum"], 0.35)
         self.assertIn("Calibration pending", issue)
         coordinator = FirFeedbackCoordinator(self.source, window_samples=1, ki=0.01, period_s=10)
         sample = BpmDispersionProvider(FakeClient(self.readings()), self.source).sample(100)
@@ -221,7 +221,7 @@ class HalfBl01Tests(unittest.TestCase):
         self.assertAlmostEqual(final.control_value, 0.1)
         self.assertIn("record.bpm03_sum", final.diagnostics)
         self.assertIn("guard.hv_readback", final.diagnostics)
-        self.assertIsNone(final.diagnostics["safety.fct_minimum"])
+        self.assertEqual(final.diagnostics["safety.fct_minimum"], 0.35)
 
 
 @unittest.skipUnless(os.environ.get("QT_QPA_PLATFORM") == "offscreen", "offscreen GUI only")
@@ -233,26 +233,37 @@ class HalfBl01GuiTests(unittest.TestCase):
 
     def test_session_calibration_unlocks_feedback_with_valid_inputs_and_reference(self):
         from types import SimpleNamespace
+        from PyQt5.QtTest import QTest
         from half_linac.src.apps.energy_feedback.bpm_dispersion import FirSessionReference
         from half_linac.src.apps.energy_feedback.main import EnergyFeedbackWindow
 
         context = load_app_context("energy_feedback", machine_id="half", control_backend="real")
-        window = EnergyFeedbackWindow(context, auto_start=False)
+        with patch.object(EnergyFeedbackWindow, "start_acquisition") as start_acquisition:
+            window = EnergyFeedbackWindow(context)
+            self.app.processEvents()
+            start_acquisition.assert_not_called()
         try:
-            window.feedback_mode_combo.setCurrentIndex(window.feedback_mode_combo.findData("bl01"))
+            self.assertEqual(window.feedback_mode_combo.currentData(), "bl01")
             window.feedback_settings_button.click()
-            window.session_calibration_apply.click()
-            self.assertFalse(window.config["feedback_ready"])
-            self.assertTrue(window.feedback_settings_dialog.isVisible())
-
+            self.assertEqual(window.step_limit_spin.value(), 0.3)
+            self.assertEqual(window.action_window_spin.value(), 3.0)
+            self.assertEqual(window.session_limit_spin.value(), 3.0)
+            response = window.session_calibration_fields["response_q_mm_per_unit"]
+            self.assertTrue(response.isEnabled())
+            self.assertEqual(response.text(), "")
             for key, value in {
-                "response_q_mm_per_unit": "-0.2",
-                "deadband": "0.03",
-                "fct_min": "0.3",
+                "deadband": "0.08",
+                "fct_min": "0.35",
                 "phase_limit_deg": "0.5",
                 "hv_readback_tolerance": "0.12",
             }.items():
-                window.session_calibration_fields[key].setText(value)
+                self.assertEqual(window.session_calibration_fields[key].text(), value)
+            window.session_calibration_apply.click()
+            self.assertFalse(window.config["feedback_ready"])
+            self.assertTrue(window.feedback_settings_dialog.isVisible())
+            QTest.keyClicks(response, "-0.2")
+            self.assertEqual(response.text(), "-0.2")
+
             window.step_limit_spin.setValue(0.5)
             window.action_window_spin.setValue(0.2)
             window.session_limit_spin.setValue(0.1)
@@ -292,7 +303,7 @@ class HalfBl01GuiTests(unittest.TestCase):
         with patch("half_linac.src.apps.energy_feedback.main.EpicsPVClient") as client:
             window = EnergyFeedbackWindow(context, auto_start=False)
             try:
-                for mode in ("bl01", "default", "bl01"):
+                for mode in ("default", "bl01"):
                     window.feedback_mode_combo.setCurrentIndex(window.feedback_mode_combo.findData(mode))
                     self.app.processEvents()
                     self.assertEqual(window._mode_id, mode)
@@ -327,12 +338,12 @@ class HalfBl01GuiTests(unittest.TestCase):
                 self.assertFalse(window.feedback_start_button.isEnabled())
                 window.worker = None
                 window.feedback_settings_button.click()
-                for spin, value in (
-                    (window.step_limit_spin, 0.5),
-                    (window.action_window_spin, 0.2),
-                    (window.session_limit_spin, 2.0),
+                for spin, default, value in (
+                    (window.step_limit_spin, 0.3, 0.5),
+                    (window.action_window_spin, 3.0, 0.2),
+                    (window.session_limit_spin, 3.0, 2.0),
                 ):
-                    self.assertEqual(spin.value(), 0.0)
+                    self.assertEqual(spin.value(), default)
                     spin.setValue(value)
                 window.feedback_settings_apply_button.click()
                 params = window._operator_parameters()
@@ -352,9 +363,9 @@ class HalfBl01GuiTests(unittest.TestCase):
         window = EnergyFeedbackWindow(context, auto_start=False)
         try:
             window.worker = object()
-            window.feedback_mode_combo.setCurrentIndex(window.feedback_mode_combo.findData("bl01"))
-            self.assertEqual(window._mode_id, "default")
-            self.assertEqual(window.feedback_mode_combo.currentData(), "default")
+            window.feedback_mode_combo.setCurrentIndex(window.feedback_mode_combo.findData("default"))
+            self.assertEqual(window._mode_id, "bl01")
+            self.assertEqual(window.feedback_mode_combo.currentData(), "bl01")
         finally:
             window.worker = None
             self.app.processEvents()
@@ -365,6 +376,7 @@ class HalfBl01GuiTests(unittest.TestCase):
         from half_linac.src.apps.energy_feedback.bpm_dispersion import FirSessionReference
         context = load_app_context("energy_feedback", machine_id="half", control_backend="real")
         window = EnergyFeedbackWindow(context, auto_start=False)
+        window.feedback_mode_combo.setCurrentIndex(window.feedback_mode_combo.findData("default"))
         old_worker = AcquisitionThread(window.context, window.config)
         old_worker.reference_captured.connect(window._on_reference_captured)
         old_worker.feedback_state.connect(window._on_feedback_state)

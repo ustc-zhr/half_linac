@@ -35,7 +35,10 @@ from half_linac.src.apps.energy_feedback.models import (
     ShadowActuator,
     ShadowControlGroup,
 )
-from half_linac.src.apps.energy_feedback.profile_runtime import load_runtime_config
+from half_linac.src.apps.energy_feedback.profile_runtime import (
+    load_runtime_config,
+    select_feedback_mode,
+)
 from half_linac.src.apps.energy_feedback.safety import (
     FeedbackSafetyStateMachine,
 )
@@ -1174,6 +1177,13 @@ class EnergyFeedbackGuiTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
+    @staticmethod
+    def _linac_exit_window():
+        context = load_app_context(
+            "energy_feedback", machine_id="half", control_backend="real"
+        )
+        return EnergyFeedbackWindow(select_feedback_mode(context, "default"), auto_start=False)
+
     def test_irfel_sampling_and_control_timing_are_gui_editable_while_stopped(self):
         context = load_app_context(
             "energy_feedback", machine_id="irfel", control_backend="real"
@@ -1243,10 +1253,7 @@ class EnergyFeedbackGuiTests(unittest.TestCase):
             window.close()
 
     def test_feedback_settings_apply_atomically_and_cancel_restores_draft(self):
-        context = load_app_context(
-            "energy_feedback", machine_id="half", control_backend="real"
-        )
-        window = EnergyFeedbackWindow(context, auto_start=False)
+        window = self._linac_exit_window()
         try:
             original_gain = window._operator_parameters()["loop_gain"]
             window._show_feedback_settings()
@@ -1379,10 +1386,7 @@ class EnergyFeedbackGuiTests(unittest.TestCase):
             window.close()
 
     def test_half_write_controls_are_present_but_safe_until_connected(self):
-        context = load_app_context(
-            "energy_feedback", machine_id="half", control_backend="real"
-        )
-        window = EnergyFeedbackWindow(context, auto_start=False)
+        window = self._linac_exit_window()
         try:
             self.assertEqual(window.windowTitle(), "Energy Stabilizer")
             self.assertFalse(window.feedback_start_button.isEnabled())
@@ -1399,10 +1403,7 @@ class EnergyFeedbackGuiTests(unittest.TestCase):
             window.close()
 
     def test_energy_source_selector_switches_to_bpm21_22_23_while_stopped(self):
-        context = load_app_context(
-            "energy_feedback", machine_id="half", control_backend="real"
-        )
-        window = EnergyFeedbackWindow(context, auto_start=False)
+        window = self._linac_exit_window()
         try:
             self.assertTrue(window.source_detail_value.isHidden())
             labels = tuple(
@@ -1421,10 +1422,7 @@ class EnergyFeedbackGuiTests(unittest.TestCase):
             window.close()
 
     def test_control_sidebar_is_draggable_and_fully_collapsible(self):
-        context = load_app_context(
-            "energy_feedback", machine_id="half", control_backend="real"
-        )
-        window = EnergyFeedbackWindow(context, auto_start=False)
+        window = self._linac_exit_window()
         try:
             self.assertIsInstance(window.main_splitter, QSplitter)
             self.assertFalse(window.main_splitter.isCollapsible(0))
@@ -1436,10 +1434,7 @@ class EnergyFeedbackGuiTests(unittest.TestCase):
             window.close()
 
     def test_numeric_fields_have_no_step_buttons_and_ignore_wheel(self):
-        context = load_app_context(
-            "energy_feedback", machine_id="half", control_backend="real"
-        )
-        window = EnergyFeedbackWindow(context, auto_start=False)
+        window = self._linac_exit_window()
 
         class WheelEventStub:
             def __init__(self):
@@ -1462,10 +1457,7 @@ class EnergyFeedbackGuiTests(unittest.TestCase):
             window.close()
 
     def test_gui_retains_reference_shell_and_plot_controls(self):
-        context = load_app_context(
-            "energy_feedback", machine_id="half", control_backend="real"
-        )
-        window = EnergyFeedbackWindow(context, auto_start=False)
+        window = self._linac_exit_window()
         try:
             titles = {group.title() for group in window.findChildren(QGroupBox)}
             self.assertTrue(
@@ -1524,10 +1516,7 @@ class EnergyFeedbackGuiTests(unittest.TestCase):
             window.close()
 
     def test_combo_popup_uses_readable_colors_in_both_themes(self):
-        context = load_app_context(
-            "energy_feedback", machine_id="half", control_backend="real"
-        )
-        window = EnergyFeedbackWindow(context, auto_start=False)
+        window = self._linac_exit_window()
         try:
             for theme in (DARK_THEME, LIGHT_THEME):
                 if window._theme() is not theme:
@@ -1611,10 +1600,7 @@ class EnergyFeedbackGuiTests(unittest.TestCase):
         self.assertIn(8765, indices)
 
     def test_feedback_views_render_expected_traces(self):
-        context = load_app_context(
-            "energy_feedback", machine_id="half", control_backend="real"
-        )
-        window = EnergyFeedbackWindow(context, auto_start=False)
+        window = self._linac_exit_window()
         try:
             history = {
                 "time": [100.0, 101.0, 102.0],
@@ -1663,10 +1649,7 @@ class EnergyFeedbackGuiTests(unittest.TestCase):
             window.close()
 
     def test_setpoint_trace_uses_hollow_same_color_markers(self):
-        context = load_app_context(
-            "energy_feedback", machine_id="half", control_backend="real"
-        )
-        window = EnergyFeedbackWindow(context, auto_start=False)
+        window = self._linac_exit_window()
         try:
             window._history["time"].extend((100.0, 101.0))
             window._history["actuator.llrf18_phase.readback_delta"].extend(
@@ -1701,10 +1684,7 @@ class EnergyFeedbackGuiTests(unittest.TestCase):
         from matplotlib import dates as mdates
         from datetime import datetime
 
-        context = load_app_context(
-            "energy_feedback", machine_id="half", control_backend="real"
-        )
-        window = EnergyFeedbackWindow(context, auto_start=False)
+        window = self._linac_exit_window()
         try:
             timestamps = [1794888000.0 + index for index in range(3)]
             window._history["time"].extend(timestamps)
@@ -1744,10 +1724,7 @@ class EnergyFeedbackGuiTests(unittest.TestCase):
             window.close()
 
     def test_error_plot_detail_scale_and_action_window_modes(self):
-        context = load_app_context(
-            "energy_feedback", machine_id="half", control_backend="real"
-        )
-        window = EnergyFeedbackWindow(context, auto_start=False)
+        window = self._linac_exit_window()
         try:
             action_window = float(
                 window._committed_feedback_settings["action_window_mev"]
@@ -1831,10 +1808,7 @@ class EnergyFeedbackGuiTests(unittest.TestCase):
             window.close()
 
     def test_phase_command_trace_excludes_shadow_only_proposals(self):
-        context = load_app_context(
-            "energy_feedback", machine_id="half", control_backend="real"
-        )
-        window = EnergyFeedbackWindow(context, auto_start=False)
+        window = self._linac_exit_window()
         readbacks = {
             "llrf18_phase": reading("llrf18_phase", 10.0),
             "llrf19_phase": reading("llrf19_phase", 20.0),

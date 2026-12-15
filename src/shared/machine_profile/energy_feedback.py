@@ -1000,6 +1000,9 @@ def validate_energy_feedback_workflow(
     """Validate monitoring, shadow calculation, and explicitly enabled writes."""
 
     modes = _mapping(profile, workflow.get("feedback_modes", {}), "feedback_modes")
+    default_mode = _text(profile, workflow.get("default_feedback_mode", "default"), "default_feedback_mode")
+    if default_mode != "default" and default_mode not in modes:
+        _fail(profile, f"default_feedback_mode {default_mode!r} is not configured")
     for mode_id, mode in modes.items():
         _text(profile, mode_id, "feedback mode id")
         if mode_id == "default":

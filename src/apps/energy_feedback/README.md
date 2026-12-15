@@ -101,8 +101,9 @@ run python3 src/apps/energy_feedback/main.py.
 
 ## HALF BL01 commissioning
 
-Stop acquisition and select **BL01 · BPM05 → KLY01** in the header, then
-press Start. The original Linac exit / LLRF18–19 mode remains the default.
+HALF opens in **BL01 · BPM05 → KLY01**. When calibration is pending, acquisition
+starts only when you press Start, so **Session Calibration** can be edited
+immediately. Select **Linac exit · LLRF18/19** in the header for exit feedback.
 Switching modes replaces the complete measurement, actuator, safety and write
 policy, clears references and history, and leaves acquisition stopped.
 
@@ -122,8 +123,11 @@ the machine's absolute voltage limits and physical readback verification; the
 0.12 V readback tolerance matches HALF's existing KLY01 dispersion-correction
 configuration. Full Detail
 shows BPM05 and all three BPM traces without requiring a feedback reference.
-`null` calibration fields and zero limits are deliberate unset values, not
-measured settings or recommended operating limits.
+The operating limits start at 0.3 V per step, a 3 mm action window and a 3 V
+session limit. Session Calibration pre-fills a 0.08 mm deadband, an ICT01
+minimum of 0.35 in native PV units, a 0.5° RF phase drift limit, and a 0.12 V
+HV tracking tolerance. Check these starting values against the current machine
+conditions and enter the measured signed response before applying calibration.
 
 For a machine trial, stop acquisition and open **Feedback Settings**. Enter
 the measured values under **Session Calibration** and **Operating Limits**,
@@ -150,5 +154,4 @@ record them in `feedback_modes.bl01` in the machine profile:
   after validating the response, settling time and guards. Restart the
   application to load the profile.
 
-The default HALF mode and IRFEL calibration/write policies are independent of
-the BL01 mode. Configuration changes do not perform any PV operation.
+The Linac exit mode and IRFEL have separate calibration and write policies.

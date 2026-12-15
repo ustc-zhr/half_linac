@@ -44,7 +44,10 @@ def select_feedback_mode(context: AppContext, mode_id: str) -> AppContext:
     """Bind measurement, actuator, write policy and logging as one workflow."""
     raw = context.profile.workflows[WORKFLOW_NAME]
     if mode_id == "default":
-        workflow = {key: value for key, value in raw.items() if key != "feedback_modes"}
+        workflow = {
+            key: value for key, value in raw.items()
+            if key not in {"feedback_modes", "default_feedback_mode"}
+        }
     else:
         try:
             workflow = raw["feedback_modes"][mode_id]

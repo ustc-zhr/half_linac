@@ -161,6 +161,7 @@
     "flush_every_n_rows": 1
   },
   "label": "Linac exit · LLRF18/19",
+  "default_feedback_mode": "bl01",
   "feedback_modes": {
     "bl01": {
       "label": "BL01 · BPM05 → KLY01",
@@ -204,15 +205,15 @@
           "a": 0.0,
           "b": 0.0,
           "response_q_mm_per_unit": null,
-          "fct_min": null,
-          "q_action_range_mm": null
+          "fct_min": 0.35,
+          "q_action_range_mm": 3.0
         }
       },
       "control_groups": [
         {
           "id": "kly01_hv",
           "label": "KLY01 HVDC",
-          "deadband": 0.0,
+          "deadband": 0.08,
           "actuators": [
             {
               "id": "kly01_hv",
@@ -221,8 +222,8 @@
               "setpoint": "voltage_set",
               "readback": "voltage_readback",
               "unit": "V",
-              "max_step": 0.0,
-              "max_session_delta": 0.0,
+              "max_step": 0.3,
+              "max_session_delta": 3.0,
               "verify_tolerance": 0.12,
               "command_basis": "setpoint"
             }
@@ -242,9 +243,9 @@
           "acc1": "LLRF01",
           "prebuncher": "LLRFPB"
         },
-        "phase_limit_deg": 0.0,
+        "phase_limit_deg": 0.5,
         "limits": {
-          "hv_readback_tolerance": 0.0
+          "hv_readback_tolerance": 0.12
         }
       },
       "write_verification": {

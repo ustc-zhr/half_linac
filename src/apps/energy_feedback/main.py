@@ -975,7 +975,8 @@ class EnergyFeedbackWindow(QMainWindow):
     def __init__(self, context: AppContext, *, auto_start: bool = True) -> None:
         super().__init__()
         self._base_context = context
-        self._mode_id = "default"
+        workflow = context.profile.workflows[WORKFLOW_NAME]
+        self._mode_id = workflow.get("default_feedback_mode", "default")
         selected = select_feedback_mode(context, self._mode_id)
         self._initialize(selected, load_runtime_config(selected), auto_start=auto_start)
 
@@ -1020,7 +1021,11 @@ class EnergyFeedbackWindow(QMainWindow):
         self.resize(1500, 880)
         self._build_ui()
         self._apply_initial_state()
-        if auto_start:
+        calibration_pending = (
+            config["workflow"].get("allow_session_calibration") is True
+            and not config["feedback_ready"]
+        )
+        if auto_start and not calibration_pending:
             QTimer.singleShot(0, self.start_acquisition)
 
     def _on_feedback_mode_changed(self, index: int) -> None:
@@ -1274,7 +1279,7 @@ class EnergyFeedbackWindow(QMainWindow):
             "Feedback Loop",
             "Configured actuator corrections are written only after confirmation"
             if self.config.get("feedback_ready", True)
-            else "Enter calibration in Feedback Settings before starting feedback",
+            else "Open Feedback Settings to enter the session calibration",
         )
         self.feedback_loop_caption = feedback_card.findChild(QLabel, "sectionCaption")
         self.feedback_start_button = QPushButton("Start")
@@ -1667,9 +1672,10 @@ class EnergyFeedbackWindow(QMainWindow):
             limits_grid.addWidget(self._field_label(label), row, 0)
             limits_grid.addWidget(spin, row, 1)
         source = self.config["measurement_sources"][self.config["measurement_source_id"]]
+        session_calibration = self.config["workflow"].get("allow_session_calibration") is True
         self.rf_phase_limit_spin = None
         phase_limit = shared_rf_phase_limit(source)
-        if phase_limit is not None:
+        if phase_limit is not None and not session_calibration:
             self.rf_phase_limit_spin = self._parameter_spin(
                 {"minimum": 0.001, "maximum": 179.999, "decimals": 3},
                 value=phase_limit, suffix=" °",
@@ -1677,7 +1683,6 @@ class EnergyFeedbackWindow(QMainWindow):
             self.rf_phase_limit_spin.setToolTip("Maximum absolute drift from the captured phase, for each RF channel")
             limits_grid.addWidget(self._field_label("RF Phase Drift Limit"), 3, 0)
             limits_grid.addWidget(self.rf_phase_limit_spin, 3, 1)
-        session_calibration = self.config["workflow"].get("allow_session_calibration") is True
         if "rf_safety" in source and not session_calibration:
             hv_limit = source["rf_safety"]["safety"]["hv_readback_tolerance_kv"]
             fct_min = source["calibration"]["fct_min"]
@@ -1748,13 +1753,12 @@ class EnergyFeedbackWindow(QMainWindow):
             return
         workflow = self.config["workflow"]
         values = dict(workflow["measurement"]["calibration"])
-        if values["ready"]:
-            limits = workflow["safety"]["limits"]
-            values.update(
-                deadband=workflow["control_groups"][0]["deadband"],
-                phase_limit_deg=min(limits["phase_limit_deg"].values()),
-                hv_readback_tolerance=limits["hv_readback_tolerance"],
-            )
+        limits = workflow["safety"]["limits"]
+        values.update(
+            deadband=workflow["control_groups"][0]["deadband"],
+            phase_limit_deg=min(limits["phase_limit_deg"].values()),
+            hv_readback_tolerance=limits.get("hv_readback_tolerance"),
+        )
         stopped = self.worker is None
         for key, field in self.session_calibration_fields.items():
             value = values.get(key)
@@ -1763,7 +1767,7 @@ class EnergyFeedbackWindow(QMainWindow):
         self.session_calibration_apply.setEnabled(stopped)
         self.session_calibration_note.setText(
             "Apply Calibration uses the Operating Limits above."
-            if stopped else "Stop acquisition to change calibration."
+            if stopped else "Close settings, click Stop in Acquisition, then reopen Feedback Settings."
         )
 
     def _apply_session_calibration(self) -> None:
