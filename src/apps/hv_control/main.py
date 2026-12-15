@@ -13,7 +13,7 @@ from repo_bootstrap import ensure_repo_import_path
 ensure_repo_import_path(__file__)
 
 from PyQt5.QtCore import QSignalBlocker, Qt
-from PyQt5.QtGui import QColor
+from PyQt5.QtGui import QColor, QWheelEvent
 from PyQt5.QtWidgets import (
     QApplication, QFileDialog, QCheckBox, QDoubleSpinBox, QFrame, QHBoxLayout, QLabel,
     QMainWindow, QMessageBox, QPushButton, QStatusBar, QTableWidget,
@@ -53,6 +53,15 @@ QPushButton:hover, QDoubleSpinBox:focus, QToolButton#themeToggleButton:hover {{ 
 QTableWidget {{ background:{p["input"]}; alternate-background-color:{p["panel"]}; gridline-color:{p["border"]}; border:1px solid {p["border"]}; selection-background-color:{p["panel"]}; }}
 QTableWidget::item {{ padding:4px 8px; }}
 QStatusBar {{ background:{p["panel"]}; color:{p["muted"]}; }}'''
+
+
+class HvSetpointSpinBox(QDoubleSpinBox):
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setButtonSymbols(QDoubleSpinBox.NoButtons)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        event.ignore()
 
 
 class HvControlWindow(QMainWindow):
@@ -104,7 +113,12 @@ class HvControlWindow(QMainWindow):
         set_label = QLabel("SETPOINT", controls); set_label.setObjectName("sectionLabel"); set_label.setStyleSheet("font-weight:700;font-size:10px;"); row.addWidget(set_label)
         self.select_all_box = QCheckBox("Select all", controls); self.select_all_box.setObjectName("selectionCheck"); self.select_all_box.setTristate(True); self.select_all_box.setChecked(True); self.select_all_box.clicked.connect(self._set_all_selection); row.addWidget(self.select_all_box)
         self.selection_count = QLabel("20 selected", controls); self.selection_count.setObjectName("sectionLabel"); row.addWidget(self.selection_count)
-        self.global_spin = QDoubleSpinBox(controls); self.global_spin.setRange(self.runtime.low, self.runtime.high); self.global_spin.setDecimals(1); self.global_spin.setSuffix(f" {self.runtime.unit}"); self.global_spin.setKeyboardTracking(False); row.addWidget(self.global_spin)
+        self.global_spin = HvSetpointSpinBox(controls)
+        self.global_spin.setRange(self.runtime.low, self.runtime.high)
+        self.global_spin.setDecimals(1)
+        self.global_spin.setSuffix(f" {self.runtime.unit}")
+        self.global_spin.setKeyboardTracking(False)
+        row.addWidget(self.global_spin)
         self.global_spin.setToolTip("Click Apply selected to write this HV setpoint to every checked modulator.")
         self.global_spin.lineEdit().textEdited.connect(self._batch_text_changed)
         self.global_spin.valueChanged.connect(self._stage_selected_voltage)
@@ -142,7 +156,14 @@ class HvControlWindow(QMainWindow):
         select_layout.setContentsMargins(8, 0, 8, 0); select_layout.setSpacing(8); select_layout.addWidget(select)
         select_cell_label = QLabel(mod.name, select_cell); select_cell_label.setStyleSheet("font-weight:700;"); select_layout.addWidget(select_cell_label); select_layout.addStretch(1)
         self.table.setCellWidget(row, 0, select_cell); self.selection_boxes[mod.name] = select
-        set_spin = QDoubleSpinBox(self.table); set_spin.setAlignment(Qt.AlignLeft | Qt.AlignVCenter); set_spin.setRange(self.runtime.low, self.runtime.high); set_spin.setDecimals(1); set_spin.setSuffix(f" {self.runtime.unit}"); set_spin.setKeyboardTracking(False); set_spin.setEnabled(True); self.table.setCellWidget(row, 1, set_spin)
+        set_spin = HvSetpointSpinBox(self.table)
+        set_spin.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        set_spin.setRange(self.runtime.low, self.runtime.high)
+        set_spin.setDecimals(1)
+        set_spin.setSuffix(f" {self.runtime.unit}")
+        set_spin.setKeyboardTracking(False)
+        set_spin.setEnabled(True)
+        self.table.setCellWidget(row, 1, set_spin)
         for col in (2, 5, 6): self.table.setItem(row, col, QTableWidgetItem("--"))
         for field, col in (("enable_1",3),("enable_2",4)):
             cell = QWidget(self.table); layout = QHBoxLayout(cell); layout.setContentsMargins(8,3,8,3); layout.setSpacing(6)
