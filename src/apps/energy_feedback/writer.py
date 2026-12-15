@@ -82,6 +82,15 @@ def apply_feedback_decision(
             )
         else:
             delta = proposed - float(command.current)
+        absolute_limit = effective_actuator_limit(actuator)
+        if absolute_limit is not None and not absolute_limit[0] <= proposed <= absolute_limit[1]:
+            return replace(
+                decision,
+                state="HOLD",
+                reason=f"{actuator.label} rounded target exceeds operating or machine limit",
+                commands=(),
+                write_detail="no write attempted",
+            )
         rounded_commands.append(replace(command, proposed=proposed, delta=delta))
     rounded = tuple(rounded_commands)
     if all(command.delta == 0.0 for command in rounded):
@@ -408,14 +417,17 @@ def _wait_for_readback(
 
     deadline = monotonic() + timeout_s
     last_value = None
+    consecutive_matches = 0
     while True:
         reading = client.read_many((actuator.readback_key,), fresh=True)[
             actuator.readback_key
         ]
+        matches = False
         if (
             reading.connected
             and reading.value is not None
             and math.isfinite(reading.value)
+            and not reading.error
         ):
             last_value = float(reading.value)
             error = (
@@ -423,8 +435,10 @@ def _wait_for_readback(
                 if actuator.cyclic_period is not None
                 else last_value - target
             )
-            if abs(error) <= actuator.verify_tolerance:
-                return True, last_value
+            matches = abs(error) <= actuator.verify_tolerance
+        consecutive_matches = consecutive_matches + 1 if matches else 0
+        if consecutive_matches >= actuator.readback_confirmations:
+            return True, last_value
         if monotonic() >= deadline:
             return False, last_value
         sleep(min(poll_interval_s, max(0.0, deadline - monotonic())))

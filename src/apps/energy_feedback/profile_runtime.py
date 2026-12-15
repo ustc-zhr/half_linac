@@ -420,6 +420,7 @@ def load_runtime_config(
                         else None
                     ),
                     command_basis=str(raw_actuator.get("command_basis", "readback")),
+                    readback_confirmations=int(raw_actuator.get("readback_confirmations", 1)),
                 )
             )
         group_id = str(raw_group["id"])

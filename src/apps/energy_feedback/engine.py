@@ -8,6 +8,7 @@ import time
 from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from decimal import Decimal
 
 from .cyclic import cyclic_delta, normalize_cyclic
 from .models import (
@@ -121,6 +122,7 @@ def evaluate_shadow(
     requested_knob_delta: float | None = None,
     control_parameters: Mapping[str, float] | None = None,
     check_source_timestamps: bool = True,
+    accumulate_full_steps: bool = False,
 ) -> FeedbackDecision:
     """Return a complete suggestion or HOLD; partial commands are never emitted."""
 
@@ -214,7 +216,25 @@ def evaluate_shadow(
             absolute_limit = effective_actuator_limit(actuator)
         except ValueError as exc:
             return FeedbackDecision("HOLD", str(exc), error_mev)
-        proposed = current + delta
+        if accumulate_full_steps:
+            resolution = actuator.command_resolution
+            if resolution is None or not math.isfinite(resolution) or resolution <= 0:
+                return FeedbackDecision("HOLD", "actuator command resolution is invalid", error_mev)
+            if actuator.max_step < resolution or actuator.max_session_delta < resolution:
+                return FeedbackDecision("HOLD", "step and session limits must allow one command increment", error_mev)
+            increment = Decimal(str(resolution))
+            current_index = Decimal(str(current)) / increment
+            if current_index != current_index.to_integral_value():
+                return FeedbackDecision(
+                    "HOLD",
+                    f"{actuator.label} setpoint must be a multiple of {resolution:g} {actuator.unit}",
+                    error_mev,
+                )
+            step_count = int(Decimal(str(delta)) / increment)
+            delta = float(step_count * increment)
+            proposed = float((current_index + step_count) * increment)
+        else:
+            proposed = current + delta
         if actuator.cyclic_period is not None:
             if actuator.operating_range is None:
                 return FeedbackDecision(

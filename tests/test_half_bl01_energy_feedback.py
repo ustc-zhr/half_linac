@@ -7,7 +7,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -17,7 +17,7 @@ from half_linac.src.apps.energy_feedback.bpm_dispersion import (
 )
 from half_linac.src.apps.energy_feedback.models import PVReading
 from half_linac.src.apps.energy_feedback.profile_runtime import (
-    feedback_modes, load_runtime_config, select_feedback_mode,
+    configure_session_calibration, feedback_modes, load_runtime_config, select_feedback_mode,
 )
 from half_linac.src.shared.machine_profile import (
     MachineProfileError, load_app_context, validate_energy_feedback_workflow,
@@ -137,6 +137,8 @@ class HalfBl01Tests(unittest.TestCase):
         class Client:
             value = 800.0
             writes = []
+            readbacks = [800.9, 800.4, 800.9, 800.9]
+            samples_read = []
 
             def write(self, key, value, **kwargs):
                 self.value = value
@@ -144,7 +146,9 @@ class HalfBl01Tests(unittest.TestCase):
                 return True
 
             def read_many(self, keys, **kwargs):
-                return {key: PVReading(key, key, self.value, True, 100) for key in keys}
+                value = self.readbacks.pop(0) if self.readbacks else self.value
+                self.samples_read.append(value)
+                return {key: PVReading(key, key, value, True, 100) for key in keys}
 
         client = Client()
         readings = {actuator.id: PVReading(actuator.readback_key, "test", 800, True, 100)}
@@ -152,10 +156,90 @@ class HalfBl01Tests(unittest.TestCase):
         self.assertEqual(result.state, "APPLIED")
         self.assertTrue(result.write_verified)
         self.assertEqual(client.writes, [(actuator.setpoint_key, 801)])
+        self.assertEqual(client.samples_read, [800.9, 800.4, 800.9, 800.9])
         result = apply_manual_targets(client, group, readings, {actuator.id: 1051}, timeout_s=1, poll_interval_s=0.01)
         self.assertEqual(result.state, "HOLD")
         self.assertEqual(len(client.writes), 1)
         self.assertFalse(self.config["feedback_ready"])
+
+    def test_closed_loop_accumulates_to_one_volt_and_checks_session_limit(self):
+        from types import SimpleNamespace
+        from half_linac.src.apps.energy_feedback import main
+
+        context, config = configure_session_calibration(self.context, self.config["workflow"], {
+            "response_q_mm_per_unit": -0.02,
+            "fct_min": 0.35,
+            "q_action_range_mm": 0.5,
+            "deadband": 0.08,
+            "max_knob_step": 1.0,
+            "max_session_delta": 1.0,
+            "phase_limit_deg": 0.5,
+            "hv_readback_tolerance": 0.12,
+        })
+        config["runtime"]["sample_period_s"] = 0.001
+        source = config["measurement_sources"]["bl01_bpm05"]
+        actuator = config["control_groups"][0].actuators[0]
+        worker = main.AcquisitionThread(context, config)
+        setpoint_keys = {source["guard_keys"]["hv_setpoint"], actuator.setpoint_key}
+        readback_keys = {source["guard_keys"]["hv_readback"], actuator.readback_key}
+
+        class Client:
+            sample = 0
+            voltage = 800.0
+            writes = []
+
+            def read_many(self, keys, *, fresh=False):
+                values = {
+                    **dict.fromkeys(setpoint_keys, self.voltage),
+                    **dict.fromkeys(readback_keys, self.voltage - 0.1),
+                    source["q_keys"][2]: (1000.0, 1120.0, 1120.0, 1400.0)[self.sample - 1],
+                    source["fct_key"]: 0.4,
+                }
+                return {
+                    k: PVReading(k, k, values.get(k, 0.0), True, self.sample, monitor_received_at=self.sample)
+                    for k in keys
+                }
+
+            def write(self, key, value, **kwargs):
+                self.voltage = value
+                self.writes.append((self.sample, key, value))
+                return True
+
+        client = Client()
+        provider = BpmDispersionProvider(client, source)
+        decisions = []
+        failures = []
+
+        def next_sample():
+            client.sample += 1
+            return provider.sample()
+
+        def collect(_measurement, decision, *_):
+            decisions.append(decision)
+            if len(decisions) == 4:
+                worker.stop()
+
+        worker.reference_captured.connect(lambda ref, _: worker.set_feedback_enabled(ref is not None))
+        worker.sample_ready.connect(collect)
+        worker.startup_failed.connect(failures.append)
+        worker.request_capture_reference()
+        timing = SimpleNamespace(window_samples=1, effective_control_period_s=10.0, sample_period_s=0.001)
+        with (
+            patch.object(main, "EpicsPVClient", return_value=client),
+            patch.object(main, "build_measurement_provider", return_value=SimpleNamespace(sample=next_sample)),
+            patch.object(main, "derive_control_timing", return_value=timing),
+            patch.object(main.EnergyControlLock, "for_machine", return_value=Mock()),
+        ):
+            worker.run()
+
+        self.assertEqual(failures, [])
+        self.assertEqual(client.writes, [(3, actuator.setpoint_key, 801.0)])
+        self.assertEqual(decisions[1].reason, "Accumulating to one command increment")
+        self.assertAlmostEqual(decisions[1].control_parameters["quantization_residual"], 0.6)
+        self.assertTrue(decisions[2].write_verified)
+        self.assertAlmostEqual(decisions[2].control_parameters["quantization_residual"], 0.0)
+        self.assertEqual(decisions[3].state, "HOLD")
+        self.assertIn("session limit", decisions[3].reason)
 
     def test_completed_calibration_keeps_native_v_response_and_limits(self):
         from dataclasses import replace
@@ -245,7 +329,7 @@ class HalfBl01GuiTests(unittest.TestCase):
         try:
             self.assertEqual(window.feedback_mode_combo.currentData(), "bl01")
             window.feedback_settings_button.click()
-            self.assertEqual(window.step_limit_spin.value(), 0.3)
+            self.assertEqual(window.step_limit_spin.value(), 1.0)
             self.assertEqual(window.action_window_spin.value(), 3.0)
             self.assertEqual(window.session_limit_spin.value(), 3.0)
             response = window.session_calibration_fields["response_q_mm_per_unit"]
@@ -264,9 +348,9 @@ class HalfBl01GuiTests(unittest.TestCase):
             QTest.keyClicks(response, "-0.2")
             self.assertEqual(response.text(), "-0.2")
 
-            window.step_limit_spin.setValue(0.5)
+            window.step_limit_spin.setValue(2.0)
             window.action_window_spin.setValue(0.2)
-            window.session_limit_spin.setValue(0.1)
+            window.session_limit_spin.setValue(1.0)
             window.session_calibration_apply.click()
             self.assertFalse(window.config["feedback_ready"])
             self.assertIn("at least one step", window.session_calibration_note.text())
@@ -339,7 +423,7 @@ class HalfBl01GuiTests(unittest.TestCase):
                 window.worker = None
                 window.feedback_settings_button.click()
                 for spin, default, value in (
-                    (window.step_limit_spin, 0.3, 0.5),
+                    (window.step_limit_spin, 1.0, 2.0),
                     (window.action_window_spin, 3.0, 0.2),
                     (window.session_limit_spin, 3.0, 2.0),
                 ):
@@ -347,7 +431,7 @@ class HalfBl01GuiTests(unittest.TestCase):
                     spin.setValue(value)
                 window.feedback_settings_apply_button.click()
                 params = window._operator_parameters()
-                self.assertAlmostEqual(params["max_knob_step"], 0.5)
+                self.assertAlmostEqual(params["max_knob_step"], 2.0)
                 self.assertAlmostEqual(params["action_window_mev"], 0.2)
                 self.assertAlmostEqual(params["max_session_delta"], 2.0)
                 self.assertFalse(window.feedback_start_button.isEnabled())

@@ -929,6 +929,7 @@ def _validate_bpm_dispersion_workflow(
     if session_limit < max_step:
         _fail(profile, "control actuator session limit must be at least one step")
     _number(profile, actuator.get("verify_tolerance"), "control actuator verify_tolerance", positive=bool(write_backends) or not pending, nonnegative=True)
+    _integer(profile, actuator.get("readback_confirmations", 1), "control actuator readback_confirmations", positive=True)
     if actuator.get("command_resolution") is not None:
         _number(
             profile,
@@ -940,6 +941,15 @@ def _validate_bpm_dispersion_workflow(
         _fail(profile, "control actuator command_basis must be 'readback' or 'setpoint'")
 
     controller = _mapping(profile, workflow.get("controller"), "controller")
+    accumulate_full_steps = controller.get("accumulate_full_steps", False)
+    if not isinstance(accumulate_full_steps, bool):
+        _fail(profile, "controller.accumulate_full_steps must be boolean")
+    if accumulate_full_steps:
+        resolution = actuator.get("command_resolution")
+        if resolution is None or actuator.get("command_basis") != "setpoint" or actuator.get("cyclic_period") is not None:
+            _fail(profile, "full-step accumulation requires command resolution and a noncyclic setpoint actuator")
+        if max_step < float(resolution):
+            _fail(profile, "control actuator step limit must allow at least one command increment")
     if controller.get("mode") not in {"I", "PI"}:
         _fail(profile, "controller.mode must be 'I' or 'PI'")
     _number(profile, controller.get("kp"), "controller.kp", nonnegative=True)
@@ -1296,6 +1306,7 @@ def validate_energy_feedback_workflow(
                 f"{item}.verify_tolerance",
                 positive=True,
             )
+            _integer(profile, actuator.get("readback_confirmations", 1), f"{item}.readback_confirmations", positive=True)
             if actuator.get("command_resolution") is not None:
                 _number(
                     profile,

@@ -119,12 +119,18 @@ The configured initial timing is 1 s sampling, 10 s non-overlapping median
 windows, pure I control with `ki=0.01 s^-1` (`kp=0`). BL01 real write access is
 enabled for manual KLY01 commissioning. Calibration is still pending, so
 automatic feedback remains disabled. Manual writes retain operator confirmation,
-the machine's absolute voltage limits and physical readback verification; the
-0.12 V readback tolerance matches HALF's existing KLY01 dispersion-correction
-configuration. Full Detail
-shows BPM05 and all three BPM traces without requiring a feedback reference.
-The operating limits start at 0.3 V per step, a 3 mm action window and a 3 V
-session limit. Session Calibration pre-fills a 0.08 mm deadband, an ICT01
+the machine's absolute voltage limits and physical readback verification.
+KLY01 uses whole-volt commands, following HALF's dispersion-correction
+configuration. Automatic feedback accumulates fractional corrections until it
+can issue a full step within the configured limits. The controller drops the
+part clipped by the step limit and clears pending corrections in the deadband
+or on a protection hold. Writes and rollbacks require two consecutive active
+readbacks within 0.12 V. The feedback readback timeout is 8 s pending a hardware
+settling-time measurement.
+
+Full Detail shows BPM05 and all three BPM traces without requiring a feedback
+reference. The operating limits start at 1 V per step, a 3 mm action window
+and a 3 V session limit. Session Calibration pre-fills a 0.08 mm deadband, an ICT01
 minimum of 0.35 in native PV units, a 0.5° RF phase drift limit, and a 0.12 V
 HV tracking tolerance. Check these starting values against the current machine
 conditions and enter the measured signed response before applying calibration.

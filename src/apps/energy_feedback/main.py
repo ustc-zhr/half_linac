@@ -9,6 +9,7 @@ from bisect import bisect_left
 from collections import defaultdict, deque
 from dataclasses import replace
 from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -357,6 +358,7 @@ class AcquisitionThread(QThread):
         stale_timeout = float(self.config["runtime"]["stale_timeout_s"])
         check_source_timestamps = self.config["measurement_kind"] != "bpm_dispersion"
         verification = self.config["write_verification"]
+        accumulate_full_steps = self.config.get("controller", {}).get("accumulate_full_steps", False)
         groups = tuple(self.config["control_groups"])
         group_template = groups[0] if groups else None
         readback_key_map = (
@@ -759,6 +761,7 @@ class AcquisitionThread(QThread):
                                         requested_knob_delta=proposal.knob_delta,
                                         control_parameters=parameters,
                                         check_source_timestamps=check_source_timestamps,
+                                        accumulate_full_steps=accumulate_full_steps,
                                     )
                                     if (
                                         feedback_active
@@ -767,7 +770,7 @@ class AcquisitionThread(QThread):
                                         assert rf_hv_checker is not None
                                         hv_result = rf_hv_checker.check_aggregate(
                                             aggregate,
-                                            decision.commands[0].proposed,
+                                            decision.commands[0].proposed * source.get("hv_scale_to_kv", 1.0),
                                         )
                                         if not hv_result.ok:
                                             decision = replace(
@@ -848,6 +851,13 @@ class AcquisitionThread(QThread):
                             ):
                                 command = decision.commands[0]
                                 actuator = group.actuators[0]
+                                if accumulate_full_steps:
+                                    # Carry quantization residual, not the part clipped by the step limit.
+                                    proposal = replace(
+                                        proposal, knob_delta=decision.control_parameters["limited_knob_delta"]
+                                    )
+                                    if command.delta == 0:
+                                        decision = replace(decision, reason="Accumulating to one command increment")
                                 fir.commit(
                                     proposal,
                                     applied_knob_delta=(
@@ -879,6 +889,8 @@ class AcquisitionThread(QThread):
                         fir.commit(proposal)
 
                     if check_protection:
+                        if accumulate_full_steps and fir is not None and decision.state in {"IDLE", "HOLD"}:
+                            fir.reset_controller()
                         self._publish_protection(measurement.sampled_at, decision, feedback_active)
 
                     if not feedback_active:
@@ -2514,9 +2526,14 @@ class EnergyFeedbackWindow(QMainWindow):
     def _actuator_target_spin(actuator: ShadowActuator) -> QDoubleSpinBox:
         spin = GuardedDoubleSpinBox()
         limit = effective_actuator_limit(actuator)
-        spin.setDecimals(actuator.command_precision)
+        decimals = actuator.command_precision
+        resolution = actuator.command_resolution
+        if resolution is not None:
+            digits = -Decimal(str(resolution)).normalize().as_tuple().exponent
+            decimals = min(decimals, max(0, digits))
+        spin.setDecimals(decimals)
         spin.setRange(*(limit or (-sys.float_info.max, sys.float_info.max)))
-        spin.setSingleStep(0.1)
+        spin.setSingleStep(resolution or 0.1)
         spin.setSuffix(f" {actuator.unit}")
         return spin
 

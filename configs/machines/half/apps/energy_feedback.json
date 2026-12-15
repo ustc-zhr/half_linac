@@ -222,9 +222,11 @@
               "setpoint": "voltage_set",
               "readback": "voltage_readback",
               "unit": "V",
-              "max_step": 0.3,
+              "max_step": 1.0,
               "max_session_delta": 3.0,
               "verify_tolerance": 0.12,
+              "readback_confirmations": 2,
+              "command_resolution": 1.0,
               "command_basis": "setpoint"
             }
           ]
@@ -236,6 +238,7 @@
         "ki": 0.01,
         "control_period_s": 10.0,
         "window_aggregation": "median",
+        "accumulate_full_steps": true,
         "require_reference_capture": true
       },
       "safety": {
@@ -273,18 +276,12 @@
           0.0,
           1.0
         ],
-        "max_knob_step": [
-          0.0,
-          5.0
-        ],
+        "max_knob_step": {"minimum": 1.0, "maximum": 5.0, "decimals": 0},
         "action_window": [
           0.0,
           3.0
         ],
-        "max_session_delta": [
-          0.0,
-          30.0
-        ]
+        "max_session_delta": {"minimum": 1.0, "maximum": 30.0, "decimals": 0}
       },
       "runtime": {
         "sample_period_s": 1.0,

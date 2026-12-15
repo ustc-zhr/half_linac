@@ -98,6 +98,7 @@ class ShadowActuator:
     command_resolution: float | None = None
     cyclic_period: float | None = None
     command_basis: str = "readback"
+    readback_confirmations: int = 1
 
 
 def effective_actuator_limit(
