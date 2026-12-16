@@ -267,12 +267,14 @@ to an unconstrained recommendation or certifying the whole domain infeasible.
 ### Experimental query weights
 
 In **Continuous BAX → Query strategy**, **A · Original** (default) maximizes
-raw information gain. **D · ICT + fewer repeats** sets
-`feasibility_weight_floor=0.15` and `penalize_repeats=True` in `Config`.
-With ICT off, D only discourages repeated queries. With ICT enabled,
-exploratory points may still fall below the limits. The strategy is independent
-of the scan protocol. Resuming a run uses the archived settings. Clearing a run
-resets the selector to A. Offline experiments can enable either option separately.
+raw information gain. **D · ICT weight floor 15%** and **E · ICT weight floor 1%**
+set `feasibility_weight_floor` to 0.15 and 0.01 respectively. Both set
+`penalize_repeats=True`. E gives less weight to exploratory points with a low
+probability of meeting the enabled ICT limits. Both strategies can still query
+points below those limits. With ICT off, both only discourage repeated queries.
+The strategy is independent of the scan protocol. Resuming a run uses the
+archived settings. Clearing a run resets the selector to A. Offline experiments
+can enable charge weighting and repeat penalties separately.
 
 ```text
 score = EIG * (floor + (1 - floor) * P_joint) / (1 + repeats)

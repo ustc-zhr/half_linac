@@ -25,7 +25,8 @@ from .multipoint_noise import validate_noise_calibration
 
 QUERY_STRATEGIES = {
     'A': ('A · Original', 1., False),
-    'D': ('D · ICT + fewer repeats', .15, True),
+    'D': ('D · ICT weight floor 15%', .15, True),
+    'E': ('E · ICT weight floor 1%', .01, True),
 }
 
 
@@ -167,8 +168,9 @@ class MultipointPage(QWidget):
         for key, preset in QUERY_STRATEGIES.items():
             self.query_strategy.addItem(preset[0], key)
         self.query_strategy.setToolTip(
-            'A ranks points by information gain. D favors points likely to meet enabled ICT limits '
-            'and discourages repeats of the same currents and K1. Final verification stays the same.')
+            'A ranks points by information gain. D and E discourage repeated currents and K1. '
+            'E gives less weight than D to points unlikely to meet enabled ICT limits. '
+            'The floor affects exploration only. Final verification stays the same.')
         for row, (label, control) in enumerate((('Posterior', self.model), ('Target', self.target),
                 ('Point budget', self.budget), ('Seed', self.seed), ('Protocol', self.protocol),
                 ('Query strategy', self.query_strategy), ('Width noise', self.noise))):
@@ -264,12 +266,12 @@ class MultipointPage(QWidget):
         strategy = self.query_strategy.currentData()
         guidance = ''
         if self.ict1_enabled.isChecked():
-            if strategy == 'D':
+            if strategy in ('D', 'E'):
                 channels = 'ICT1 and ICT2' if self.ict2_enabled.isChecked() else 'ICT1'
-                guidance = f'D favors points likely to meet {channels} limits and discourages repeats. '
+                guidance = f'{strategy} favors points likely to meet {channels} limits and discourages repeats. '
             guidance += 'Recommendations must meet ICT limits. Exploratory points may fall below them. '
-        elif strategy == 'D':
-            guidance = 'ICT constraints are off. D only discourages repeats of the same currents and K1. '
+        elif strategy in ('D', 'E'):
+            guidance = f'ICT constraints are off. {strategy} only discourages repeats of the same currents and K1. '
         self.note.setText(('Resume uses frozen archived settings. ' if self.saved else '') +
             f'Continuous current / K1 queries · {scan}. {guidance}'
             'At least 3 frames per point. Timed frames are not guaranteed independent.')

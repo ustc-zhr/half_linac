@@ -101,6 +101,12 @@ class ContinuousPageTests(unittest.TestCase):
         self.assertFalse(f.fixture.writes)
 
     def test_query_strategy_d_passes_weights_and_describes_enabled_monitors(self):
+        self.check_weighted_strategy('D', .15)
+
+    def test_query_strategy_e_passes_weights_and_describes_enabled_monitors(self):
+        self.check_weighted_strategy('E', .01)
+
+    def check_weighted_strategy(self, key, floor):
         self.real_dialog()
         f = self.fixture()
         frames = self.page.raw_frame_policy
@@ -108,9 +114,10 @@ class ContinuousPageTests(unittest.TestCase):
         frames.setCurrentIndex(frames.findData('none'))
         strategy = self.page.query_strategy
         self.assertEqual(strategy.currentData(), 'A')
-        self.assertEqual(strategy.count(), 2)
-        strategy.setCurrentIndex(strategy.findData('D'))
-        self.assertIn('only discourages repeats', self.page.note.text())
+        self.assertEqual(strategy.count(), 3)
+        strategy.setCurrentIndex(strategy.findData(key))
+        self.assertIn(f'{floor:.0%}', strategy.currentText())
+        self.assertIn(f'{key} only discourages repeats', self.page.note.text())
         self.page.ict1_enabled.setChecked(True)
         self.assertIn('ICT1 limits', self.page.note.text())
         self.page.ict2_enabled.setChecked(True)
@@ -126,7 +133,7 @@ class ContinuousPageTests(unittest.TestCase):
         options = launch.call_args.args[0].arguments
         self.assertEqual(options['raw_frame_policy'], 'none')
         settings = options['numerical']
-        self.assertEqual(settings.feasibility_weight_floor, .15)
+        self.assertEqual(settings.feasibility_weight_floor, floor)
         self.assertTrue(settings.penalize_repeats)
         self.assertEqual(settings.minimum_feasibility_probability, .95)
         self.assertEqual(settings.scan_backend, 'fixed')
@@ -146,9 +153,9 @@ class ContinuousPageTests(unittest.TestCase):
         self.page.open_archive(workflow.path)
         self.assertEqual(frames.currentData(), 'none')
         self.assertFalse(frames.isEnabled())
-        self.assertEqual(strategy.currentData(), 'D')
+        self.assertEqual(strategy.currentData(), key)
         self.assertFalse(strategy.isEnabled())
-        self.assertIn('D · ICT', self.page.summary.text())
+        self.assertIn(strategy.currentText(), self.page.summary.text())
         with patch.object(self.page, 'launch') as launch:
             self.dialog.start_button.click()
         self.assertTrue(launch.call_args.args[0].resume)
@@ -165,7 +172,7 @@ class ContinuousPageTests(unittest.TestCase):
             self.pump(lambda: not self.dialog.busy())
         self.assertEqual(self.page.saved['status'], 'completed', self.page.error)
         core_config = self.page.saved['core']['config']
-        self.assertEqual(core_config['feasibility_weight_floor'], .15)
+        self.assertEqual(core_config['feasibility_weight_floor'], floor)
         self.assertTrue(core_config['penalize_repeats'])
         self.assertEqual(set(self.page.workflow.core.charge_limits), {'ict1', 'ict2'})
         self.assertFalse(list(workflow.run_dir.rglob('*.npz')))
@@ -190,7 +197,7 @@ class ContinuousPageTests(unittest.TestCase):
         self.assertIn('0.3', strategy.currentText())
         self.assertFalse(strategy.isEnabled())
         self.page.clear_button.click()
-        self.assertEqual(strategy.count(), 2)
+        self.assertEqual(strategy.count(), 3)
         strategy.setCurrentIndex(strategy.findData('D'))
         self.page.restore_query_strategy({'model_mode': 'ordinary'})
         self.assertEqual(strategy.currentData(), 'A')

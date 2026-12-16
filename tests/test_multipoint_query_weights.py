@@ -25,16 +25,18 @@ class QueryWeightTests(unittest.TestCase):
     def test_weights_use_current_for_charge_and_all_coordinates_for_repeats(self):
         for dual in (True, False):
             core = core_with_data(dual)
-            core.config = replace(core.config, feasibility_weight_floor=.15, penalize_repeats=True)
             queries = np.array([[.3, 0.], [.3, .25], [.9, 0.], [.3, 1.e-8]])
             history = np.repeat(queries[:1], 2, axis=0)
-            weight, joint, counts = core._query_weights(queries, history)
             probabilities, _ = feasibility(core._fit(), core.charge_limits, queries[:, :-1])
-            np.testing.assert_allclose(joint, np.prod(list(probabilities.values()), axis=0))
-            np.testing.assert_array_equal(counts, [2, 0, 0, 2])
-            np.testing.assert_allclose(weight, (.15+.85*joint)/[3, 1, 1, 3])
-            self.assertGreater(weight[1], weight[2])
-            self.assertGreaterEqual(weight[2], .15)
+            for floor in (.15, .01):
+                with self.subTest(dual=dual, floor=floor):
+                    core.config = replace(core.config, feasibility_weight_floor=floor, penalize_repeats=True)
+                    weight, joint, counts = core._query_weights(queries, history)
+                    np.testing.assert_allclose(joint, np.prod(list(probabilities.values()), axis=0))
+                    np.testing.assert_array_equal(counts, [2, 0, 0, 2])
+                    np.testing.assert_allclose(weight, (floor+(1-floor)*joint)/[3, 1, 1, 3])
+                    self.assertGreater(weight[1], weight[2])
+                    self.assertGreaterEqual(weight[2], floor)
 
     def test_ranking_changes_but_eig_and_stopping_threshold_stay_unweighted(self):
         core = core_with_data()
