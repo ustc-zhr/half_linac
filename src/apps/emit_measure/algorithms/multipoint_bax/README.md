@@ -145,6 +145,27 @@ retain `legacy_fraction` and cannot silently opt into the new policy on reload.
 Version v11 adds optional independent recommendation review. Versions v2–v10
 keep review disabled; enabling it in an older checkpoint is rejected.
 
+## Continuous recommendation search
+
+At recommendation time the global design, baseline (when supplied) and
+previous posterior minima keep their original local starts. A second search
+compares all distinct currents from successful width observations and refines
+up to `local_starts` eligible historical currents. Different K1 observations
+at the same current still train the GP. Failed images alone cannot supply a
+historical candidate, though their charge readings can still train the ICT GPs.
+
+Both searches use the same posterior draws, minimum valid fraction and joint
+ICT probability threshold. The lower eligible conditional mean wins, with
+ties going to the original search. A failed local solve cannot discard the
+best feasible starting point. This adds computation without extra measurements
+or changes to acquisition. Recomputing a recommendation from an older
+checkpoint can therefore change the selected current.
+
+`Recommendation.diagnostics` records the selected source, first measurement ID
+for a historical match, and candidate counts, eligible counts, local solver
+results and best pre-review score for each search. Solver convergence and
+candidate eligibility are separate checks.
+
 ## Independent recommendation review
 
 `recommendation_review_samples=0` retains the existing recommendation rule.
@@ -295,8 +316,9 @@ Run the paired synthetic comparison in a new output directory from the repo root
 python3 scripts/ablate_emit_multipoint_queries.py --output runs/multipoint-bax/query_weights --budget 120 --seeds 4
 ```
 
-Arms A/B/C/D run the original policy, charge weighting, repeat penalty and
-both changes respectively. Each synthetic 3D case uses the same seed and
+The default arms A/B/C/D run the original policy, charge weighting, repeat
+penalty and both changes respectively. E uses a 1% floor and the same repeat
+penalty. Each synthetic 3D case uses the same seed and
 noise streams across arms. The budget covers baseline (21), search (78 at
 the default budget, including initialization) and verification (21).
 `first_improved_check` uses evaluator-only noiseless checks every 20 search
@@ -305,6 +327,23 @@ verification result. The synthetic charge window means, reduced numerical
 settings and analytic beam are for algorithm comparisons only.
 Initial and active exploratory queries can be below the threshold: these are
 optimization constraints, not a safe-exploration guarantee or a machine interlock.
+
+To check final ICT calibration on separate boundary seeds, run
+
+```sh
+python3 scripts/ablate_emit_multipoint_queries.py --output runs/multipoint-bax/boundary95 \
+  --cases boundary --arms E --seed-start 4250 --seeds 32 --minimum-probability .95
+```
+
+The `calibration` section in `summary.json` groups results by case and arm.
+It compares mean predicted joint probability with the fraction of selected
+currents whose two noiseless charges pass. It reports a 95% Wilson interval
+for this fraction and a separate breakdown for probabilities in [0.95, 0.96).
+Missing recommendations are counted separately. False accepts and rejects
+compare noisy scan means with noiseless charges, independent of emittance
+improvement. Repeat with the same seeds, a new output path and
+`--minimum-probability .99` to check the cost of a stricter recommendation
+threshold. These synthetic frequencies do not calibrate machine operation.
 
 See [experiment implementation status](../../../../../docs/apps/EMIT_MULTIPOINT_BAX_EXPERIMENT.md).
 

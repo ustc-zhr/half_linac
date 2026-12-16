@@ -11,7 +11,7 @@ from .charge import ChargeBaseline, CurrentGaussianProcess, feasibility, query_c
 from .initialization import initial_coordinate
 from .model import GaussianProcess
 from .physics_prior import FrozenTransportPrior, FrozenSimulationPrior, PhysicsMeanGaussianProcess, load_physics_prior
-from .search import search_minimum, support_subset
+from .search import refine_candidates, search_minimum, support_subset
 from .types import Config, Domain, Observation, Recommendation, Suggestion, charge_values, fingerprint, seed_for
 
 
@@ -129,11 +129,12 @@ class MultipointBAX:
         arrays = {p: gp.sample_paths(count, features, seed_for(seed, p)) for p, gp in self._fit().items()}
         return [{p: arrays[p][i] for p in arrays} for i in range(count)]
 
-    def _search(self, function, dimension, seed, *, multiplier=1, extras=(), value_gradient=None, constraints=None):
+    def _search(self, function, dimension, seed, *, multiplier=1, extras=(), value_gradient=None, constraints=None,
+                diagnostics=None):
         c = self.config
         return search_minimum(function, dimension, seed=seed, points=c.search_points*multiplier,
                               starts=c.local_starts*multiplier, iterations=c.local_iterations, extras=extras,
-                              value_gradient=value_gradient, constraints=constraints)
+                              value_gradient=value_gradient, constraints=constraints, diagnostics=diagnostics)
 
     def _information(self, seed, multiplier):
         paths = self._paths(seed, self.config.posterior_samples*multiplier)
@@ -253,6 +254,48 @@ class MultipointBAX:
         self._last_suggestion = Suggestion(status, diagnostics={"attempts": diagnostics})
         return copy.deepcopy(self._last_suggestion)
 
+    def _recommendation_search(self, statistics, constraints, seed):
+        # Keep the original global and posterior starts. Repeated K1 scans at
+        # the same current contribute to the GP but need only one comparison.
+        history = {}
+        for obs in self.observations:
+            u = self.domain.normalize(obs.current_a, obs.k1)[:-1]
+            history.setdefault(tuple(u), obs.measurement_id)
+
+        def history_objective(currents):
+            # Bound the width GP's scan-by-training matrix for long archives.
+            if len(currents) <= 64:
+                return statistics(currents)[0]
+            return np.concatenate([statistics(currents[i:i+64])[0] for i in range(0, len(currents), 64)])
+
+        global_info, history_info = {}, {}
+        current, score, _ = self._search(lambda u: statistics(u)[0], self.domain.dimension, seed,
+                                         extras=self._current_starts(), constraints=constraints,
+                                         diagnostics=global_info)
+        # Give eligible history its own starts so it cannot displace a better
+        # solution reached by the original continuous search.
+        other, other_score, _ = refine_candidates(
+            history_objective, np.asarray(list(history)), self.config.local_starts, self.config.local_iterations,
+            constraints=constraints, diagnostics=history_info, feasible_starts_only=True)
+        diagnostics = dict(global_search=global_info, history_search=history_info, selected_source=None)
+        for info, value in ((global_info, score), (history_info, other_score)):
+            info['best_emittance_mm_mrad'] = float(value) if np.isfinite(value) else None
+        if other is not None and other_score < score:
+            current, score = other, other_score
+            source = 'history_local'
+        else:
+            source = 'global_search'
+        if current is not None:
+            if self._baseline_current is not None and np.array_equal(current, self._baseline_current):
+                source = 'baseline'
+            elif tuple(current) in history:
+                source = 'history'
+                diagnostics['measurement_id'] = history[tuple(current)]
+            elif any(np.array_equal(current, point) for point in self._previous_minima):
+                source = 'posterior'
+            diagnostics['selected_source'] = source
+        return current, score, diagnostics
+
     def recommend(self):
         if len(self.observations) < self.config.initial_queries:
             return Recommendation("insufficient_data")
@@ -271,10 +314,10 @@ class MultipointBAX:
             def constraints(u):
                 return (feasibility(self._fit(), self.charge_limits, u)[1]
                         -self.config.minimum_feasibility_probability)[:, None]
-        current, score, _ = self._search(lambda u: statistics(u)[0], self.domain.dimension, seed,
-                                        extras=self._current_starts(), constraints=constraints)
+        current, score, diagnostics = self._recommendation_search(statistics, constraints, seed)
         if current is None:
-            return Recommendation("no_feasible_recommendation" if self.charge_limits else "no_valid_recommendation")
+            return Recommendation("no_feasible_recommendation" if self.charge_limits else "no_valid_recommendation",
+                                  diagnostics=diagnostics)
         _, fraction, values = statistics(current)
         finite = values[:, 0][np.isfinite(values[:, 0])]
         physical, _ = self.domain.physical(np.r_[current, .5])
@@ -300,10 +343,11 @@ class MultipointBAX:
                           passed=reviewed_fraction >= self.config.minimum_valid_fraction)
             if not review['passed']:
                 return Recommendation("recommendation_review_failed", valid_fraction=reviewed_fraction,
-                                      charge_feasibility=charge, joint_charge_feasibility=joint_charge, review=review)
+                                      charge_feasibility=charge, joint_charge_feasibility=joint_charge, review=review,
+                                      diagnostics=diagnostics)
             score, fraction = review['emittance_mm_mrad'], [reviewed_fraction]
         return Recommendation("predicted", physical, float(score), tuple(map(float, np.quantile(finite, [.025, .975]))), float(fraction[0]),
-                              charge, joint_charge, review)
+                              charge, joint_charge, review, diagnostics)
 
     def to_checkpoint(self):
         parameters = None if not self.observations else {p: gp.parameters.tolist() for p, gp in self._fit().items()}

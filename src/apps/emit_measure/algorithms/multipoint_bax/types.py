@@ -1,7 +1,7 @@
 """Coordinate-based contracts for offline Multipoint-BAX (no machine I/O)."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 import math
@@ -227,6 +227,8 @@ class Recommendation:
     charge_feasibility: dict[str, float] | None = None
     joint_charge_feasibility: float | None = None
     review: dict | None = None
+    # A different set of warm starts may give the same numerical recommendation.
+    diagnostics: dict | None = field(default=None, compare=False)
 
 
 def charge_values(charges, errors):

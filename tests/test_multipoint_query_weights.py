@@ -10,7 +10,7 @@ from tests.test_multipoint_bax import setup, populate
 from tests.test_multipoint_bax_charge import core_with_data
 from half_linac.src.apps.emit_measure.algorithms.multipoint_bax import Config, MultipointBAX
 from half_linac.src.apps.emit_measure.algorithms.multipoint_bax.charge import ChargeBaseline, feasibility
-from scripts.ablate_emit_multipoint_queries import ARMS, run_case, summarize
+from scripts.ablate_emit_multipoint_queries import ARMS, calibration, run_case, summarize, terminal_charge
 
 
 class QueryWeightTests(unittest.TestCase):
@@ -103,13 +103,34 @@ class QueryWeightTests(unittest.TestCase):
         self.assertEqual((a.status, a.current_a, a.k1, a.eig_nats), (b.status, b.current_a, b.k1, b.eig_nats))
 
     def test_offline_arms_pair_initialization_and_reserve_verification(self):
+        self.assertEqual(ARMS['E'], (.01, True))
         runs = [run_case('interior', 0, arm, 53) for arm in ARMS]
         for run in runs:
             self.assertEqual(run['records'][:10], runs[0]['records'][:10])
             self.assertEqual(run['baseline_charge'], runs[0]['baseline_charge'])
             self.assertEqual(run['metrics']['search_points'], 11)
             self.assertIsNotNone(run['metrics']['verified'])
+            self.assertEqual(run['metrics']['terminal_charge']['probability'],
+                             run['recommendation']['joint_charge_feasibility'])
             json.dumps(run, allow_nan=False)
+
+    def test_calibration_distinguishes_latent_charge_from_noisy_verification(self):
+        def score(current, p, ict1):
+            rec = Mock(current_a=current, joint_charge_feasibility=p)
+            return dict(terminal_charge=terminal_charge(rec, {'ict1': ict1, 'ict2': .40}))
+
+        result = calibration([score((0., .5, .5), .95, .42), score((.5, .5, .5), .955, .40),
+                              score((.5, .5, .5), .96, .42), score(None, None, None)])
+        self.assertEqual(result['no_recommendation'], 1)
+        self.assertEqual(result['all_recommendations']['n'], 3)
+        near = result['probability_95_to_96_pct']
+        self.assertEqual(near['n'], 2)
+        self.assertAlmostEqual(near['mean_probability'], .9525)
+        self.assertEqual(near['true_rate'], .5)
+        self.assertEqual(near['false_accepts'], 1)
+        self.assertEqual(near['false_rejects'], 1)
+        self.assertIsNone(calibration([])['all_recommendations']['true_rate_wilson95'])
+        json.dumps(result, allow_nan=False)
 
     def test_summary_includes_failed_runs_but_does_not_impute_their_emittance(self):
         row = dict(arm='A', search_points=10, passed=4, repeats=1, baseline=2.,
