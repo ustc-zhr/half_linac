@@ -291,22 +291,46 @@ def _check_startup_shutdown(window) -> None:
                     dialog.cancel_button.click()
                     wait_until(lambda: not dialog.busy, "cancellation")
     dialog.close()
-    if dialog.fct_monitor is not None:
-        raise AssertionError("Closing the workflow window must stop its FCT monitor.")
+    if dialog.monitors:
+        raise AssertionError("Closing the workflow window must stop all signal monitors.")
 
     window._apply_runtime_selection("half", "real")
-    window.startup_shutdown_button.click()
-    real_dialog = window.startup_shutdown_window
-    if real_dialog is None:
-        raise AssertionError("HALF real launcher did not show workflow previews.")
-    with patch("half_linac.src.apps.startup_shutdown.window.FctMonitor.run", return_value=None):
+    from half_linac.src.apps.startup_shutdown.profile_runtime import load_runtime
+    from half_linac.src.apps.startup_shutdown.workflow import Sample
+
+    with patch("half_linac.src.apps.startup_shutdown.window.EpicsMachineIO") as epics_io:
+        runtime = load_runtime("half", "real")
+        readings = {runtime.voltage_set: 50, runtime.voltage_readback: 49.5,
+                    runtime.timing: 1, runtime.fct: 0}
+
+        def sample(name):
+            if readings[name] is None:
+                raise RuntimeError("Disconnected")
+            return Sample(readings[name], time.time())
+
+        epics_io.return_value.sample.side_effect = sample
+        window.startup_shutdown_button.click()
+        real_dialog = window.startup_shutdown_window
+        if real_dialog is None:
+            raise AssertionError("HALF real launcher did not show workflow previews.")
+        wait_until(lambda: real_dialog.gun_label.text() == "Set 50 · Readback 49.5"
+                   and real_dialog.timing_label.text() == "1", "read-only gun signals")
         for action in (STARTUP, SHUTDOWN):
             real_dialog.workflow_buttons[action].click()
+            reason = "disabled pending commissioning" if action == STARTUP else "gun_hv_on_command"
             if (real_dialog.run_button.isEnabled() or real_dialog.busy
                     or real_dialog.step_stack.currentWidget() is not real_dialog.step_pages[action]
-                    or "disabled pending commissioning" not in real_dialog.message.text()):
+                    or reason not in real_dialog.message.text()):
                 raise AssertionError(f"The real {action} preview did not keep writes disabled.")
+        readings[runtime.voltage_readback] = None
+        readings[runtime.timing] = 0
+        wait_until(lambda: real_dialog.gun_label.text() == "Set 50 · Readback Unavailable"
+                   and real_dialog.timing_label.text() == "0", "independent signal updates")
+        readings[runtime.voltage_readback] = 0
+        wait_until(lambda: real_dialog.gun_label.text() == "Set 50 · Readback 0", "readback recovery")
         real_dialog.close()
+        epics_io.return_value.put.assert_not_called()
+        epics_io.return_value.write.assert_not_called()
 
 
 def _run_child(app_name: str) -> None:

@@ -230,9 +230,10 @@ class WorkflowTests(unittest.TestCase):
 
     def test_real_is_fail_closed_and_only_half_is_supported(self):
         runtime = load_runtime("half", "real")
-        for action in (STARTUP, SHUTDOWN):
-            with self.assertRaisesRegex(MachineProfileError, "disabled pending commissioning"):
-                runtime.plan(action)
+        with self.assertRaisesRegex(MachineProfileError, "disabled pending commissioning"):
+            runtime.plan(STARTUP)
+        with self.assertRaisesRegex(MachineProfileError, "gun_hv_on_command"):
+            runtime.plan(SHUTDOWN)
         with self.assertRaises(MachineProfileError):
             load_runtime("irfel", "real")
         self.assertEqual(runtime.timing, "IN:TM:EGun:enable:bo")
@@ -244,9 +245,8 @@ class WorkflowTests(unittest.TestCase):
         runtime = load_runtime("half", "real")
         profile = runtime.context.profile
         settings = dict(profile.workflows[APP_NAME])
-        settings["write_control"] = {"real": "allowed", "vm": "blocked"}
         settings["real"] = {
-            "shutdown_enabled": True, "gun_hv_on_command": 1, "gun_hv_on_readback": 1,
+            **settings["real"], "gun_hv_on_command": 1, "gun_hv_on_readback": 1,
             "timing_on_command": 1, "hv_timeout_s": 10,
             "zero": {"tolerance": 0.05, "stable": 1, "timeout": 30},
         }

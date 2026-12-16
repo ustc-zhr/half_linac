@@ -54,21 +54,33 @@ STEP_NOTES = {
 }
 
 
-class FctMonitor(QThread):
+class SignalMonitor(QThread):
     observation = pyqtSignal(object)
 
-    def __init__(self, runtime, simulator, parent):
+    def __init__(self, runtime, simulator, key, parent):
         super().__init__(parent)
         self.runtime = runtime
         self.simulator = simulator
+        self.key = key
         self.stop = Event()
 
     def run(self):
         io = None
         try:
             io = self.simulator if self.runtime.simulated else EpicsMachineIO()
+            name = getattr(self.runtime, self.key)
             while not self.stop.is_set():
-                self.observation.emit(sample_fct(io, self.runtime.fct))
+                try:
+                    if self.key == "fct":
+                        payload = sample_fct(io, name)
+                    else:
+                        value = io.sample(name).value
+                        if self.key == "timing" and value not in (0, 1):
+                            raise ValueError(f"Unexpected timing command: {value}")
+                        payload = {"value": value}
+                except Exception as exc:
+                    payload = {"error": str(exc) or type(exc).__name__}
+                self.observation.emit(payload)
                 self.stop.wait(0.5)
         except Exception as exc:
             self.observation.emit({"error": str(exc)})
@@ -133,7 +145,8 @@ class StartupShutdownWindow(QDialog):
         super().__init__(parent)
         self.runtime = runtime
         self.worker = None
-        self.fct_monitor = None
+        self.monitors = {}
+        self.gun_values = {}
         self.fct_observation = None
         self.pending_gate = None
         self.pending_step = None
@@ -261,7 +274,7 @@ class StartupShutdownWindow(QDialog):
         signals.setSpacing(12)
         for name, title, value in (
             ("gun", "Electron Gun HV", "Set — · Readback —"),
-            ("timing", "Gun Timing", "Actual state unknown"),
+            ("timing", "Gun Timing Command", "—"),
         ):
             panel = QWidget(signals_panel)
             column = QVBoxLayout(panel)
@@ -400,7 +413,7 @@ class StartupShutdownWindow(QDialog):
         self.action = action
         self.workflow_buttons[action].setChecked(True)
         self.step_stack.setCurrentWidget(self.step_pages[action])
-        self._sync_fct_monitor()
+        self._sync_monitors()
         self.run_button.setText(ACTIONS[action][1])
         self.run_button.setEnabled(action in self.plans)
         self.run_button.setToolTip(self.blocked.get(action, ""))
@@ -410,29 +423,63 @@ class StartupShutdownWindow(QDialog):
         self.message.setText(text)
         self._set_tone(self.message, tone)
 
-    def _sync_fct_monitor(self):
-        if not self.isVisible() or self.action != SHUTDOWN:
-            self._stop_fct_monitor()
-        elif self.fct_monitor is None:
-            self.fct_observation = None
-            self._refresh_fct_label()
-            monitor = FctMonitor(self.runtime, self.simulator, self)
+    def _sync_monitors(self):
+        if not self.isVisible():
+            return
+        keys = ["voltage_set", "voltage_readback", "timing"]
+        if self.action == SHUTDOWN:
+            keys.append("fct")
+        else:
+            self._stop_monitors(["fct"])
+        for key in keys:
+            if key in self.monitors:
+                continue
+            if key == "fct":
+                self.fct_observation = None
+                self._refresh_fct_label()
+            else:
+                self.gun_values.pop(key, None)
+                self._refresh_gun_labels()
+            monitor = SignalMonitor(self.runtime, self.simulator, key, self)
             monitor.observation.connect(
-                lambda payload: self._on_fct_observation(monitor, payload))
-            self.fct_monitor = monitor
+                lambda payload, source=monitor: self._on_observation(source, payload))
+            self.monitors[key] = monitor
             monitor.start()
 
-    def _stop_fct_monitor(self):
-        monitor, self.fct_monitor = self.fct_monitor, None
-        if monitor is not None:
+    def _stop_monitors(self, keys):
+        monitors = [self.monitors.pop(key) for key in list(keys) if key in self.monitors]
+        for monitor in monitors:
             monitor.stop.set()
+        for monitor in monitors:
             monitor.wait()
             monitor.deleteLater()
 
-    def _on_fct_observation(self, monitor, payload):
-        if monitor is self.fct_monitor:
+    def _on_observation(self, monitor, payload):
+        if self.monitors.get(monitor.key) is not monitor:
+            return
+        if monitor.key == "fct":
             self.fct_observation = payload
             self._refresh_fct_label()
+        else:
+            self.gun_values[monitor.key] = payload
+            self._refresh_gun_labels()
+
+    def _refresh_gun_labels(self):
+        def display(key):
+            sample = self.gun_values.get(key)
+            if sample is None:
+                return "—"
+            if "error" in sample:
+                return "Unavailable"
+            return f"{sample['value']:g}"
+
+        self.gun_label.setText(f"Set {display('voltage_set')} · Readback {display('voltage_readback')}")
+        self.timing_label.setText(display("timing"))
+        for label, keys in ((self.gun_label, ("voltage_set", "voltage_readback")),
+                            (self.timing_label, ("timing",))):
+            errors = [self.gun_values[k]["error"] for k in keys if "error" in self.gun_values.get(k, {})]
+            label.setToolTip("\n".join(errors))
+            self._set_tone(label, "warning" if errors else "neutral")
 
     def _refresh_fct_label(self):
         payload = self.fct_observation
@@ -456,10 +503,10 @@ class StartupShutdownWindow(QDialog):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._sync_fct_monitor()
+        self._sync_monitors()
 
     def hideEvent(self, event):
-        self._stop_fct_monitor()
+        self._stop_monitors(self.monitors)
         super().hideEvent(event)
 
     def _restore_footer(self):
@@ -532,10 +579,6 @@ class StartupShutdownWindow(QDialog):
             self._show_step(key, *payload)
         elif kind == "detail":
             self._show_step(key, "Running", payload)
-        elif key == "voltage":
-            self.gun_label.setText(payload)
-        elif key == "timing":
-            self.timing_label.setText(payload)
 
     def _show_step(self, step, state, detail):
         row, state_label, detail_label = self.step_rows[step]

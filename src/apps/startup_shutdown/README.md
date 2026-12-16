@@ -5,6 +5,10 @@ in the HALF Control Room. Select **Startup** or **Shutdown** to preview the step
 Use the execution button at the bottom to begin. The VM backend rehearses both
 workflows in memory. The real backend shows its commissioning status.
 
+Both tabs continuously display the electron gun HV setpoint, voltage readback
+and raw timing command (0 or 1), even when execution is disabled. The command
+is not an independent timing status. Unavailable signals retry independently.
+
 **Copy Log Path** copies the path to the run's command, readback and confirmation
 record under `runtime/half/<backend>/runs/<run>/events.jsonl`.
 
@@ -29,9 +33,9 @@ power supplies may continue towards their last commanded current.
 
 ## Real commissioning
 
-The HALF `apps/startup_shutdown.json` profile ships with real writes and both
-directions disabled. Confirm the following through the site's single-step
-acceptance procedure before enabling either direction.
+The HALF `apps/startup_shutdown.json` profile allows real shutdown and keeps
+startup disabled. Null settings prevent execution until the corresponding
+site values have been verified and filled in.
 
 - Set `gun_hv_on_command`, `gun_hv_on_readback` and `timing_on_command` in
   the `real` object to the verified binary values. The electron gun timing

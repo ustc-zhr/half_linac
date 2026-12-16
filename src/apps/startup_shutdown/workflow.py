@@ -221,7 +221,6 @@ class Workflow:
         self.io.check_write(self.runtime.timing)
         value = self.plan.timing_on if enabled else 1 - self.plan.timing_on
         self._put(self.runtime.timing, value)
-        self.update("telemetry", "timing", f"{'ON' if enabled else 'OFF'} command sent · actual state unknown")
 
     def _check_hv_on(self):
         for switch in self.plan.switches:
@@ -284,17 +283,13 @@ class Workflow:
         self.record({"event": "command_acknowledged", **event})
 
     def _sample_voltage(self):
-        values = []
         for name in (self.runtime.voltage_set, self.runtime.voltage_readback):
             self.control.check()
             try:
                 value = self.io.sample(name).value
-                values.append(f"{value:g}")
                 self.record({"event": "voltage", "step": self.step, "pv": name, "value": value})
             except (RuntimeError, ValueError) as exc:
-                values.append("unknown")
                 self.record({"event": "voltage_unavailable", "step": self.step, "pv": name, "detail": str(exc)})
-        self.update("telemetry", "voltage", f"Set {values[0]} · Readback {values[1]}")
 
     def _cycle_magnets(self):
         with self._lock(f"{self.runtime.context.control_backend.name}_magnet_cycle"):
