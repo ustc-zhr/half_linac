@@ -532,6 +532,7 @@ class OptimizationDialog(QDialog):
         settings_layout.setContentsMargins(0, 0, 0, 0)
         settings_layout.setSpacing(10)
         self.variables = QTableWidget(0, 5, self.settings)
+        self.variables.setObjectName('optVariables')
         self.variables.setHorizontalHeaderLabels(['Use', 'Element', 'Initial', 'Lower', 'Upper'])
         self.variables.verticalHeader().hide()
         self.variables.verticalHeader().setMinimumSectionSize(24)
@@ -599,27 +600,6 @@ class OptimizationDialog(QDialog):
         variable_actions.addWidget(self.read_button)
         variable_layout.addLayout(variable_actions)
         variable_layout.addWidget(self.variables)
-        offset_layout = QGridLayout()
-        offset_layout.setHorizontalSpacing(10)
-        offset_layout.setVerticalSpacing(4)
-        self.lower_offset = QDoubleSpinBox(self.settings)
-        self.upper_offset = QDoubleSpinBox(self.settings)
-        for column, (label, spin) in enumerate((('Below initial (A)', self.lower_offset), ('Above initial (A)', self.upper_offset))):
-            spin.setRange(0, 1e6)
-            spin.setDecimals(3)
-            spin.setToolTip('Offset from the displayed initial current for each checked variable.')
-            spin.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-            spin.setFixedHeight(32)
-            caption = QLabel(label, self.settings)
-            caption.setProperty('role', 'caption')
-            offset_layout.addWidget(caption, 0, column)
-            offset_layout.addWidget(spin, 1, column)
-            offset_layout.setColumnStretch(column, 1)
-        self.range_button = QPushButton('Set Bounds', self.settings)
-        self.range_button.setToolTip('Fill checked rows with Initial − Below and Initial + Above. No device writes.')
-        self.range_button.clicked.connect(self.set_relative_bounds)
-        offset_layout.addWidget(self.range_button, 1, 2)
-        variable_layout.addLayout(offset_layout)
         settings_layout.addWidget(self.variable_panel)
         self.setup_heading = QLabel('Search settings', self.settings)
         self.setup_heading.setProperty('role', 'cardTitle')
@@ -866,6 +846,8 @@ class OptimizationDialog(QDialog):
         self.tabs = QTabWidget(workspace)
         self.tabs.setObjectName('optModes')
         self.tabs.setMinimumWidth(350)
+        self.tabs.setElideMode(Qt.ElideNone)
+        self.tabs.setUsesScrollButtons(True)
         workspace.setStretchFactor(0, 0)
         workspace.setStretchFactor(1, 1)
         workspace.setSizes([440, 730])
@@ -1069,7 +1051,9 @@ class OptimizationDialog(QDialog):
             QDialog#emitOptimization QSplitter::handle:vertical {{ background: {palette['panel_border']}; }}
             QDialog#emitOptimization QSplitter::handle:hover {{ background: {palette['input_border']}; }}
             QTabWidget#optModes::pane {{ background: {palette['panel_bg']}; border: none; }}
-            QTabWidget#optModes QTabBar::tab {{ min-width: 0; padding: 8px 3px; margin-right: 2px; }}
+            /* Qt measures tabs with the tab bar's font. Match the tab label font. */
+            QTabWidget#optModes QTabBar {{ font-size: 12px; font-weight: 700; }}
+            QTabWidget#optModes QTabBar::tab {{ min-width: 0; padding: 8px 9px; margin-right: 3px; }}
             QTabWidget#optModes QTabBar::tab:selected {{
                 color: {accent}; border-top: 2px solid {accent}; background: {palette['panel_bg']};
             }}
@@ -1118,6 +1102,20 @@ class OptimizationDialog(QDialog):
             QDialog#emitOptimization QTableWidget {{ font-size: 12px; }}
             QDialog#emitOptimization QTableWidget::item {{ padding: 2px 4px; }}
             QDialog#emitOptimization QTableWidget::item:disabled {{ color: {palette['muted_fg']}; }}
+            QTableWidget#optVariables::indicator {{
+                width: 16px; height: 16px; margin-left: 7px;
+                border: 1px solid {palette['panel_border']}; border-radius: 8px;
+                background: {palette['input_bg']};
+            }}
+            QTableWidget#optVariables::indicator:checked {{
+                background: {accent}; border: 2px solid {palette['window_fg']};
+            }}
+            QTableWidget#optVariables::indicator:disabled {{
+                background: {palette['button_disabled_bg']};
+            }}
+            QTableWidget#optVariables::indicator:checked:disabled {{
+                background: {palette['button_disabled_fg']}; border-color: {palette['panel_border']};
+            }}
             QDialog#emitOptimization QHeaderView::section {{ padding: 5px 3px; font-size: 11px; }}
             QDialog#emitOptimization QProgressBar {{
                 min-height: 18px; max-height: 18px; font-size: 12px; border-radius: 6px;
@@ -1360,47 +1358,8 @@ class OptimizationDialog(QDialog):
         try:
             for name, value in values.items():
                 self.variables.item(self.variable_rows[name], 2).setText(f'{value:.6g}')
-                self.variables.item(self.variable_rows[name], 2).setData(Qt.UserRole, float(value))
         finally:
             self.variables.blockSignals(blocked)
-
-    def set_relative_bounds(self):
-        if self.busy() or self.fault:
-            return
-        try:
-            names = self.selected_names()
-            if not names:
-                raise ValueError('Select at least one variable first.')
-            below, above = self.lower_offset.value(), self.upper_offset.value()
-            if below + above <= 0:
-                raise ValueError('Enter a positive Below or Above offset in A.')
-            elements = {element.id: element for element in self.host.machine_profile.elements}
-            bounds = []
-            for name in names:
-                row = self.variable_rows[name]
-                current = self.variables.item(row, 2).data(Qt.UserRole)
-                if current is None or not math.isfinite(current):
-                    raise ValueError(f'{name}: use Read Currents before setting relative bounds.')
-                low, high = current - below, current + above
-                OptimizationVariable(name, low, high).validate()
-                limits = elements[name].limits.get('current_set')
-                if limits is not None:
-                    limit = LimitRange.from_mapping(limits)
-                    if not limit.contains(low) or not limit.contains(high):
-                        raise ValueError(f'{name}: requested current range exceeds machine range {limit.describe()}.')
-                bounds.append((row, low, high))
-        except ValueError as exc:
-            self.error(exc)
-            return
-        blocked = self.variables.blockSignals(True)
-        try:
-            for row, low, high in bounds:
-                self.variables.item(row, 3).setText(f'{low:.12g}')
-                self.variables.item(row, 4).setText(f'{high:.12g}')
-        finally:
-            self.variables.blockSignals(blocked)
-        self.settings_changed()
-        self.status.setText('Bounds set from displayed initial currents. Review Lower / Upper before starting.')
 
     def read_currents(self):
         if self.busy() or self.fault or self.host.machine_type != 'real':
@@ -1494,7 +1453,6 @@ class OptimizationDialog(QDialog):
             self.restore_button.setEnabled(bool(not busy and state and state.get("initial") and not page.read_only))
             self.open_run_button.setEnabled(not busy and not self.fault)
             self.read_button.setEnabled(not busy and not self.fault and self.host.machine_type == "real")
-            self.range_button.setEnabled(not busy and not self.fault)
             if self.host.machine_type != 'real' and not state:
                 self.status.setText('Unavailable in VM: solenoid current channels are not configured.')
             return
@@ -1504,7 +1462,6 @@ class OptimizationDialog(QDialog):
         self.start_button.setEnabled(not busy and not self.fault and self.host.machine_type == 'real')
         self.stop_button.setEnabled(bool(self.worker and self.worker.isRunning() and self.worker.action is None))
         self.read_button.setEnabled(not busy and not self.fault and self.host.machine_type == 'real' and bool(self.selected_names()))
-        self.range_button.setEnabled(not busy and not self.fault and bool(self.selected_names()))
         self.apply_button.setEnabled(not busy and not self.fault and bool(self.session and self.session.confirmed))
         self.restore_button.setEnabled(not busy and bool(self.session and self.session.initial is not None))
         self.open_run_button.setEnabled(not busy)

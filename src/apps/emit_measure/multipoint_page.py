@@ -271,7 +271,6 @@ class MultipointPage(QWidget):
         d.restore_button.setEnabled(bool(not busy and state and state['initial']))
         d.open_run_button.setEnabled(not busy and not d.fault and not recovery)
         d.read_button.setEnabled(editable and d.host.machine_type == 'real')
-        d.range_button.setEnabled(editable)
         if d.host.machine_type != 'real' and state is None:
             d.status.setText('Unavailable in VM: solenoid current channels are not configured.')
         if not busy and self.scan_needs_restart():

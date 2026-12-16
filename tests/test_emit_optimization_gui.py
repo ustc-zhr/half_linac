@@ -13,8 +13,9 @@ os.environ.setdefault('MPLCONFIGDIR', '/tmp/emit-optimization-test-mpl')
 from repo_bootstrap import ensure_repo_import_path
 ensure_repo_import_path(__file__)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/apps/emit_measure'))
-from PyQt5.QtGui import QWheelEvent
+from PyQt5.QtGui import QFont, QFontMetrics, QWheelEvent
 from PyQt5.QtCore import QPoint, QPointF, Qt, QThread, pyqtSignal, QTimer
+from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QTableWidget, QTableWidgetItem
 from half_linac.src.apps.emit_measure import main
 from half_linac.src.apps.emit_measure.measurement_service import ScanChargeMonitor
@@ -91,6 +92,9 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(self.dialog.selected_names(), [])
         self.assertEqual(self.dialog.variables.rowCount(), 5)
         self.assertTrue(all(not (self.dialog.variables.item(i, 0).flags() & Qt.ItemIsEnabled) for i in range(5)))
+        table = self.dialog.variables
+        QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=table.visualItemRect(table.item(0, 0)).center())
+        self.assertEqual(table.item(0, 0).checkState(), Qt.Unchecked)
         self.dialog.close()
         self.assertEqual(self.host.comboBox_4.currentText(), selected)
         main.epics.caput.assert_not_called()
@@ -129,7 +133,7 @@ class DialogTests(unittest.TestCase):
                     self.assertLess(rect(d.scroll_area).right(), rect(d.tabs).left())
                     self.assertLess(rect(d.tabs).bottom(), rect(d.status).top())
                     self.assertLess(rect(d.read_button).bottom(), rect(d.variables).top())
-                    self.assertLess(rect(d.variables).bottom(), rect(d.lower_offset).top())
+                    self.assertLess(rect(d.variables).bottom(), rect(d.setup_heading).top())
                     self.assertLess(rect(d.options_panel).bottom(), rect(settings).top())
                     self.assertEqual(d.variables.horizontalScrollBar().maximum(), 0)
                     self.assertEqual(d.variables.verticalScrollBar().maximum(), 0)
@@ -152,6 +156,26 @@ class DialogTests(unittest.TestCase):
         self.app.processEvents()
         self.assertLess(rect(d.bo_settings).bottom(), rect(d.advanced_button).top())
         self.assertLess(rect(d.advanced_button).bottom(), rect(d.bo_advanced).top())
+
+    def test_mode_tabs_fit_their_labels_with_a_small_window_font(self):
+        d = self.dialog
+        font = d.font()
+        font.setPointSize(8)
+        d.setFont(font)
+        d.resize(800, 720)
+        d.tabs.setCurrentIndex(2)
+        self.app.processEvents()
+
+        tab_bar = d.tabs.tabBar()
+        label_font = tab_bar.font()
+        label_font.setPixelSize(12)
+        label_font.setWeight(QFont.Bold)
+        label_metrics = QFontMetrics(label_font)
+        for index in range(tab_bar.count()):
+            with self.subTest(label=tab_bar.tabText(index)):
+                rect = tab_bar.tabRect(index)
+                self.assertTrue(tab_bar.rect().contains(rect))
+                self.assertGreater(rect.width(), label_metrics.horizontalAdvance(tab_bar.tabText(index)) + 12)
 
     def test_expand_results_preserves_settings_and_theme(self):
         d = self.dialog
@@ -240,11 +264,14 @@ class DialogTests(unittest.TestCase):
         self.dialog.close()
         self.host.app_context, self.host.machine_profile, self.host.machine_type = ctx, ctx.profile, 'real'
         self.dialog = OptimizationDialog(self.host)
+        self.dialog.show()
+        self.app.processEvents()
         self.assertEqual(len(self.dialog.selected_names()), 1)
         self.assertNotIn('QL09', self.dialog.variable_rows)
-        for name, row in self.dialog.variable_rows.items():
-            self.dialog.variables.item(row, 0).setCheckState(
-                Qt.Checked if name in ('SS01', 'SS02') else Qt.Unchecked)
+        table = self.dialog.variables
+        ss02 = table.item(self.dialog.variable_rows['SS02'], 0)
+        QTest.mouseClick(table.viewport(), Qt.LeftButton, pos=table.visualItemRect(ss02).center())
+        self.assertEqual(self.dialog.selected_names(), ['SS01', 'SS02'])
         for name, bounds in (('SS01', ('1', '9')), ('SS02', ('2', '10'))):
             row = self.dialog.variable_rows[name]
             for column, value in zip((3, 4), bounds):
@@ -255,6 +282,9 @@ class DialogTests(unittest.TestCase):
         self.assertIn('More variables', self.dialog.budget_note.text())
         self.dialog.display_initial({'SS01': 5., 'SS02': 6.})
         self.assertEqual(self.dialog.variables.item(self.dialog.variable_rows['SS02'], 2).text(), '6')
+        for index in (1, 2, 0):
+            self.dialog.tabs.setCurrentIndex(index)
+            self.assertEqual({v.element_id: (v.low, v.high) for v in self.dialog.selected_variables()}, variables)
         main.epics.caput.assert_not_called()
 
     def test_invalid_start_does_not_lock_existing_measurement(self):
@@ -262,41 +292,6 @@ class DialogTests(unittest.TestCase):
             self.dialog.start()
         error.assert_called_once()
         self.assertFalse(getattr(self.host, '_optimization_locked', False))
-
-    def test_relative_bounds_use_each_selected_current_and_validate_atomically(self):
-        ctx = load_app_context('emit_measure', machine_id='half', control_backend='real')
-        self.dialog.close()
-        self.host.app_context, self.host.machine_profile, self.host.machine_type = ctx, ctx.profile, 'real'
-        self.dialog = OptimizationDialog(self.host)
-        for name, row in self.dialog.variable_rows.items():
-            self.dialog.variables.item(row, 0).setCheckState(
-                Qt.Checked if name in ('SS01', 'SS02') else Qt.Unchecked)
-        self.dialog.lower_offset.setValue(1)
-        self.dialog.upper_offset.setValue(2)
-        self.dialog.display_initial({'SS01': 5.})
-        with patch.object(self.dialog, 'error') as error:
-            self.dialog.set_relative_bounds()
-        error.assert_called_once()
-        self.assertEqual(self.dialog.variables.item(self.dialog.variable_rows['SS01'], 3).text(), '')
-        self.dialog.display_initial({'SS02': 7.})
-        self.dialog.set_relative_bounds()
-        self.assertEqual({v.element_id: (v.low, v.high) for v in self.dialog.selected_variables()},
-                         {'SS01': (4., 7.), 'SS02': (6., 9.)})
-        for name, row in self.dialog.variable_rows.items():
-            if name not in ('SS01', 'SS02'):
-                self.assertEqual(self.dialog.variables.item(row, 3).text(), '')
-        self.dialog.upper_offset.setValue(1e6)
-        with patch.object(self.dialog, 'error') as error:
-            self.dialog.set_relative_bounds()
-        error.assert_called_once()
-        self.assertEqual({v.element_id: (v.low, v.high) for v in self.dialog.selected_variables()},
-                         {'SS01': (4., 7.), 'SS02': (6., 9.)})
-        self.dialog.lower_offset.setValue(0)
-        self.dialog.upper_offset.setValue(0)
-        with patch.object(self.dialog, 'error') as error:
-            self.dialog.set_relative_bounds()
-        error.assert_called_once()
-        main.epics.caput.assert_not_called()
 
     def test_solenoid_settle_is_passed_to_session_independently(self):
         from half_linac.src.apps.emit_measure.optimization import OptimizationVariable
