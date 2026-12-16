@@ -108,6 +108,35 @@ class FrameworkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'identity changed'):
             load_multipoint_experiment(self.context, self.directory, machine_options=self.options)
 
+    def test_legacy_archive_keeps_all_frames_on_resume(self):
+        from half_linac.src.apps.emit_measure.multipoint_framework import _objective
+        from half_linac.src.apps.emit_measure.algorithms.multipoint_bax.types import fingerprint
+        workflow = self.build()
+        workflow.request_pause()
+        self.assertEqual(workflow.run()['status'], 'paused')
+        path = self.directory/CONTRACT_FILE
+        contract = json.loads(path.read_text())
+        data = json.loads(workflow.path.read_text())
+        for saved in (contract, data):
+            saved['config'].pop('raw_frame_policy')
+        data['config_fingerprint'] = fingerprint(data['config'])
+        data['objective_fingerprint'] = _objective(contract).fingerprint
+        path.write_text(json.dumps(contract))
+        workflow.path.write_text(json.dumps(data))
+        loaded = load_multipoint_experiment(self.context, self.directory, machine_options=self.options)
+        self.assertEqual(loaded.config.raw_frame_policy, 'all')
+        self.assertEqual(loaded.run()['status'], 'completed')
+        self.assertEqual(len(list(self.directory.rglob('*.npz'))), self.fixture.images)
+        reopened = load_multipoint_experiment(self.context, self.directory, machine_options=self.options)
+        self.assertEqual(reopened.config.raw_frame_policy, 'all')
+
+    def test_unknown_frame_policy_is_rejected_before_preparation(self):
+        self.paras.defer_measurement_prepare = True
+        prepare = Mock()
+        with self.assertRaisesRegex(ValueError, 'raw frame policy'):
+            self.build(raw_frame_policy='invalid', prepare=prepare)
+        prepare.assert_not_called()
+
     def test_recovery_ignores_lost_background_and_camera_but_checks_device_identity(self):
         workflow = self.build()
         workflow.initial = workflow.machine.snapshot()
@@ -275,6 +304,9 @@ class FrameworkTests(unittest.TestCase):
             self.assertEqual(result['restoration_status'], 'succeeded')
             self.assertEqual(workflow.machine.snapshot(), result['initial'])
             self.assertEqual(result['physics_prior_fingerprint'], None if prior is None else frozen.fingerprint)
+            for record in workflow.records:
+                for frame in record['measurement']['metadata']['frames']:
+                    self.assertEqual('raw_path' in frame, record['phase'] != 'search')
             self.assertEqual(workflow.machine.operating_conditions['spec'], self.conditions)
             if prior is None:
                 self.assertIsNone(workflow.core.physics_prior)

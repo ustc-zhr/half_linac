@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from .control import emittance_lock
+from .frame_archive import DEFAULT_FRAME_POLICY, validate_frame_policy
 from .measurement_service import MeasurementSnapshot, PointAcquirer, fingerprint, prepare_measurement
 from .infobax_machine import HalfRealInfoBAXMachine
 from .infobax_ict1 import ICT1WindowSampler, monitor_settings
@@ -68,12 +69,12 @@ class _SharedCamera:
     def arm(self):
         self.frozen_exposure = self.exposure()
 
-    def measure(self, query_index, *, before_images=None):
+    def measure(self, query_index, *, before_images=None, save_raw_frames=True):
         machine = self.machine
         k1 = machine._pending_query[1]
         acquirer = PointAcquirer(self.measurement, move=machine.quad.move, check=machine.check,
             get=machine.device.get, progress=machine.frame_progress,
-            archive_dir=None if self.archive_dir is None else Path(self.archive_dir)/"frames",
+            archive_dir=Path(self.archive_dir)/"frames" if save_raw_frames and self.archive_dir is not None else None,
             before_images=before_images)
         result = acquirer.acquire_point(k1)
         self.statistics["accepted_frames"] = self.statistics.get("accepted_frames",0)+len(result.frames)
@@ -100,9 +101,9 @@ class FrameworkInfoBAXMachine(HalfRealInfoBAXMachine):
         self.apply_current(candidate)
         self._pending_query=(candidate,float(scan_value))
 
-    def measure_point(self,query_index,expected_noise_std_mm2, *, before_images=None):
+    def measure_point(self,query_index,expected_noise_std_mm2, *, before_images=None, save_raw_frames=True):
         self.check()
-        result=self.camera.measure(query_index, before_images=before_images)
+        result=self.camera.measure(query_index, before_images=before_images, save_raw_frames=save_raw_frames)
         self._verify_query()
         self._pending_query=None
         return result
@@ -153,7 +154,10 @@ class FrameworkInfoBAXMachine(HalfRealInfoBAXMachine):
         paras.skip_parabolic=True
         paras.scan_latest_dir=Path(directory)/"latest"
         paras.scan_archive_dir=Path(directory)/"runs"
-        paras.raw_archive_dir=Path(directory)/"frames"
+        # The optimization owns the frame directory. The main-window scan
+        # checkbox would otherwise replace it with a second scan archive.
+        paras.save_raw_frames=False
+        paras.raw_archive_dir=None if self.config.raw_frame_policy == "none" else Path(directory)/"frames"
         paras.scan_metadata=deepcopy(self.paras.scan_metadata)
         paras.scan_metadata.update(scan_strategy="grid",k1_values=list(self.config.scan_values),
                                   freshness="timed_unverified",samples=paras.samples)
@@ -173,7 +177,8 @@ def build_framework_workflow(paras, variable, run_dir, *, plane, model="transpor
                              initial_points_per_end=DEFAULT_INITIAL_POINTS_PER_END,
                              approve=None,automatic_measurements=False,progress=None,full_scan=None,
                              resume=False,lease=None,ict1_retention=None,ict1_constraint=None,
-                             ict2_constraint=None):
+                             ict2_constraint=None, raw_frame_policy=DEFAULT_FRAME_POLICY):
+    validate_frame_policy(raw_frame_policy)
     if paras.samples < 3:
         raise ValueError("InfoBAX requires at least 3 main-window Samples per point")
     variables = (variable,) if isinstance(variable, OptimizationVariable) else tuple(variable)
@@ -221,7 +226,8 @@ def build_framework_workflow(paras, variable, run_dir, *, plane, model="transpor
             matrix=np.asarray(backend.get_map(paras.quad_name,paras.flag_name,k1=k1,
                 lattice_overrides=paras.model_lattice_overrides,seq="ent2exit",twiss_only=True))
             projections.append((float(matrix[offset,offset]),float(matrix[offset,offset+1])))
-        settings = {"measurement_contract": contract, "solenoid_settle": solenoid_settle}
+        settings = {"measurement_contract": contract, "solenoid_settle": solenoid_settle,
+                    "raw_frame_policy": raw_frame_policy}
         if ict1_settings is not None:
             settings["ict1"] = ict1_settings
         if ict2_settings is not None:

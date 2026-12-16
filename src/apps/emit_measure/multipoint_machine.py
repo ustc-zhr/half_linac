@@ -169,7 +169,8 @@ class FrameworkMultipointMachine:
             return measurement_id
 
         acquirer=PointAcquirer(self.measurement,move=self.quad.move,check=check,get=self.device.get,
-                              progress=self.frame_progress,archive_dir=Path(directory)/'frames',before_images=before_images)
+                              progress=self.frame_progress,archive_dir=None if directory is None else Path(directory)/'frames',
+                              before_images=before_images)
         try:
             result=acquirer.acquire_point(k1)
             self._verify_query(current,k1)

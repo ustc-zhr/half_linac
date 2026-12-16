@@ -142,6 +142,8 @@ class FrameworkTests(unittest.TestCase):
         self.assertEqual(w.config.active_queries, 5)
         self.assertEqual(len(w.records),17)
         self.assertEqual(sum(row['phase'] == 'active' for row in w.records), 5)
+        self.assertEqual(w.config.raw_frame_policy, 'scans')
+        self.check_retention(w, {'baseline', 'verification'})
         self.assertNotIn('current_candidate_count', w.payload()['config'])
         self.assertNotIn('initial_points_per_end', w.payload()['config'])
         self.assertEqual(self.values[self.pvs['sol']],1.)
@@ -152,6 +154,47 @@ class FrameworkTests(unittest.TestCase):
             self.assertEqual(r['measurement']['metadata']['freshness'],'timed_unverified')
         self.assertFalse(self.host._optimization_locked)
         self.assertTrue(self.dialog.tabs.tabBar().isEnabled())
+
+    def check_retention(self, workflow, retained):
+        paths = []
+        for record in workflow.records:
+            frames = record['measurement']['metadata']['frames']
+            self.assertEqual(len(frames), 3)
+            for frame in frames:
+                self.assertTrue({'sigx', 'sigy', 'quality'} <= frame.keys())
+                self.assertEqual('raw_path' in frame, record['phase'] in retained)
+                if 'raw_path' in frame:
+                    paths.append(Path(frame['raw_path']))
+        self.assertCountEqual(paths, workflow.run_dir.rglob('*.npz'))
+
+    def test_no_raw_frames_overrides_main_scan_checkbox(self):
+        self.paras.save_raw_frames = True
+        control = self.page.raw_frame_policy
+        control.setCurrentIndex(control.findData('none'))
+        self.dialog.start()
+        self.complete()
+        workflow = self.page.workflow
+        self.assertEqual(workflow.status, 'completed', workflow.error)
+        self.check_retention(workflow, set())
+
+    def test_all_raw_frames_restored_after_reopening_paused_run(self):
+        control = self.page.raw_frame_policy
+        control.setCurrentIndex(control.findData('all'))
+        self.start_paused('verification')
+        workflow = self.page.workflow
+        self.assertEqual(workflow.status, 'paused', workflow.error)
+        self.page.clear_archive()
+        self.assertEqual(control.currentData(), 'scans')
+        with patch("half_linac.src.apps.emit_measure.infobax_page.QFileDialog.getOpenFileName",
+                   return_value=(str(workflow.path), "")):
+            self.page.load_run()
+        self.assertFalse(control.isEnabled())
+        self.assertEqual(control.currentData(), 'all')
+        self.dialog.start()
+        self.complete()
+        workflow = self.page.workflow
+        self.assertEqual(workflow.status, 'completed', workflow.error)
+        self.check_retention(workflow, {'baseline', 'verification', 'initialization', 'active'})
 
     def mock_ict1(self, charge, minimum_nc=None):
         from half_linac.src.apps.emit_measure import infobax_framework

@@ -18,6 +18,7 @@ from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg
 from half_linac.src.shared.machine_profile import resolve_app_runtime_paths
 from .charge_limit_control import ChargeLimitControl, format_charge_limit
 from .control import emittance_lock
+from .frame_archive import DEFAULT_FRAME_POLICY, archived_frame_policy, frame_policy_selector
 from .infobax_gui import WorkflowWorker
 from .infobax_framework import archived_variables, build_framework_workflow, load_framework_recovery
 from .infobax_workflow import (
@@ -36,14 +37,15 @@ class IntegratedInfoBAXWorker(WorkflowWorker):
                  max_minutes, solenoid_settle, current_candidate_count=DEFAULT_CURRENT_CANDIDATES,
                  initial_points_per_end=DEFAULT_INITIAL_POINTS_PER_END,
                  resume=False, workflow=None, action="run", parent=None,recovery_context=None,
-                 ict1_constraint=None, ict2_constraint=None):
+                 ict1_constraint=None, ict2_constraint=None, raw_frame_policy=DEFAULT_FRAME_POLICY):
         super().__init__(run_dir=run_dir,workflow=workflow,resume=resume,action=action,parent=parent)
         self.paras,self.variables=paras,variables
         self.recovery_context=recovery_context
         self.arguments=dict(plane=plane,model=model,active_queries=active_queries,
                             current_candidate_count=current_candidate_count,initial_points_per_end=initial_points_per_end,
                             max_minutes=max_minutes,solenoid_settle=solenoid_settle,
-                            ict1_constraint=ict1_constraint,ict2_constraint=ict2_constraint)
+                            ict1_constraint=ict1_constraint,ict2_constraint=ict2_constraint,
+                            raw_frame_policy=raw_frame_policy)
 
     def full_scan(self,phase,completed,on_point,*,before_images=None):
         points=Queue()
@@ -135,10 +137,12 @@ class InfoBAXPage(QWidget):
             "K1 points at each of the two most separated current candidates. "
             "Minimum: 1 for M0 or 3 for transport_moments. Maximum: the main-window K1 grid size."
         )
+        self.raw_frame_policy = frame_policy_selector()
         for row, (label, control) in enumerate((
                 ("Posterior", self.model), ("Active query limit", self.active),
                 ("Current candidates", self.current_candidate_count),
-                ("Initial K1 points / end", self.initial_points_per_end))):
+                ("Initial K1 points / end", self.initial_points_per_end),
+                ("Raw frames", self.raw_frame_policy))):
             caption = QLabel(label)
             caption.setProperty('role', 'caption')
             caption.setBuddy(control)
@@ -154,7 +158,7 @@ class InfoBAXPage(QWidget):
         self.ict2_limit = ChargeLimitControl("ICT02", self)
         self.ict2_limit.setEnabled(False)
         for row, (check, limit) in enumerate(((self.ict1_enabled, self.ict1_limit),
-                                              (self.ict2_enabled, self.ict2_limit)), 4):
+                                              (self.ict2_enabled, self.ict2_limit)), 5):
             grid.addWidget(check, row, 0)
             grid.addWidget(limit, row, 1)
         heading = QHBoxLayout()
@@ -276,6 +280,7 @@ class InfoBAXPage(QWidget):
                 model=self.model.currentData(),active_queries=self.active.value(),max_minutes=d.minutes.value(),
                 current_candidate_count=self.current_candidate_count.value(),initial_points_per_end=self.initial_points_per_end.value(),
                 solenoid_settle=d.solenoid_settle.value(),resume=resume,parent=self,
+                raw_frame_policy=self.raw_frame_policy.currentData(),
                 ict1_constraint=ict1_constraint,ict2_constraint=ict2_constraint))
         except Exception as exc: d.error(str(exc))
 
@@ -447,6 +452,7 @@ class InfoBAXPage(QWidget):
                 self.saved["status"]="recovery_required"
             if not self.read_only:
                 cfg=data["config"];settings=json.loads(cfg["settings_json"])
+                self.raw_frame_policy.setCurrentIndex(self.raw_frame_policy.findData(archived_frame_policy(settings)))
                 if "measurement_contract" not in settings:self.read_only=True
                 else:
                     d=self.dialog
@@ -481,6 +487,7 @@ class InfoBAXPage(QWidget):
     def clear_archive(self):
         if not self.busy() and not self.dialog.fault:
             self.workflow=self.saved=None;self.read_only=False;self.table.setRowCount(0)
+            self.raw_frame_policy.setCurrentIndex(self.raw_frame_policy.findData(DEFAULT_FRAME_POLICY))
             self.axes.clear();self.style_plot();self.canvas.draw_idle()
             self.posterior.setText("Best-workpoint probabilities: —")
             self.proposal.setText("Baseline → initialization → model-selected queries → full verification")

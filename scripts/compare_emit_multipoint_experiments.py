@@ -87,9 +87,9 @@ def audit_run(directory):
     contract, data = [json.loads(content) for content in contents]
     if contract.get('schema') != CONTRACT_SCHEMA:
         raise ValueError('Unsupported framework contract')
-    if ExperimentConfig(**data['config']) != ExperimentConfig(**contract['config']) or data['domain'] != contract['domain']:
+    config = ExperimentConfig.from_archive(contract['config'])
+    if ExperimentConfig.from_archive(data['config']) != config or data['domain'] != contract['domain']:
         raise ValueError('Workflow and framework contract disagree')
-    config = ExperimentConfig(**contract['config'])
     objective = _objective(contract)
     # Reuse the workflow's checkpoint, coordinate, prior and journal validation.
     # No profile, camera, model backend or machine adapter is instantiated.
@@ -228,7 +228,7 @@ def compare_runs(ordinary, physics_mean, *, holdout_paths=(), repeat_windows=Fal
     report = dict(schema='half_multipoint_paired_audit_v1', scope='recorded_workflow_contracts_and_measurements',
         pairing_checks=checks, pairing_passed=all(checks.values()), runs=runs,
         initial_settings_differences=list(differing_fields(a[1]['initial'],b[1]['initial'],'initial')),
-        charge_comparison=compare_charge_limits(ExperimentConfig(**a[0]['config']).charge_settings, runs),
+        charge_comparison=compare_charge_limits(ExperimentConfig.from_archive(a[0]['config']).charge_settings, runs),
         limitations=['Source-version and model inputs require independent records.',
                      'Width evidence applies to sampled settings; it does not establish machine readiness or statistical gain.',
                      'Matching initial queries does not assert matching measurement noise.',

@@ -1207,6 +1207,9 @@ class OptimizationDialog(QDialog):
         self.scroll_area.verticalScrollBar().setValue(0)
         self.update_search_options()
         self.update_algorithm_settings()
+        # Recalculate the shared controls before the scroll area sizes the new tab.
+        self.options_grid.activate()
+        self.settings.layout().activate()
         self.budget_note.setVisible(index == 0)
         self.pause_button.setVisible(index in (1, 2))
         if index == 2:
@@ -1437,6 +1440,8 @@ class OptimizationDialog(QDialog):
             page.active.setEnabled(not busy and not self.fault)
             page.current_candidate_count.setEnabled(not busy and not self.fault)
             page.initial_points_per_end.setEnabled(not busy and not self.fault)
+            page.raw_frame_policy.setEnabled(not busy and not self.fault and not page.read_only and
+                (not state or state['status'] not in {'paused', 'recovery_required', 'restore_failed'}))
             page.ict1_enabled.setEnabled(not busy and not self.fault and not page.read_only)
             page.ict1_limit.setEnabled(page.ict1_enabled.isEnabled() and page.ict1_enabled.isChecked())
             page.ict2_enabled.setEnabled(page.ict1_enabled.isEnabled() and page.ict1_enabled.isChecked())

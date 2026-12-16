@@ -16,6 +16,7 @@ from .algorithms.multipoint_bax import load_physics_prior
 from .algorithms.multipoint_bax.profiles import experiment_config
 from .charge_limit_control import ChargeLimitControl
 from .control import emittance_lock
+from .frame_archive import DEFAULT_FRAME_POLICY, archived_frame_policy, frame_policy_selector
 from .multipoint_conditions import SCHEMA as CONDITIONS_SCHEMA, validate_conditions
 from .multipoint_framework import build_multipoint_experiment, build_noise_capture, load_multipoint_experiment, read_contract
 from .multipoint_workflow import MultipointExperiment
@@ -190,10 +191,16 @@ class MultipointPage(QWidget):
         grid.addWidget(self.ict1_limit, 9, 1)
         grid.addWidget(self.ict2_enabled, 10, 0)
         grid.addWidget(self.ict2_limit, 10, 1)
+        self.raw_frame_policy = frame_policy_selector()
+        caption = QLabel('Raw frames')
+        caption.setProperty('role', 'caption')
+        caption.setBuddy(self.raw_frame_policy)
+        grid.addWidget(caption, 11, 0)
+        grid.addWidget(self.raw_frame_policy, 11, 1)
         self.recommendation_review = QCheckBox('Independent model review')
         self.recommendation_review.setToolTip('Check the selected candidate with independent posterior samples before '
             'measurement verification. Adds computation, no beam measurements. A failed review stops the run and restores initial settings.')
-        grid.addWidget(self.recommendation_review, 11, 0, 1, 2)
+        grid.addWidget(self.recommendation_review, 12, 0, 1, 2)
         heading = QHBoxLayout()
         title = QLabel('Point history')
         title.setProperty('role', 'cardTitle')
@@ -348,6 +355,7 @@ class MultipointPage(QWidget):
                         solenoid_settle=d.solenoid_settle.value(), physics_prior=prior if physics else None,
                         conditions_prior=None if physics else prior, operating_conditions=conditions,
                         measurement_scan='adaptive_pyemittance' if matched else 'fixed',
+                        raw_frame_policy=self.raw_frame_policy.currentData(),
                         noise_calibration=self.noise_calibration,
                         ict1_constraint=self.ict1_limit.constraint() if self.ict1_enabled.isChecked() else None,
                         ict2_constraint=self.ict2_limit.constraint() if self.ict2_enabled.isChecked() else None), parent=self)
@@ -653,6 +661,7 @@ class MultipointPage(QWidget):
                  and cfg.get('width_noise_mode') == 'fixed' and cfg.get('max_relative_emittance_error') == .7)
         self.protocol.setCurrentIndex(2 if data['config'].get('measurement_scan')=='adaptive_pyemittance' else 1 if paper else 0)
         self.restore_query_strategy(cfg)
+        self.raw_frame_policy.setCurrentIndex(self.raw_frame_policy.findData(archived_frame_policy(data['config'])))
         self.model.setCurrentIndex(self.model.findData(cfg['model_mode']))
         self.target.setCurrentIndex(self.target.findData(data['domain']['target']))
         self.budget.setValue(cfg['query_budget']); self.noise.setValue(cfg['noise_std_mm']); self.seed.setValue(cfg['seed'])
@@ -681,6 +690,7 @@ class MultipointPage(QWidget):
         self.saved = self.workflow = self.directory = None
         self.unbound_prior = False
         self.restore_query_strategy({})
+        self.raw_frame_policy.setCurrentIndex(self.raw_frame_policy.findData(DEFAULT_FRAME_POLICY))
         self.recommendation_review.setChecked(False)
         self.table.setRowCount(0)
         self.summary.setText('Baseline → continuous queries → independent verification → restore initial')

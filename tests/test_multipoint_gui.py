@@ -103,6 +103,9 @@ class ContinuousPageTests(unittest.TestCase):
     def test_query_strategy_d_passes_weights_and_describes_enabled_monitors(self):
         self.real_dialog()
         f = self.fixture()
+        frames = self.page.raw_frame_policy
+        self.assertEqual(frames.currentData(), 'scans')
+        frames.setCurrentIndex(frames.findData('none'))
         strategy = self.page.query_strategy
         self.assertEqual(strategy.currentData(), 'A')
         self.assertEqual(strategy.count(), 2)
@@ -121,6 +124,7 @@ class ContinuousPageTests(unittest.TestCase):
             self.dialog.start_button.click()
         error.assert_not_called()
         options = launch.call_args.args[0].arguments
+        self.assertEqual(options['raw_frame_policy'], 'none')
         settings = options['numerical']
         self.assertEqual(settings.feasibility_weight_floor, .15)
         self.assertTrue(settings.penalize_repeats)
@@ -132,12 +136,16 @@ class ContinuousPageTests(unittest.TestCase):
         f.config = replace(f.config, feasibility_weight_floor=settings.feasibility_weight_floor,
                            penalize_repeats=settings.penalize_repeats)
         f.options['charge_samplers'] = f.machine.samplers
-        workflow = f.build(ict1_constraint=options['ict1_constraint'], ict2_constraint=options['ict2_constraint'])
+        workflow = f.build(ict1_constraint=options['ict1_constraint'], ict2_constraint=options['ict2_constraint'],
+                           raw_frame_policy=options['raw_frame_policy'])
         workflow.request_pause()
         self.assertEqual(workflow.run()['status'], 'paused')
         before = workflow.path.read_bytes()
         strategy.setCurrentIndex(strategy.findData('A'))
+        frames.setCurrentIndex(frames.findData('all'))
         self.page.open_archive(workflow.path)
+        self.assertEqual(frames.currentData(), 'none')
+        self.assertFalse(frames.isEnabled())
         self.assertEqual(strategy.currentData(), 'D')
         self.assertFalse(strategy.isEnabled())
         self.assertIn('D · ICT', self.page.summary.text())
@@ -160,7 +168,11 @@ class ContinuousPageTests(unittest.TestCase):
         self.assertEqual(core_config['feasibility_weight_floor'], .15)
         self.assertTrue(core_config['penalize_repeats'])
         self.assertEqual(set(self.page.workflow.core.charge_limits), {'ict1', 'ict2'})
+        self.assertFalse(list(workflow.run_dir.rglob('*.npz')))
+        self.assertIsNotNone(self.page.saved['verification_fit'])
         self.page.clear_button.click()
+        self.assertEqual(frames.currentData(), 'scans')
+        self.assertTrue(frames.isEnabled())
         self.assertEqual(strategy.currentData(), 'A')
         self.assertTrue(strategy.isEnabled())
         gui.main.epics.caput.assert_not_called()

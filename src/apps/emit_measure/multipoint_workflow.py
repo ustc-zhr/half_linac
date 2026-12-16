@@ -23,6 +23,7 @@ from .algorithms.multipoint_bax.charge import ChargeBaseline, baseline_mean_erro
 from .algorithms.multipoint_bax.physics_prior import require_offline_prior
 from .algorithms.multipoint_bax.types import fingerprint
 from .control import emittance_lock
+from .frame_archive import DEFAULT_FRAME_POLICY, archived_frame_policy, keep_raw_frames, validate_frame_policy
 from .infobax_ict1 import scan_charge_summary
 from .optimization import ChargeConstraint
 
@@ -53,8 +54,14 @@ class ExperimentConfig:
     charge_noise_floor_nc: float = .001
     max_consecutive_measurement_failures: int = 3
     measurement_scan: str = 'fixed'
+    raw_frame_policy: str = DEFAULT_FRAME_POLICY
+
+    @classmethod
+    def from_archive(cls, settings):
+        return cls(**dict(settings, raw_frame_policy=archived_frame_policy(settings)))
 
     def __post_init__(self):
+        validate_frame_policy(self.raw_frame_policy)
         if isinstance(self.numerical,dict):
             object.__setattr__(self,'numerical',Config(**self.numerical))
         c=self.numerical
@@ -303,7 +310,8 @@ class MultipointExperiment:
             self.emit();self.check()
             started_at=time.time()
             try:
-                measurement=self.machine.acquire(current,k1,record['measurement_id'],self.check,self.run_dir)
+                archive = self.run_dir if keep_raw_frames(self.config.raw_frame_policy, phase) else None
+                measurement=self.machine.acquire(current,k1,record['measurement_id'],self.check,archive)
             finally:
                 finished_at=time.time()
                 if finished_at>started_at:
@@ -622,7 +630,7 @@ class MultipointExperiment:
     def load(cls, config, objective, machine, run_dir, *, physics_prior=None, **kwargs):
         path=Path(run_dir)/cls.filename
         content=path.read_bytes();data=json.loads(content)
-        stored_config = ExperimentConfig(**data['config'])
+        stored_config = ExperimentConfig.from_archive(data['config'])
         if (data.get('schema')!=cls.schema or data['config_fingerprint']!=fingerprint(data['config']) or stored_config!=config
                 or fingerprint(data['domain'])!=fingerprint(asdict(objective.domain))
                 or data['objective_fingerprint']!=objective.fingerprint or data['machine_fingerprint']!=machine.fingerprint):

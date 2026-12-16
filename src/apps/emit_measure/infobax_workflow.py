@@ -25,6 +25,7 @@ from half_linac.src.shared.beam_matrix import (
     DEFAULT_MAX_CONDITION_NUMBER,
 )
 from .control import emittance_lock
+from .frame_archive import archived_frame_policy, keep_raw_frames
 from .infobax_ict1 import numerical_ict1_config, read_ict1_window, scan_charge_summary
 from .measurement_service import fingerprint, PointAcquisitionResult, fit_grid_results
 from .optimization import ChargeConstraint
@@ -89,8 +90,10 @@ class WorkflowConfig:
         p = np.asarray(projections)
         if p.shape != (len(scans), 2) or not np.all(np.isfinite(p)):
             raise ValueError("Transport projections must match scan values")
-        if not isinstance(json.loads(self.settings_json), dict):
+        settings = json.loads(self.settings_json)
+        if not isinstance(settings, dict):
             raise ValueError("settings_json must contain a JSON object")
+        archived_frame_policy(settings)
         if self.ict2_settings is not None and self.ict1_settings is None:
             raise ValueError("Enable ICT1 before adding the ICT2 constraint")
         object.__setattr__(self, "scan_values", scans)
@@ -141,6 +144,10 @@ class WorkflowConfig:
     @property
     def fingerprint(self):
         return fingerprint(self.to_dict())
+
+    @property
+    def raw_frame_policy(self):
+        return archived_frame_policy(json.loads(self.settings_json))
 
     @property
     def ict1_settings(self):
@@ -424,6 +431,8 @@ class InfoBAXWorkflow:
             self.machine.apply_query(candidate, record["scan_k1"])
             self.check()
             options = {}
+            if not keep_raw_frames(self.config.raw_frame_policy, phase):
+                options["save_raw_frames"] = False
             if self.ict1_settings is not None:
                 def before_images(k1):
                     window = self._capture_ict1(candidate, phase, k1, sequence=record["sequence"])

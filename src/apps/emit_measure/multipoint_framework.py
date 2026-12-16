@@ -10,6 +10,7 @@ from .algorithms.multipoint_bax import Config, Domain, FrozenSimulationPrior, ma
 from .algorithms.multipoint_bax.types import fingerprint
 from .algorithms.multipoint_bax.physics_prior import require_offline_prior
 from .control import emittance_lease
+from .frame_archive import DEFAULT_FRAME_POLICY, validate_frame_policy
 from .infobax_framework import grid_for_parameters, measurement_contract
 from .infobax_ict1 import monitor_settings
 from .measurement_service import MeasurementSnapshot, prepare_measurement
@@ -189,7 +190,8 @@ def build_multipoint_experiment(paras, variables, run_dir, *, numerical=None, ta
                                ict1_constraint=None, ict2_constraint=None, progress=None,
                                lease=None, backend_factory=None, prepare=prepare_measurement,
                                machine_options=None, check=lambda: None, noise_calibration=None,
-                               operating_conditions=None, measurement_scan='fixed', conditions_prior=None):
+                               operating_conditions=None, measurement_scan='fixed', conditions_prior=None,
+                               raw_frame_policy=DEFAULT_FRAME_POLICY):
     """Bind live state under the shared lease; this function never moves devices.
 
     Preparation can read the camera/model. The saved table is used only for
@@ -199,6 +201,7 @@ def build_multipoint_experiment(paras, variables, run_dir, *, numerical=None, ta
     from half_linac.src.shared.machine_profile import build_model_backend
     variables = tuple(variables)
     numerical = numerical or Config()
+    validate_frame_policy(raw_frame_policy)
     if not variables:
         raise ValueError('Select tuning currents')
     charges = _charge_settings(paras, ict1_constraint, ict2_constraint)
@@ -221,7 +224,7 @@ def build_multipoint_experiment(paras, variables, run_dir, *, numerical=None, ta
             raise ValueError('Continuous BAX needs an increasing nonzero K1 range')
         numerical = replace(numerical, virtual_scan_points=len(grid))
         config = ExperimentConfig(numerical, max_minutes, json.dumps(charges, sort_keys=True),
-                                  measurement_scan=measurement_scan)
+                                  measurement_scan=measurement_scan, raw_frame_policy=raw_frame_policy)
         domain = Domain(tuple(v.low for v in variables), tuple(v.high for v in variables),
                         (grid[0], grid[-1]), paras.EnergyMeV, target)
         contract.update(schema=CONTRACT_SCHEMA, domain=asdict(domain), config=asdict(config),
@@ -287,7 +290,7 @@ def _machine(context, contract, measurement, options=None, *, recovery_only=Fals
         moving = {contract['measurement_contract']['quad'], *(v['element_id'] for v in contract['variables'])}
         if resolve_conditions(context, bound['spec'], moving) != bound:
             raise ValueError('Operating condition channel mapping changed')
-    config = ExperimentConfig(**contract['config'])
+    config = ExperimentConfig.from_archive(contract['config'])
     calibration = contract.get('noise_calibration')
     charges = config.charge_settings
     if calibration is not None:
@@ -356,7 +359,7 @@ def load_multipoint_experiment(context, run_dir, *, recovery_only=False, progres
         machine.exposure_pv = None
         verify = machine.verify_snapshot
         machine.verify_snapshot = lambda initial: verify(dict(initial, exposure=None))
-    workflow = MultipointExperiment.load(ExperimentConfig(**contract['config']), _objective(contract), machine,
+    workflow = MultipointExperiment.load(ExperimentConfig.from_archive(contract['config']), _objective(contract), machine,
                                         directory, progress=progress, control_lease=lease)
     _validate_prior(workflow.physics_prior, contract)
     if workflow.physics_prior is not None and 'operating_conditions' not in contract and not recovery_only:
