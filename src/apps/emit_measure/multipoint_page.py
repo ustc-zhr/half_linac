@@ -22,6 +22,20 @@ from .multipoint_workflow import MultipointExperiment
 from .multipoint_noise import validate_noise_calibration
 
 
+QUERY_STRATEGIES = {
+    'A': ('A · Original', 1., False),
+    'D': ('D · ICT + fewer repeats', .15, True),
+}
+
+
+def archived_query_strategy(cfg):
+    weights = (cfg.get('feasibility_weight_floor', 1.), cfg.get('penalize_repeats', False))
+    for key, (label, floor, repeats) in QUERY_STRATEGIES.items():
+        if weights == (floor, repeats):
+            return key, label
+    return 'custom', f"Custom · floor {weights[0]:g} · repeat penalty {'on' if weights[1] else 'off'}"
+
+
 class MultipointWorker(QThread):
     ready = pyqtSignal(object)
     progress = pyqtSignal(dict)
@@ -148,32 +162,38 @@ class MultipointPage(QWidget):
         self.protocol.setToolTip('Paper-adapted: 10 uniform random initial queries, fixed GP width noise, '
             '10+10 adaptive virtual scans and 70% fit-error cutoff. Matched scans also use the same '
             'adaptive rule for baseline and verification. Local MI/search approximations remain.')
+        self.query_strategy = QComboBox()
+        for key, preset in QUERY_STRATEGIES.items():
+            self.query_strategy.addItem(preset[0], key)
+        self.query_strategy.setToolTip(
+            'A ranks points by information gain. D favors points likely to meet enabled ICT limits '
+            'and discourages repeats of the same currents and K1. Final verification stays the same.')
         for row, (label, control) in enumerate((('Posterior', self.model), ('Target', self.target),
                 ('Point budget', self.budget), ('Seed', self.seed), ('Protocol', self.protocol),
-                ('Width noise', self.noise))):
+                ('Query strategy', self.query_strategy), ('Width noise', self.noise))):
             caption = QLabel(label)
             caption.setProperty('role', 'caption')
             caption.setBuddy(control)
             grid.addWidget(caption, row, 0)
             grid.addWidget(control, row, 1)
         grid.setColumnStretch(1, 1)
-        grid.addLayout(noise_actions, 6, 0, 1, 2)
+        grid.addLayout(noise_actions, 7, 0, 1, 2)
         self.prior_path = QLineEdit(); self.prior_path.setClearButtonEnabled(True)
         self.prior_button = QPushButton('Load prior…'); self.prior_button.clicked.connect(self.choose_prior)
         prior = QHBoxLayout()
         prior.addWidget(self.prior_path, 1)
         prior.addWidget(self.prior_button)
-        grid.addLayout(prior, 7, 0, 1, 2)
+        grid.addLayout(prior, 8, 0, 1, 2)
         self.ict1_enabled = QCheckBox('ICT1 constraint'); self.ict1_limit = ChargeLimitControl(parent=self)
         self.ict2_enabled = QCheckBox('ICT2 constraint'); self.ict2_limit = ChargeLimitControl('ICT02', self)
-        grid.addWidget(self.ict1_enabled, 8, 0)
-        grid.addWidget(self.ict1_limit, 8, 1)
-        grid.addWidget(self.ict2_enabled, 9, 0)
-        grid.addWidget(self.ict2_limit, 9, 1)
+        grid.addWidget(self.ict1_enabled, 9, 0)
+        grid.addWidget(self.ict1_limit, 9, 1)
+        grid.addWidget(self.ict2_enabled, 10, 0)
+        grid.addWidget(self.ict2_limit, 10, 1)
         self.recommendation_review = QCheckBox('Independent model review')
         self.recommendation_review.setToolTip('Check the selected candidate with independent posterior samples before '
             'measurement verification. Adds computation, no beam measurements. A failed review stops the run and restores initial settings.')
-        grid.addWidget(self.recommendation_review, 10, 0, 1, 2)
+        grid.addWidget(self.recommendation_review, 11, 0, 1, 2)
         heading = QHBoxLayout()
         title = QLabel('Point history')
         title.setProperty('role', 'cardTitle')
@@ -200,7 +220,7 @@ class MultipointPage(QWidget):
         for column, width in enumerate((98, 118, 64, 116, 80, 80)):
             self.table.setColumnWidth(column, width)
         for signal in (self.model.currentIndexChanged, self.ict1_enabled.toggled, self.ict2_enabled.toggled,
-                       self.protocol.currentIndexChanged):
+                       self.protocol.currentIndexChanged, self.query_strategy.currentIndexChanged):
             signal.connect(self.settings_changed)
         self.settings_changed()
 
@@ -234,9 +254,17 @@ class MultipointPage(QWidget):
             scan='matching adaptive virtual, baseline and verification scans (up to 20 points per scan; 30 for X/Y)'
         self.noise.setToolTip('Fixed GP likelihood standard deviation; estimate offline from repeated widths.' if paper
                              else 'Floor for each measured mean-width error; per-point SEM enters the GP.')
+        strategy = self.query_strategy.currentData()
+        guidance = ''
+        if self.ict1_enabled.isChecked():
+            if strategy == 'D':
+                channels = 'ICT1 and ICT2' if self.ict2_enabled.isChecked() else 'ICT1'
+                guidance = f'D favors points likely to meet {channels} limits and discourages repeats. '
+            guidance += 'Recommendations must meet ICT limits. Exploratory points may fall below them. '
+        elif strategy == 'D':
+            guidance = 'ICT constraints are off. D only discourages repeats of the same currents and K1. '
         self.note.setText(('Resume uses frozen archived settings. ' if self.saved else '') +
-            f'Continuous current / K1 queries · {scan}. '
-            'ICT limits constrain recommendations; exploratory measurements may fall below them. '
+            f'Continuous current / K1 queries · {scan}. {guidance}'
             'At least 3 frames per point. Timed frames are not guaranteed independent.')
         if self.active():
             self.dialog.measurement_note.setText('New runs freeze main-window scan bounds, point count, image settings and energy. '
@@ -299,8 +327,10 @@ class MultipointPage(QWidget):
                 if paras.samples < 3:
                     raise ValueError('Set at least three frames per point in the main window')
                 matched=self.protocol.currentData()=='paper_v5_matched'
+                _, floor, repeats = QUERY_STRATEGIES[self.query_strategy.currentData()]
                 numerical = experiment_config('paper_v5_adapted' if matched else self.protocol.currentData(), seed=self.seed.value(), query_budget=self.budget.value(),
                                     noise_std_mm=self.noise.value(), model_mode=self.model.currentData(),
+                                    feasibility_weight_floor=floor, penalize_repeats=repeats,
                                     recommendation_review_samples=256 if self.recommendation_review.isChecked() else 0,
                                     recommendation_review_features=2048 if self.recommendation_review.isChecked() else 0)
                 scan_points=paras.k1_steps
@@ -419,7 +449,8 @@ class MultipointPage(QWidget):
         def number(v):
             return '—' if v is None else f'{v:.5g}'
         cfg = state['config']['numerical']
-        self.summary.setText(f"{cfg['model_mode']} · {state['domain']['target']} · {cfg['scan_backend']} · "
+        _, strategy_label = archived_query_strategy(cfg)
+        self.summary.setText(f"{cfg['model_mode']} · {state['domain']['target']} · {cfg['scan_backend']} · {strategy_label} · "
             f"baseline εn={number(state['baseline_fit'])} → verified εn={number(state['verification_fit'])} mm·mrad · "
             f"{'Verified improvement' if state['confirmed_improvement'] else 'No verified improvement to apply'}\n{self.directory}")
         charge_text = []
@@ -594,6 +625,17 @@ class MultipointPage(QWidget):
             except Exception as error:
                 self.show_error(str(error))
 
+    def restore_query_strategy(self, cfg):
+        # Other numerical combinations may appear in offline archives. Show them
+        # read-only without adding extra choices to the next new experiment.
+        key, label = archived_query_strategy(cfg)
+        custom = self.query_strategy.findData('custom')
+        if custom >= 0:
+            self.query_strategy.removeItem(custom)
+        if key == 'custom':
+            self.query_strategy.addItem(label, key)
+        self.query_strategy.setCurrentIndex(self.query_strategy.findData(key))
+
     def open_archive(self, path):
         if self.busy() or self.dialog.fault:
             raise ValueError('Finish or recover the current experiment first')
@@ -610,6 +652,7 @@ class MultipointPage(QWidget):
         paper = (cfg['initial_design'] == 'random' and cfg['scan_backend'] == 'adaptive_pyemittance'
                  and cfg.get('width_noise_mode') == 'fixed' and cfg.get('max_relative_emittance_error') == .7)
         self.protocol.setCurrentIndex(2 if data['config'].get('measurement_scan')=='adaptive_pyemittance' else 1 if paper else 0)
+        self.restore_query_strategy(cfg)
         self.model.setCurrentIndex(self.model.findData(cfg['model_mode']))
         self.target.setCurrentIndex(self.target.findData(data['domain']['target']))
         self.budget.setValue(cfg['query_budget']); self.noise.setValue(cfg['noise_std_mm']); self.seed.setValue(cfg['seed'])
@@ -637,6 +680,7 @@ class MultipointPage(QWidget):
             return
         self.saved = self.workflow = self.directory = None
         self.unbound_prior = False
+        self.restore_query_strategy({})
         self.recommendation_review.setChecked(False)
         self.table.setRowCount(0)
         self.summary.setText('Baseline → continuous queries → independent verification → restore initial')

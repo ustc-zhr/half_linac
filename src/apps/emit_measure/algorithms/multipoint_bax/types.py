@@ -111,8 +111,19 @@ class Config:
     acquisition_validity: str = "legacy_fraction"
     recommendation_review_samples: int = 0
     recommendation_review_features: int = 0
+    feasibility_weight_floor: float = 1.0
+    penalize_repeats: bool = False
+
+    @property
+    def weighted_queries(self):
+        return self.feasibility_weight_floor < 1.0 or self.penalize_repeats
 
     def __post_init__(self):
+        if (type(self.feasibility_weight_floor) not in (float, int)
+                or not 0 < self.feasibility_weight_floor <= 1):
+            raise ValueError("Feasibility weight floor must be in (0, 1]")
+        if type(self.penalize_repeats) is not bool:
+            raise ValueError("Repeat penalty must be boolean")
         if (type(self.recommendation_review_samples) is not int
                 or (self.recommendation_review_samples != 0 and self.recommendation_review_samples < 32)
                 or type(self.recommendation_review_features) is not int or self.recommendation_review_features < 0

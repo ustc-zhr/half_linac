@@ -263,6 +263,44 @@ monitor correlations and uncertainty calibration are not established here.
 The result exposes per-monitor and joint probabilities. If search finds no
 acceptable point it returns `no_feasible_recommendation`, without falling back
 to an unconstrained recommendation or certifying the whole domain infeasible.
+
+### Experimental query weights
+
+In **Continuous BAX → Query strategy**, **A · Original** (default) maximizes
+raw information gain. **D · ICT + fewer repeats** sets
+`feasibility_weight_floor=0.15` and `penalize_repeats=True` in `Config`.
+With ICT off, D only discourages repeated queries. With ICT enabled,
+exploratory points may still fall below the limits. The strategy is independent
+of the scan protocol. Resuming a run uses the archived settings. Clearing a run
+resets the selector to A. Offline experiments can enable either option separately.
+
+```text
+score = EIG * (floor + (1 - floor) * P_joint) / (1 + repeats)
+```
+
+The default floor is 1. Without charge constraints the probability factor is
+also 1. The repeat count defaults to zero. When enabled, it counts successful
+observations within 1e-6 of the query on **each** normalized current and K1
+axis. Failed measurements never increase the count. The charge probability
+depends only on currents. Initialization, raw EIG stopping tests, recommendation
+and independent verification retain their original rules. Weighted suggestions
+record the score and weight separately from `eig_nats`. Weighted checkpoints use
+v13 without a charge baseline and v14 with one. Older archives keep both options off.
+
+Run the paired synthetic comparison in a new output directory from the repo root.
+
+```sh
+python3 scripts/ablate_emit_multipoint_queries.py --output runs/multipoint-bax/query_weights --budget 120 --seeds 4
+```
+
+Arms A/B/C/D run the original policy, charge weighting, repeat penalty and
+both changes respectively. Each synthetic 3D case uses the same seed and
+noise streams across arms. The budget covers baseline (21), search (78 at
+the default budget, including initialization) and verification (21).
+`first_improved_check` uses evaluator-only noiseless checks every 20 search
+points and at the search budget. Only the terminal scan supplies the measured
+verification result. The synthetic charge window means, reduced numerical
+settings and analytic beam are for algorithm comparisons only.
 Initial and active exploratory queries can be below the threshold: these are
 optimization constraints, not a safe-exploration guarantee or a machine interlock.
 

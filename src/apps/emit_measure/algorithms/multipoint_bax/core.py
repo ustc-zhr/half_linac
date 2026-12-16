@@ -18,7 +18,9 @@ from .types import Config, Domain, Observation, Recommendation, Suggestion, char
 SCHEMA = "half_multipoint_bax_v1"
 IMPLEMENTATION = "rbf-width-output-neighborhood-v12"
 LEGACY_IMPLEMENTATION = "rbf-width-output-neighborhood-v11"
-_VERSIONS = {f"rbf-width-output-neighborhood-v{n}": n for n in range(2, 13)}
+WEIGHTED_IMPLEMENTATION = "rbf-width-output-neighborhood-v13"
+WEIGHTED_BASELINE_IMPLEMENTATION = "rbf-width-output-neighborhood-v14"
+_VERSIONS = {f"rbf-width-output-neighborhood-v{n}": n for n in range(2, 15)}
 
 
 class MultipointBAX:
@@ -165,6 +167,20 @@ class MultipointBAX:
             qmc_samples=self.config.information_qmc_samples)
         return information, outputs
 
+    def _query_weights(self, queries, history):
+        """Outer search only. Charge depends on currents, repeats also depend on K1."""
+        queries = np.atleast_2d(queries)
+        floor = self.config.feasibility_weight_floor
+        joint = np.ones(len(queries))
+        if floor < 1 and self.charge_limits:
+            _, joint = feasibility(self._fit(), self.charge_limits, queries[:, :-1])
+        repeats = np.zeros(len(queries), dtype=int)
+        if self.config.penalize_repeats and len(history):
+            # Normalized tolerance also covers the local solver's finite differences.
+            matches = np.all(np.abs(queries[:, None, :] - history) <= 1e-6, axis=2)
+            repeats = matches.sum(axis=1)
+        return (floor + (1. - floor)*joint)/(1 + repeats), joint, repeats
+
     def propose(self):
         if self.attempts >= self.config.query_budget:
             return Suggestion("budget_exhausted")
@@ -176,6 +192,8 @@ class MultipointBAX:
             current, k1 = self.domain.physical(coordinate)
             self._last_suggestion = Suggestion("ready", current, k1, "initial")
             return copy.deepcopy(self._last_suggestion)
+        history = np.asarray([self.domain.normalize(o.current_a, o.k1) for o in self.observations]
+                             if self.config.penalize_repeats else [])
         diagnostics = []
         status = "numerical_failure"
         for review in (False, True):
@@ -183,18 +201,36 @@ class MultipointBAX:
             seed = seed_for(self.config.seed, "acquisition", self.attempts, review)
             try:
                 information, outputs = self._information(seed, multiplier)
+                # Preserve the zero-information diagnostic used by width recovery.
+                weighted = information.valid_output_fraction > 0 and (
+                    self.config.penalize_repeats or
+                    (self.config.feasibility_weight_floor < 1 and bool(self.charge_limits)))
                 def loss(x):
-                    return -information(x)
+                    score = information(x)
+                    if weighted:
+                        score = score * self._query_weights(x, history)[0]
+                    return -score
                 query, value, _ = self._search(loss, self.domain.dimension+1, seed_for(seed, "outer"),
                                                multiplier=multiplier)
+                gain = -value
+                ranking = {}
+                if weighted and query is not None and np.isfinite(value):
+                    weight, joint, repeats = self._query_weights(query, history)
+                    # The information threshold and Suggestion.eig_nats use raw EIG.
+                    gain = -value / weight[0]
+                    ranking = dict(weighted_score=float(-value), query_weight=float(weight[0]))
+                    if self.config.feasibility_weight_floor < 1 and self.charge_limits:
+                        ranking["joint_charge_feasibility"] = float(joint[0])
+                    if self.config.penalize_repeats:
+                        ranking["repeat_count"] = int(repeats[0])
             except (FloatingPointError, np.linalg.LinAlgError) as error:
                 diagnostics.append({"seed": seed, "review": review, "error": str(error)})
                 status = "numerical_failure"
                 continue
-            gain = -value
+            eig_key = "selected_eig_nats" if ranking else "max_eig_nats"
             diagnostics.append({"seed": seed, "review": review, "sample_count": len(outputs),
                 "valid_output_fraction": information.valid_output_fraction,
-                "max_eig_nats": float(gain) if np.isfinite(gain) else None,
+                **ranking, eig_key: float(gain) if np.isfinite(gain) else None,
                 "path_support_limit": self.config.path_support*multiplier,
                 "neighbors": self.config.output_neighbors*multiplier,
                 "charge_monitors": list(self.charge_limits)})
@@ -272,7 +308,10 @@ class MultipointBAX:
     def to_checkpoint(self):
         parameters = None if not self.observations else {p: gp.parameters.tolist() for p, gp in self._fit().items()}
         baseline = self.charge_baseline
-        return {"schema": SCHEMA, "implementation": IMPLEMENTATION if baseline else LEGACY_IMPLEMENTATION,
+        implementation = IMPLEMENTATION if baseline else LEGACY_IMPLEMENTATION
+        if self.config.weighted_queries:
+            implementation = WEIGHTED_BASELINE_IMPLEMENTATION if baseline else WEIGHTED_IMPLEMENTATION
+        return {"schema": SCHEMA, "implementation": implementation,
                 **({"charge_baseline": asdict(baseline)} if baseline else {}), "domain": asdict(self.domain),
                 "config": asdict(self.config), "objective_fingerprint": self.objective.fingerprint,
                 "physics_prior": None if self.physics_prior is None else self.physics_prior.to_dict(),
@@ -290,7 +329,7 @@ class MultipointBAX:
             raise ValueError("Frozen transport/virtual scan differs from checkpoint")
         config = dict(data["config"])
         baseline = data.get("charge_baseline")
-        if (baseline is not None) != (version >= 12):
+        if (baseline is not None) != (version in (12, 14)):
             raise ValueError("Charge baseline disagrees with checkpoint version")
         if version < 9 and config.get('width_noise_mode', 'observed') != 'observed':
             raise ValueError('Legacy checkpoints cannot change the width likelihood mode')
@@ -303,6 +342,9 @@ class MultipointBAX:
             config.setdefault("initial_design", "random")
         if version <= 3:
             config.setdefault("information_estimator", "analytic_marginal")
+        resolved = Config(**config)
+        if resolved.weighted_queries != (version >= 13):
+            raise ValueError("Query weighting disagrees with checkpoint version")
         stored = data.get('physics_prior')
         if stored is not None:
             archived = load_physics_prior(stored)
@@ -313,7 +355,7 @@ class MultipointBAX:
             physics_prior = archived
         elif physics_prior is not None or data.get('physics_prior_fingerprint') is not None:
             raise ValueError('Cannot add or replace the prior of an archived run')
-        obj = cls(Domain(**data["domain"]), objective, Config(**config), physics_prior=physics_prior,
+        obj = cls(Domain(**data["domain"]), objective, resolved, physics_prior=physics_prior,
                   charge_baseline=ChargeBaseline(**baseline) if baseline is not None else None)
         for row in data["observations"]:
             obj.observe(Observation(**row))

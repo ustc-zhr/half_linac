@@ -91,6 +91,7 @@ class ContinuousPageTests(unittest.TestCase):
         self.assertEqual(worker.arguments['ict1_constraint'].element_id, 'ICT01')
         self.assertEqual(worker.arguments['ict2_constraint'].element_id, 'ICT02')
         self.assertEqual(worker.arguments['numerical'].query_budget, 50)
+        self.assertFalse(worker.arguments['numerical'].weighted_queries)
         self.assertEqual(worker.arguments['numerical'].initial_design, 'random')
         self.assertEqual(worker.arguments['numerical'].width_noise_mode, 'fixed')
         self.assertEqual(worker.arguments['numerical'].scan_backend, 'adaptive_pyemittance')
@@ -98,6 +99,90 @@ class ContinuousPageTests(unittest.TestCase):
         self.assertEqual(worker.arguments['numerical'].recommendation_review_features, 2048)
         self.assertEqual(worker.arguments['measurement_scan'],'fixed')
         self.assertFalse(f.fixture.writes)
+
+    def test_query_strategy_d_passes_weights_and_describes_enabled_monitors(self):
+        self.real_dialog()
+        f = self.fixture()
+        strategy = self.page.query_strategy
+        self.assertEqual(strategy.currentData(), 'A')
+        self.assertEqual(strategy.count(), 2)
+        strategy.setCurrentIndex(strategy.findData('D'))
+        self.assertIn('only discourages repeats', self.page.note.text())
+        self.page.ict1_enabled.setChecked(True)
+        self.assertIn('ICT1 limits', self.page.note.text())
+        self.page.ict2_enabled.setChecked(True)
+        self.assertIn('ICT1 and ICT2', self.page.note.text())
+        self.page.ict1_limit.minimum.setText('.8')
+        self.page.ict2_limit.minimum.setText('.7')
+        self.page.budget.setValue(22)
+        with patch.object(self.dialog, 'selected_variables', return_value=f.variables), \
+             patch.object(self.host, 'optimization_parameters', return_value=f.paras), \
+             patch.object(self.page, 'launch') as launch, patch.object(self.page, 'show_error') as error:
+            self.dialog.start_button.click()
+        error.assert_not_called()
+        options = launch.call_args.args[0].arguments
+        settings = options['numerical']
+        self.assertEqual(settings.feasibility_weight_floor, .15)
+        self.assertTrue(settings.penalize_repeats)
+        self.assertEqual(settings.minimum_feasibility_probability, .95)
+        self.assertEqual(settings.scan_backend, 'fixed')
+        self.assertEqual(options['ict1_constraint'].minimum_nc, .8)
+        self.assertEqual(options['ict2_constraint'].minimum_nc, .7)
+        # Keep the test model small and exercise archive creation with injected I/O only.
+        f.config = replace(f.config, feasibility_weight_floor=settings.feasibility_weight_floor,
+                           penalize_repeats=settings.penalize_repeats)
+        f.options['charge_samplers'] = f.machine.samplers
+        workflow = f.build(ict1_constraint=options['ict1_constraint'], ict2_constraint=options['ict2_constraint'])
+        workflow.request_pause()
+        self.assertEqual(workflow.run()['status'], 'paused')
+        before = workflow.path.read_bytes()
+        strategy.setCurrentIndex(strategy.findData('A'))
+        self.page.open_archive(workflow.path)
+        self.assertEqual(strategy.currentData(), 'D')
+        self.assertFalse(strategy.isEnabled())
+        self.assertIn('D · ICT', self.page.summary.text())
+        with patch.object(self.page, 'launch') as launch:
+            self.dialog.start_button.click()
+        self.assertTrue(launch.call_args.args[0].resume)
+        self.assertEqual(launch.call_args.args[0].arguments, {})
+        self.assertEqual(workflow.path.read_bytes(), before)
+        self.assertFalse(f.fixture.reads)
+        self.assertFalse(f.fixture.writes)
+        def load(context, directory, **kwargs):
+            return load_multipoint_experiment(context, directory, machine_options=f.options, **kwargs)
+
+        with patch.object(page_module, 'load_multipoint_experiment', side_effect=load), \
+             patch.object(self.host, 'display'):
+            self.dialog.start_button.click()
+            self.pump(lambda: not self.dialog.busy())
+        self.assertEqual(self.page.saved['status'], 'completed', self.page.error)
+        core_config = self.page.saved['core']['config']
+        self.assertEqual(core_config['feasibility_weight_floor'], .15)
+        self.assertTrue(core_config['penalize_repeats'])
+        self.assertEqual(set(self.page.workflow.core.charge_limits), {'ict1', 'ict2'})
+        self.page.clear_button.click()
+        self.assertEqual(strategy.currentData(), 'A')
+        self.assertTrue(strategy.isEnabled())
+        gui.main.epics.caput.assert_not_called()
+
+    def test_legacy_and_custom_query_weights_do_not_change_new_choices(self):
+        self.real_dialog()
+        f = self.fixture()
+        f.config = replace(f.config, feasibility_weight_floor=.3)
+        workflow = f.build()
+        workflow.request_pause()
+        workflow.run()
+        self.page.open_archive(workflow.path)
+        strategy = self.page.query_strategy
+        self.assertEqual(strategy.currentData(), 'custom')
+        self.assertIn('0.3', strategy.currentText())
+        self.assertFalse(strategy.isEnabled())
+        self.page.clear_button.click()
+        self.assertEqual(strategy.count(), 2)
+        strategy.setCurrentIndex(strategy.findData('D'))
+        self.page.restore_query_strategy({'model_mode': 'ordinary'})
+        self.assertEqual(strategy.currentData(), 'A')
+        gui.main.epics.caput.assert_not_called()
 
     def test_ordinary_start_can_reuse_prior_conditions_without_noise_calibration(self):
         self.real_dialog()
