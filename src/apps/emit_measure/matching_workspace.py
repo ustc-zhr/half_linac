@@ -18,7 +18,7 @@ from half_linac.src.shared.machine_profile import (
     build_model_backend, build_model_snapshot, model_snapshot_lattice_overrides,
     resolve_app_runtime_paths, resolve_write_target, resolve_channel, require_workflow_write_allowed,
 )
-from .matching import (Point, Twiss, MeasurementBaseline, MagnetLimit, MatchingRequest, Cancelled,
+from .matching import (Point, Twiss, TwissTarget, MeasurementBaseline, MagnetLimit, MatchingRequest, Cancelled,
                        solve_matching, compare_measurement, save_result, save_failure, load_result, export_csv)
 from .matching_model import ElegantMatchingModel
 from .matching_import import import_measurement, measurement_from_dict
@@ -64,6 +64,7 @@ class MatchingWorkspace(QWidget):
         self.loaded_measurement = None
         self.extra_overrides = {}
         self.model = None
+        self.design_rows = None
         self.revision = 0
         self.updating = False
         layout = QVBoxLayout(self)
@@ -135,9 +136,8 @@ class MatchingWorkspace(QWidget):
             ("Mismatch tolerance (Bmag − 1)", self.tolerance),
         ]):
             field_grid = grid if i < 2 else target_grid
-            field_row = i if i < 2 else 1
-            field_grid.addWidget(QLabel(label), field_row, 0)
-            field_grid.addWidget(widget, field_row, 1)
+            field_grid.addWidget(QLabel(label), i, 0)
+            field_grid.addWidget(widget, i, 1)
         reference_row = QHBoxLayout()
         reference_row.addWidget(QLabel("Measurement"))
         reference_row.addWidget(self.source, 1)
@@ -150,6 +150,28 @@ class MatchingWorkspace(QWidget):
         target_row.addWidget(QLabel("Boundary"))
         target_row.addWidget(self.target_edge)
         target_grid.addLayout(target_row, 0, 0, 1, 2)
+        target_optics = QGridLayout()
+        target_grid.addLayout(target_optics, 1, 0, 1, 2)
+        self.target_mode = QComboBox()
+        self.target_mode.addItems(["Design", "Custom"])
+        self.target_mode.setToolTip("Custom starts with the design values at this boundary.")
+        target_optics.addWidget(QLabel("Target Twiss"), 0, 0)
+        target_optics.addWidget(self.target_mode, 1, 0, 2, 1)
+        self.target_edits = {}
+        for column, (key, heading) in enumerate((("beta", "β [m]"), ("alpha", "α")), 2):
+            target_optics.addWidget(QLabel(heading), 0, column)
+            target_optics.setColumnStretch(column, 1)
+            for row, plane in enumerate(("x", "y"), 1):
+                if column == 2:
+                    target_optics.addWidget(QLabel(plane.upper()), row, 1)
+                edit = QLineEdit()
+                edit.setMinimumWidth(0)
+                edit.setAlignment(Qt.AlignRight)
+                edit.setAccessibleName(f"Target {plane.upper()} {heading}")
+                edit.setReadOnly(True)
+                edit.textChanged.connect(self.invalidate)
+                self.target_edits[plane, key] = edit
+                target_optics.addWidget(edit, row, column)
         twiss_grid = QGridLayout()
         grid.addLayout(twiss_grid, 3, 0, 1, 2)
         for column, label in enumerate(("Plane", "β [m]", "α", "ε [mm mrad]")):
@@ -173,7 +195,7 @@ class MatchingWorkspace(QWidget):
         self.envelope_button.setProperty("role", "diagnostic")
         self.envelope_button.setProperty("compact", "true")
         self.envelope_button.clicked.connect(self.edit_envelope_limits)
-        target_grid.addWidget(self.envelope_button, 2, 0, 1, 2)
+        target_grid.addWidget(self.envelope_button, 3, 0, 1, 2)
         for plane in ("x", "y"):
             default_mm = (
                 workflow.matching_default_envelope_mm.get(plane) if workflow else None
@@ -221,7 +243,7 @@ class MatchingWorkspace(QWidget):
         right_layout.setSpacing(8)
         optics_card = self._card(right_layout, "Optics & proposed K1",
                                  "Compare calculated optics and proposed K1 changes.")
-        self.figure = Figure(figsize=(7, 3.5), tight_layout=True)
+        self.figure = Figure(figsize=(7, 3.5), tight_layout={"pad": 0.65, "rect": (0, 0, 1, 0.89)})
         self.canvas = FigureCanvasQTAgg(self.figure)
         self.canvas.setMinimumHeight(200)
         self.canvas.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
@@ -284,8 +306,11 @@ class MatchingWorkspace(QWidget):
         actions.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(actions)
         self.line.currentIndexChanged.connect(self.change_line)
-        for widget in [self.source, self.target, self.source_edge, self.target_edge]:
+        for widget in (self.source, self.source_edge):
             widget.currentIndexChanged.connect(self.invalidate)
+        for widget in (self.target, self.target_edge):
+            widget.currentIndexChanged.connect(self.target_changed)
+        self.target_mode.currentIndexChanged.connect(self.target_mode_changed)
         for edit in [self.energy, self.tolerance, *self.edits.values(), *self.envelopes.values()]:
             edit.textChanged.connect(self.invalidate)
         self.table.itemChanged.connect(self.invalidate)
@@ -442,10 +467,85 @@ class MatchingWorkspace(QWidget):
             except Exception as exc:
                 self.invalidate(); self.status.setText(str(exc))
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.preview_design()
+
+    def preview_design(self):
+        if self.model is None or self.design_rows is not None or not self.isVisible():
+            return
+        if self.worker and self.worker.isRunning():
+            return
+
+        def loaded(rows):
+            self.design_rows = rows
+            if self.target_mode.currentText() == "Design":
+                self.fill_target()
+
+        def failed(failure):
+            self.status.setText("Design preview unavailable. " + failure["message"])
+            for edit in self.target_edits.values():
+                edit.setPlaceholderText("Unavailable")
+
+        for edit in self.target_edits.values():
+            edit.setPlaceholderText("Loading…")
+        self.run_task(lambda cancel: self.model.design_boundaries(), loaded, failed)
+
+    def fill_target(self, values=None):
+        if values is None and self.design_rows is not None:
+            point = Point(self.target.currentText(), self.target_edge.currentText())
+            values = self.design_rows[self.model.position(point)]
+        for (plane, key), edit in self.target_edits.items():
+            edit.blockSignals(True)
+            edit.setText("" if values is None else f"{getattr(values[plane], key):.12g}")
+            edit.setPlaceholderText("Unavailable" if edit.isReadOnly() else "Required")
+            edit.blockSignals(False)
+
+    def target_changed(self):
+        if self.updating:
+            return
+        if self.target_mode.currentText() == "Design":
+            self.fill_target()
+            self.invalidate()
+        else:
+            self.target_mode.setCurrentText("Design")
+
+    def target_mode_changed(self):
+        design = self.target_mode.currentText() == "Design"
+        for edit in self.target_edits.values():
+            edit.setReadOnly(design)
+            edit.setPlaceholderText("Unavailable" if design else "Required")
+        if design:
+            self.fill_target()
+        self.invalidate()
+
+    def custom_target(self):
+        if self.target_mode.currentText() == "Design":
+            return None
+        targets = {}
+        for plane in ("x", "y"):
+            values = {}
+            for key, label in (("beta", "β [m]"), ("alpha", "α")):
+                edit = self.target_edits[plane, key]
+                try:
+                    value = float(edit.text())
+                    if not math.isfinite(value) or (key == "beta" and value <= 0):
+                        raise ValueError
+                except ValueError:
+                    self.input_tabs.setCurrentIndex(0)
+                    edit.setFocus()
+                    edit.selectAll()
+                    required = "a positive finite number" if key == "beta" else "a finite number"
+                    raise ValueError(f"Target {plane.upper()} {label} must be {required}.") from None
+                values[key] = value
+            targets[plane] = TwissTarget(**values)
+        return targets
+
     def change_line(self):
         try:
             model = ElegantMatchingModel(build_model_backend(self.context, line_name=self.line.currentData()))
             self.model = model
+            self.design_rows = None
             self.extra_overrides = {}
             self.updating = True
             for combo in (self.source, self.target):
@@ -478,7 +578,8 @@ class MatchingWorkspace(QWidget):
             for names in groups:
                 if set(names) <= set(quads): self.presets.addItem(names[0] + "–" + names[-1], names)
             self.updating = False
-            self.invalidate()
+            self.target_changed()
+            self.preview_design()
         except Exception as exc:
             self.updating = False; self.model = None; self.status.setText(str(exc))
 
@@ -673,6 +774,7 @@ class MatchingWorkspace(QWidget):
 
     def calculate_match(self):
         try:
+            targets = self.custom_target()
             magnets = self.selected_magnet_limits()
             measurement = self.measurement()
             envelope = {p: float(edit.text()) * 1e-3 if edit.text().strip() else None for p, edit in self.envelopes.items()}
@@ -689,6 +791,7 @@ class MatchingWorkspace(QWidget):
                 envelope,
                 initial_evaluations=initial_evaluations,
                 max_evaluations=max_evaluations,
+                target_twiss=targets,
             )
             self.model.assert_unchanged(self.model.fingerprint)
             self.active_matching_request = request
@@ -706,6 +809,8 @@ class MatchingWorkspace(QWidget):
 
     def show_result(self, result):
         self.result = result; self.comparison = None; self.stale = False
+        if result.request.get("target_twiss") is None:
+            self.fill_target(result.target_twiss)
         self.comparison_label.setText("Not yet remeasured")
         self.draw_result()
         self.update_execution_buttons()
@@ -745,6 +850,8 @@ class MatchingWorkspace(QWidget):
 
     def draw_result(self):
         result = self.result
+        custom = result.request.get("target_twiss") is not None
+        targets = result.target_twiss
         labels = {"model_target_met": "Model target met", "model_improved": "Model improved; target not met",
                   "no_usable_suggestion": "No usable suggestion"}
         diagnostics = result.diagnostics
@@ -754,7 +861,7 @@ class MatchingWorkspace(QWidget):
             for name, bound in diagnostics.get("active_bounds", {}).items()
             if bound
         ]
-        self.status.setText(f"{labels[result.status]} · Bmag X/Y: "
+        self.status.setText(f"{labels[result.status]} · {'Custom' if custom else 'Design'} target · Bmag X/Y: "
             f"{diagnostics['after_bmag']['x']:.5g} / {diagnostics['after_bmag']['y']:.5g} · "
             f"response rank {diagnostics['rank']}/4\n"
             f"Diagnosis: {diagnostics.get('outcome_reason', 'legacy_result')} · "
@@ -765,16 +872,26 @@ class MatchingWorkspace(QWidget):
             f"{diagnostics['solver_message']}\n"
             "Envelope: quadrupole extrema + boundaries; RF/other interiors are not certified. Design RMS uses measured normalized emittance.")
         self.figure.clear()
-        axes = self.figure.subplots(3, 2)
+        axes = self.figure.subplots(3, 2, sharex="col")
         for col, p in enumerate(("x", "y")):
             for label, profiles in (("Current", result.current), ("Design", result.design), ("Candidate", result.candidate)):
                 rows = profiles[p]
                 for row, key in enumerate(("beta", "alpha", "sigma_m")):
                     axes[row, col].plot([v["s_m"] for v in rows],
                         [v[key] * (1e3 if key == "sigma_m" else 1) for v in rows], label=label)
-                    axes[row, col].set_ylabel(p.upper() + " " + ("RMS [mm]" if key == "sigma_m" else key))
+                    unit = {"beta": "β [m]", "alpha": "α", "sigma_m": "σ [mm]"}[key]
+                    axes[row, col].set_ylabel(f"{p.upper()} {unit}", fontsize=8)
                     axes[row, col].grid(alpha=0.2)
-            axes[0, col].legend(fontsize=8); axes[2, col].set_xlabel("s from match entrance [m]")
+            if custom:
+                for row, value in enumerate((targets[p].beta, targets[p].alpha)):
+                    axes[row, col].plot(result.candidate[p][-1]["s_m"], value, marker="D",
+                                        markerfacecolor="none", markersize=7, markeredgewidth=1.5,
+                                        linestyle="none", label="Custom target")
+            axes[2, col].set_xlabel("s from match entrance [m]", fontsize=8)
+        legend = axes[0, 0].legend(loc="upper center", bbox_to_anchor=(0.5, 1), ncol=4,
+                                   bbox_transform=self.figure.transFigure, columnspacing=1.2,
+                                   fontsize=8, frameon=False)
+        legend.set_in_layout(False)
         self.apply_theme(self.plot_palette)
         self.results_table.setRowCount(len(result.magnets))
         for r, (q, value) in enumerate(result.magnets.items()):
@@ -937,7 +1054,11 @@ class MatchingWorkspace(QWidget):
             self.populate(measurement_from_dict(result.request["measurement"]))
             self.updating = True
             target = result.request["target"]
+            if self.target.findText(target["element"]) < 0:
+                raise ValueError("Archive target is unavailable on this line")
             self.target.setCurrentText(target["element"]); self.target_edge.setCurrentText(target["edge"])
+            self.target_mode.setCurrentText("Custom" if result.request.get("target_twiss") is not None else "Design")
+            self.fill_target(result.target_twiss)
             self.tolerance.setText(str(result.request["tolerance"]))
             for p, value in result.request["envelope_m"].items():
                 self.envelopes[p].setText("" if value is None else str(value * 1e3))
@@ -952,6 +1073,7 @@ class MatchingWorkspace(QWidget):
             self.draw_result()
             self.status.setText("Archived suggestion (historical): recalculate before exporting K1.")
             if comparison: self.show_comparison(comparison, persist=False)
+            else: self.comparison_label.setText("Not yet remeasured")
         except Exception as exc:
             self.updating = False; self.error(exc)
 
@@ -976,6 +1098,10 @@ class MatchingWorkspace(QWidget):
     def show_comparison(self, comparison, persist=True):
         self.comparison = comparison
         lines = ["Direct remeasurement" if comparison["kind"] == "measured" else "Remeasurement transported using executed snapshot"]
+        target = comparison["target"]
+        mode = "Custom" if self.result.request.get("target_twiss") is not None else "Design"
+        lines.append(f"{mode} target at {target['element']} {target['edge']} · " + " · ".join(
+            f"{p.upper()} β={t.beta:.6g} m, α={t.alpha:.6g}" for p, t in self.result.target_twiss.items()))
         for p, v in comparison["planes"].items():
             measured = v["measured"]
             lines.append(f"{p.upper()}: β={measured['beta']:.5g}, α={measured['alpha']:.5g}, "

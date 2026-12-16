@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from .matching import Point, Twiss, propagate, positive
+from .matching import Point, Twiss, TwissTarget, propagate, positive
 
 RF_TYPES = {"RFCA", "RFCW", "MODRF"}
 MASS_MEV = 0.51099895
@@ -122,6 +122,21 @@ class ElegantMatchingModel:
         finally:
             self.backend.energy_mev = old
         return result
+
+    def design_boundaries(self):
+        """Preview all selectable boundaries in one design run, without live overrides."""
+        self.assert_unchanged(self.fingerprint)
+        old = self.backend.energy_mev
+        try:
+            self.backend.energy_mev = None  # Use the same template momentum as design().
+            rows = self.backend.get_optics_profile(
+                self.names[0], self.names[-1], seq="ent2exit", twiss_only=True)
+        finally:
+            self.backend.energy_mev = old
+        if not rows or [row["element_name"] for row in rows[1:]] != self.names:
+            raise ValueError("Design optics rows do not match the selected line")
+        return [{p: TwissTarget(float(row[f"beta_{p}_m"]), float(row[f"alpha_{p}"]))
+                 for p in ("x", "y")} for row in rows]
 
     def design(self, start, target):
         control = self.state["control"]

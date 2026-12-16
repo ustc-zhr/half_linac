@@ -16,7 +16,8 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication
 from half_linac.src.shared.machine_profile import load_app_context, resolve_write_target
 from half_linac.src.apps.emit_measure.matching import (
-    Point, Twiss, MeasurementBaseline, MagnetLimit, MatchingRequest, MatchingResult,
+    Point, Twiss, TwissTarget, MeasurementBaseline, MagnetLimit, MatchingRequest, MatchingResult,
+    save_result,
 )
 from half_linac.src.apps.emit_measure.matching_workspace import MatchingWorkspace
 from half_linac.src.apps.emit_measure.matching_import import import_measurement
@@ -37,6 +38,80 @@ class WorkspaceTests(unittest.TestCase):
     def tearDown(self):
         self.workspace.timer.stop(); self.workspace.close()
         self.writes.stop(); self.reads.stop()
+
+    def test_custom_target_preview_validation_and_boundary_reset(self):
+        w = self.workspace
+        values = {"x": TwissTarget(18.6, 0.6), "y": TwissTarget(12, -0.14)}
+        rows = [{"x": TwissTarget(1, 0), "y": TwissTarget(2, 0)}] * (len(w.model.names) + 1)
+        rows[w.model.position(Point("QL12", "exit"))] = values
+        with patch.object(w.model, "design_boundaries", return_value=rows), \
+             patch.object(w, "run_task", side_effect=lambda op, done, fail: done(op(None))):
+            w.show()
+        w.select_group()
+        self.assertTrue(all(edit.isReadOnly() for edit in w.target_edits.values()))
+        self.assertIsNone(w.custom_target())
+        self.assertEqual(w.target_edits["x", "beta"].text(), "18.6")
+        w.target_mode.setCurrentText("Custom")
+        self.assertEqual(w.custom_target(), values)
+        self.assertTrue(all(not edit.isReadOnly() for edit in w.target_edits.values()))
+        for key, bad in (("beta", "0"), ("beta", "-1"), ("alpha", "nan"), ("alpha", "")):
+            edit = w.target_edits["y", key]
+            old = edit.text()
+            edit.setText(bad)
+            with patch.object(w, "error") as error, patch.object(w, "run_task") as run:
+                w.calculate_match()
+                self.assertIn("Target Y", str(error.call_args.args[0]))
+                run.assert_not_called()
+            edit.setText(old)
+        w.stale = False
+        w.target_edits["x", "alpha"].setText("-1.2")
+        self.assertTrue(w.stale)
+        w.populate(MeasurementBaseline(Point("QL07"), 114,
+            {p: Twiss(3, 0, 1e-8) for p in "xy"}, "half", "vm", "ALL_MAIN",
+            {q: {"K1": 0} for q in w.presets.currentData()}))
+        with patch.object(w, "run_task") as run, patch.object(w, "error") as error:
+            w.calculate_match()
+            error.assert_not_called()
+            run.assert_called_once()
+        self.assertEqual(w.active_matching_request.target_twiss["x"], TwissTarget(18.6, -1.2))
+        self.assertEqual(w.active_matching_request.target_twiss["y"], values["y"])
+        w.target_edge.setCurrentText("entrance")
+        self.assertEqual(w.target_mode.currentText(), "Design")
+        self.assertEqual(w.target_edits["x", "beta"].text(), "1")
+        self.assertTrue(w.target_edits["x", "alpha"].isReadOnly())
+
+    def test_open_custom_then_legacy_archive_and_invalidate(self):
+        w = self.workspace
+        baseline = MeasurementBaseline(Point("QL07"), 114, {p: Twiss(3, 0, 1e-8) for p in "xy"},
+            "half", "vm", "ALL_MAIN", {"QL07": {"K1": 0}}, same_state_declared=True)
+        targets = {"x": TwissTarget(20, 0.4), "y": TwissTarget(11, -0.25)}
+        request = MatchingRequest(baseline, Point("QL12", "exit"),
+            {"QL07": MagnetLimit(-5, 5, 2)}, target_twiss=targets)
+        profiles = {p: [dict(s_m=1, beta=3, alpha=0, emittance=1e-8, sigma_m=1e-4)] for p in "xy"}
+        result = MatchingResult(asdict(request), w.model.snapshot, asdict(baseline.point), {},
+            profiles, profiles, profiles, {}, "model_target_met",
+            {"after_bmag": {"x": 1., "y": 1.}, "rank": 4, "evaluations": 1, "solver_message": "OK"})
+        with tempfile.TemporaryDirectory() as d, patch.object(w, "error") as error:
+            path = Path(d) / "result.json"
+            with patch("PyQt5.QtWidgets.QFileDialog.getOpenFileName", return_value=(str(path), "")):
+                save_result(path, result)
+                w.open_archive()
+                error.assert_not_called()
+                self.assertTrue(w.stale)
+                self.assertEqual(w.custom_target(), targets)
+                self.assertEqual(w.figure.axes[0].lines[-1].get_label(), "Custom target")
+                w.stale = False
+                w.update_execution_buttons()
+                self.assertTrue(w.apply_button.isEnabled())
+                w.target_edits["x", "beta"].setText("22")
+                self.assertFalse(w.apply_button.isEnabled())
+                self.assertEqual(w.result.target_twiss, targets)
+                result.request.pop("target_twiss")
+                save_result(path, result)
+                w.open_archive()
+                error.assert_not_called()
+                self.assertIsNone(w.custom_target())
+                self.assertEqual(w.target_edits["x", "beta"].text(), "3")
 
     def test_construct_groups_and_manual_si_input(self):
         w = self.workspace

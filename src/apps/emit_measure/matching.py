@@ -44,20 +44,27 @@ class Point:
 
 
 @dataclass(frozen=True)
-class Twiss:
+class TwissTarget:
     beta: float
     alpha: float
-    emittance: float
 
     def __post_init__(self):
         positive(self.beta, "beta")
-        positive(self.emittance, "geometric emittance")
         if not math.isfinite(self.alpha):
             raise ValueError("alpha must be finite")
 
     @property
     def gamma(self):
         return (1 + self.alpha**2) / self.beta
+
+
+@dataclass(frozen=True)
+class Twiss(TwissTarget):
+    emittance: float
+
+    def __post_init__(self):
+        super().__post_init__()
+        positive(self.emittance, "geometric emittance")
 
     def initial(self):
         return {"beta0": self.beta, "alpha0": self.alpha, "gamma0": self.gamma}
@@ -123,6 +130,7 @@ class MatchingRequest:
     envelope_m: dict[str, float | None] = field(default_factory=lambda: {"x": None, "y": None})
     initial_evaluations: int | None = None
     max_evaluations: int = 100
+    target_twiss: dict[str, TwissTarget] | None = None
 
 
 @dataclass
@@ -138,6 +146,13 @@ class MatchingResult:
     status: str
     diagnostics: dict
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+    @property
+    def target_twiss(self):
+        custom = self.request.get("target_twiss")
+        if custom is None:
+            return design_targets(self.design)
+        return {p: TwissTarget(**custom[p]) for p in ("x", "y")}
 
 
 def check_snapshot(model, measurement, points):
@@ -157,8 +172,16 @@ def endpoint(profile):
     return Twiss(row["beta"], row["alpha"], row["emittance"])
 
 
+def design_targets(profiles):
+    return {p: TwissTarget(profiles[p][-1]["beta"], profiles[p][-1]["alpha"]) for p in ("x", "y")}
+
+
 def solve_matching(model, request: MatchingRequest, cancelled: Callable[[], bool] = lambda: False):
     baseline = deepcopy(request.measurement)
+    targets = request.target_twiss
+    if targets is not None and (set(targets) != {"x", "y"} or
+                                any(type(t) is not TwissTarget for t in targets.values())):
+        raise ValueError("Custom target requires beta and alpha for both X and Y")
     positive(request.tolerance, "matching tolerance")
     if request.max_evaluations < 1:
         raise ValueError("Maximum evaluation budget must be positive")
@@ -202,7 +225,8 @@ def solve_matching(model, request: MatchingRequest, cancelled: Callable[[], bool
                 e = row["energy_mev"]
                 row["emittance"] = initial[p].emittance * ref_p / math.sqrt(e * (e + 2 * mass))
                 row["sigma_m"] = math.sqrt(row["beta"] * row["emittance"])
-    design = {p: endpoint(design_profiles[p]) for p in ("x", "y")}
+    if targets is None:
+        targets = design_targets(design_profiles)
     calls = 0
     cache = {}
 
@@ -223,7 +247,7 @@ def solve_matching(model, request: MatchingRequest, cancelled: Callable[[], bool
     def optical_residual(profiles):
         residual = []
         for p in ("x", "y"):
-            t, d = endpoint(profiles[p]), design[p]
+            t, d = endpoint(profiles[p]), targets[p]
             residual.extend([math.log(t.beta / d.beta), t.alpha - d.alpha * t.beta / d.beta])
         return np.array(residual)
 
@@ -278,7 +302,7 @@ def solve_matching(model, request: MatchingRequest, cancelled: Callable[[], bool
         candidate = evaluate(fit.x)
         residual_after = residual(fit.x)
         attempt_target_met = all(
-            mismatch(endpoint(candidate[plane]), design[plane]) - 1 <= request.tolerance
+            mismatch(endpoint(candidate[plane]), targets[plane]) - 1 <= request.tolerance
             for plane in ("x", "y")
         )
         norm_before = float(np.linalg.norm(residual_before))
@@ -331,8 +355,8 @@ def solve_matching(model, request: MatchingRequest, cancelled: Callable[[], bool
     jac = np.asarray(fit.jac[:4]) * scales[np.newaxis, :]
     singular = np.linalg.svd(jac, compute_uv=False)
     rank = int(np.sum(singular > max(1e-10, singular[0] * 1e-6))) if len(singular) else 0
-    before = {p: mismatch(endpoint(current[p]), design[p]) for p in ("x", "y")}
-    after = {p: mismatch(endpoint(candidate[p]), design[p]) for p in ("x", "y")}
+    before = {p: mismatch(endpoint(current[p]), targets[p]) for p in ("x", "y")}
+    after = {p: mismatch(endpoint(candidate[p]), targets[p]) for p in ("x", "y")}
     violations = []
     for q, k, old in zip(names, fit.x, original):
         lim = request.magnets[q]
@@ -420,9 +444,9 @@ def compare_measurement(model, result: MatchingResult, measurement: MeasurementB
         raise ValueError("Target energy differs from the matching baseline; recalculate for the new energy state")
     tolerance = result.request["tolerance"] if tolerance is None else positive(tolerance, "acceptance tolerance")
     comparisons = {}
+    targets = result.target_twiss
     for p in ("x", "y"):
-        d = endpoint(result.design[p])
-        bmag = mismatch(actual[p], d)
+        bmag = mismatch(actual[p], targets[p])
         predicted = endpoint(result.candidate[p])
         comparisons[p] = {"before": asdict(endpoint(result.current[p])), "predicted": asdict(predicted),
                           "measured": asdict(actual[p]), "bmag": bmag,

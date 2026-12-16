@@ -11,7 +11,7 @@ import numpy as np
 from repo_bootstrap import ensure_repo_import_path
 ensure_repo_import_path(__file__)
 from half_linac.src.apps.emit_measure.matching import (
-    Point, Twiss, MeasurementBaseline, MatchingRequest, MagnetLimit, Cancelled,
+    Point, Twiss, TwissTarget, MeasurementBaseline, MatchingRequest, MagnetLimit, Cancelled,
     solve_matching, compare_measurement, save_result, save_failure, load_result, export_csv,
     propagate, mismatch,
 )
@@ -71,6 +71,54 @@ def fixture():
 
 
 class MatchingTests(unittest.TestCase):
+    def test_custom_targets_drive_solver_and_archived_remeasurement(self):
+        model, request = fixture()
+        request.target_twiss = {"x": TwissTarget(3.0, -0.25), "y": TwissTarget(1.4, 0.4)}
+        result = solve_matching(model, request)
+        self.assertEqual(result.status, "model_target_met")
+        self.assertTrue(result.diagnostics["attempts"][-1]["target_met"])
+        self.assertEqual(result.design, model.design(None, None))
+        for p, target in request.target_twiss.items():
+            current = result.current[p][-1]
+            self.assertAlmostEqual(result.diagnostics["before_bmag"][p],
+                                   mismatch(TwissTarget(current["beta"], current["alpha"]), target))
+            self.assertAlmostEqual(result.diagnostics["after_bmag"][p], 1, places=6)
+            self.assertAlmostEqual(result.candidate[p][-1]["beta"], target.beta, places=3)
+            self.assertAlmostEqual(result.candidate[p][-1]["alpha"], target.alpha, places=3)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "result.json"
+            save_result(path, result)
+            loaded, _ = load_result(path)
+        self.assertEqual(loaded.target_twiss, request.target_twiss)
+        # The fixture measures exactly the original design, far from both custom targets.
+        comparison = compare_measurement(model, loaded, request.measurement)
+        self.assertTrue(all(not v["within_tolerance"] for v in comparison["planes"].values()))
+        request.measurement.planes = {p: Twiss(t.beta, t.alpha, 3e-6)
+                                      for p, t in request.target_twiss.items()}
+        comparison = compare_measurement(model, loaded, request.measurement)
+        for plane in comparison["planes"].values():
+            self.assertTrue(plane["within_tolerance"])
+            self.assertAlmostEqual(plane["bmag"], 1)
+
+    def test_custom_requires_finite_dual_plane_target(self):
+        model, request = fixture()
+        for beta, alpha in ((0, 0), (-1, 0), (math.inf, 0), (1, math.nan)):
+            with self.assertRaises(ValueError):
+                TwissTarget(beta, alpha)
+        for targets in ({}, {"x": TwissTarget(3, 0)}):
+            request.target_twiss = targets
+            with self.assertRaisesRegex(ValueError, "both X and Y"):
+                solve_matching(model, request)
+        self.assertEqual(model.transports, 0)
+
+    def test_legacy_request_uses_design_for_comparison(self):
+        model, request = fixture()
+        result = solve_matching(model, request)
+        result.request.pop("target_twiss", None)
+        self.assertEqual(result.target_twiss["x"], TwissTarget(2, 0))
+        comparison = compare_measurement(model, result, request.measurement)
+        self.assertTrue(all(v["within_tolerance"] for v in comparison["planes"].values()))
+
     def test_recoverable_fixed_boundary(self):
         model, request = fixture()
         result = solve_matching(model, request)
