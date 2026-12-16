@@ -1824,6 +1824,11 @@ class myWindow(QWidget,Ui_Form):
         self.load_points_button.setToolTip("Open an archived emittance scan for review or recalculation.")
         self.exclude_points_button.setToolTip("Disable the selected scan points without deleting the rows.")
         self.restore_points_button.setToolTip("Enable all scan points in the table.")
+        for plot in (self.widget_2, self.widget_9):
+            plot.setToolTip(
+                "Each point is the squared mean beam width at one K₁. "
+                "Error bars show ±2 × mean width × standard deviation of the included widths (mm²)."
+            )
         self.lineEdit_24.setToolTip("Wait time after each K₁ change before taking the first sample.")
         self.label_32.setToolTip(self.lineEdit_24.toolTip())
         self.lineEdit_2.setToolTip(
@@ -3226,21 +3231,20 @@ class myWindow(QWidget,Ui_Form):
             value = item.text()
         return float(value)
 
-    def _enabled_scan_points(self):
+    def _enabled_scan_rows(self):
         table = self.scan_points_table
         if table is None:
-            return []
-        points = []
+            return
         for row in range(table.rowCount()):
             use_item = table.item(row, 0)
-            if use_item is None or use_item.checkState() != Qt.Checked:
-                continue
-            points.append((
-                self._scan_point_value(row, 1),
-                self._scan_point_value(row, 2),
-                self._scan_point_value(row, 3),
-            ))
-        return points
+            if use_item is not None and use_item.checkState() == Qt.Checked:
+                yield row
+
+    def _enabled_scan_points(self):
+        return [
+            tuple(self._scan_point_value(row, column) for column in (1, 2, 3))
+            for row in self._enabled_scan_rows()
+        ]
 
     def _exclude_selected_scan_points(self):
         table = self.scan_points_table
@@ -5640,6 +5644,11 @@ class myWindow(QWidget,Ui_Form):
             if len(recal_points) < 3:
                 self._warn("At least 3 active scan points are required for recalculation.")
                 return
+            quality = self.paras.scan_metadata.get("point_quality")
+            if isinstance(quality, list) and len(quality) == self.scan_points_table.rowCount():
+                self.paras.scan_metadata["point_quality"] = [
+                    quality[row] for row in self._enabled_scan_rows()
+                ]
             self._redraw_scan_points_from_table()
 
         self.paras.recal = True 
@@ -6746,72 +6755,30 @@ class scanThread(QThread):
                 m12 = mat[0,1]
                 m33 = mat[2,2]
                 m34 = mat[2,3]
-                if self.scan_strategy in ADAPTIVE_SCAN_STRATEGIES:
-                    k1_array = np.asarray(self.k1l, dtype=float)
-                    sigx_array = np.asarray(self.sigxl, dtype=float)
-                    sigy_array = np.asarray(self.sigyl, dtype=float)
-                    polynomial_design = np.column_stack(
-                        (np.ones_like(k1_array), k1_array, k1_array**2)
+                k1_array = np.asarray(self.k1l, dtype=float)
+                polynomial_design = np.column_stack(
+                    (np.ones_like(k1_array), k1_array, k1_array**2)
+                )
+                tmp["method"] = "parabolic"
+                for plane, widths, sign, m1, m2 in (
+                    ("xplane", self.sigxl, 1, m11, m12),
+                    ("yplane", self.sigyl, -1, m33, m34),
+                ):
+                    indices, selection = self._least_squares_selection(
+                        k1_array, polynomial_design, plane
                     )
-                    x_indices, x_selection = self._least_squares_selection(
-                        k1_array, polynomial_design, "xplane"
+                    tmp[plane] = self._parabolic_plane_result(
+                        sign * k1_array[indices], np.asarray(widths)[indices], m1, m2, plane
                     )
-                    y_indices, y_selection = self._least_squares_selection(
-                        k1_array, polynomial_design, "yplane"
-                    )
-                    tmp["method"] = "parabolic"
-                    tmp["xplane"] = self._parabolic_selected_plane_result(
-                        k1_array[x_indices],
-                        sigx_array[x_indices],
-                        m11,
-                        m12,
-                        "xplane",
-                        x_selection,
-                    )
-                    tmp["yplane"] = self._parabolic_selected_plane_result(
-                        -k1_array[y_indices],
-                        sigy_array[y_indices],
-                        m33,
-                        m34,
-                        "yplane",
-                        y_selection,
-                    )
-                    parabolic_summary = _method_fit_summary(
-                        "parabolic", tmp["xplane"], tmp["yplane"]
-                    )
-                    fit_summary = {"parabolic": parabolic_summary}
-                    tmp["fit_summary"] = parabolic_summary
-                    self.trigger.emit(tmp)
-                    if not self._sleep_or_stop(2):
-                        return
-                    print(f"Parabolic fitting finished: {parabolic_summary['status']}")
-                else:
-                    try:
-                        dim0 = len(self.k1l)/self.samples
-                        k1l   = np.reshape(self.k1l,  (int(dim0),self.samples))
-                        sigxl = np.reshape(self.sigxl,(int(dim0),self.samples))
-                        sigyl = np.reshape(self.sigyl,(int(dim0),self.samples))
-                    except ValueError:
-                        print("Warning: Please delete all points for a K1 value to make every step has the same samples.")
-                        print("However, this would not affect least squares method.")
-                        fit_summary = {
-                            "parabolic": {
-                                "method": "parabolic",
-                                "status": "skipped",
-                                "message": "Scan points cannot be grouped into equal samples per K₁.",
-                            }
-                        }
-                    else:
-                        tmp["method"] = "parabolic"
-                        tmp["xplane"] = self._parabolic_plane_result(k1l, sigxl, m11, m12, "xplane")
-                        tmp["yplane"] = self._parabolic_plane_result(-k1l, sigyl, m33, m34, "yplane")
-                        parabolic_summary = _method_fit_summary("parabolic", tmp["xplane"], tmp["yplane"])
-                        fit_summary = {"parabolic": parabolic_summary}
-                        tmp["fit_summary"] = parabolic_summary
-                        self.trigger.emit(tmp)
-                        if not self._sleep_or_stop(2):
-                            return
-                        print(f"Parabolic fitting finished: {parabolic_summary['status']}")
+                    tmp[plane]["fit_selection"] = selection
+
+                parabolic_summary = _method_fit_summary("parabolic", tmp["xplane"], tmp["yplane"])
+                fit_summary["parabolic"] = parabolic_summary
+                tmp["fit_summary"] = parabolic_summary
+                self.trigger.emit(tmp)
+                if not self._sleep_or_stop(2):
+                    return
+                print(f"Parabolic fitting finished: {parabolic_summary['status']}")
 
             # Least squares method
             # ========================
@@ -7044,35 +7011,6 @@ class scanThread(QThread):
             print(f"Warning: parabolic fitting failed for {plane}: {exc}")
             return _invalid_plane_result("fit_failed", str(exc))
 
-    def _parabolic_selected_plane_result(
-        self,
-        k1l,
-        sigxl,
-        m11,
-        m12,
-        plane,
-        fit_selection,
-    ):
-        try:
-            dim0 = len(k1l) / self.samples
-            grouped_k1 = np.reshape(k1l, (int(dim0), self.samples))
-            grouped_sigma = np.reshape(sigxl, (int(dim0), self.samples))
-        except ValueError:
-            result = _invalid_plane_result(
-                "fit_failed",
-                "Selected scan points cannot be grouped into equal samples per K₁.",
-            )
-        else:
-            result = self._parabolic_plane_result(
-                grouped_k1,
-                grouped_sigma,
-                m11,
-                m12,
-                plane,
-            )
-        result["fit_selection"] = fit_selection
-        return result
-
     def leastSquare(self):
         k1l  = np.asarray(self.k1l, dtype=float)
         sigx = np.array(self.sigxl)    #[mm]
@@ -7251,36 +7189,28 @@ class scanThread(QThread):
 
     # Method-2, parabolic fitting 
     #----------------------------------------
-    def parabolicfitting(self,k1l,sigxl,m11,m12):
-        # print('parabolicfitting~')
-        k1_ave   = np.mean(k1l,1)
-        sigx_ave = np.mean(sigxl,1)
-        
-        # get the error, for error bar plot
-        # err_sigx = np.max(sigxl,1)**2 - sigx_ave**2
-        err_sigx = np.std(sigxl, axis=1)
+    def parabolicfitting(self, k1l, sigxl, m11, m12):
+        # Exclusion and per-plane quality cuts can leave unequal sample counts.
+        by_k1 = defaultdict(list)
+        for k1, sigma in zip(k1l, sigxl, strict=True):
+            by_k1[k1].append(sigma)
+        if len(by_k1) < 3:
+            return _invalid_plane_result("fit_failed", "Quadratic fit requires at least 3 distinct K₁ values.")
+
+        k1_values = np.asarray(list(by_k1), dtype=float)
+        mean_sigma = np.array([np.mean(group) for group in by_k1.values()])
+        std_sigma = np.array([np.std(group) for group in by_k1.values()])
 
         if self.quad_length is None:
             trans = transfer(self.EnergyMeV, app_context=self.app_context)
             self.quad_length = trans.get_lattice_float(self.quad_name, "L")
         Lq = self.quad_length
 
-        # s_quad = lattice[self.quad_name]["S"]
-        # s_flag = lattice[self.flag_name]["S"]
-        # distance = float(s_flag) - float(s_quad) 
-     
-        xx = -k1_ave*float(Lq)
-        yy = sigx_ave**2
-        
-        ## resample the data
-        #id1 = 0
-        #id2 = steps
-        #xxx =       xx[id1:id2]
-        #yyy =       yy[id1:id2]
-        #err = err_sigx[id1:id2]
-        #plt.figure()
-        #plt.errorbar(xxx,yyy,err,fmt='.r',ecolor='g',capsize=3)
-        
+        xx = -k1_values * float(Lq)
+        yy = mean_sigma**2
+        # Propagate the within-K₁ spread from σ (mm) to the plotted σ² (mm²).
+        err_sigma_squared = 2 * mean_sigma * std_sigma
+
         # fitting with 2-nd curve
         # -------------------------
         def paraFunc(x,a,b,c):
@@ -7292,7 +7222,7 @@ class scanThread(QThread):
         tmp = {}
         tmp["xx"]     = xx
         tmp["yy"]     = yy
-        tmp["err"]    = err_sigx
+        tmp["err"]    = err_sigma_squared
         tmp["fit_yy"] = fit_yy
         
         #plt.plot(xx,fit_yy,'--b',label='fitting-curve')

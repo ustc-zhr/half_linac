@@ -25,7 +25,7 @@ def restore_scan_quality(k1_values, entries):
     The legacy serialization key is deliberately narrower than a scan reuse
     tolerance: nearby but distinguishable scan points must not inherit quality.
     """
-    exact, legacy = {}, {}
+    rows = []
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -35,16 +35,28 @@ def restore_scan_quality(k1_values, entries):
             continue
         if not math.isfinite(k1):
             continue
-        for index, key in ((exact, k1), (legacy, format(k1, ".6e"))):
-            quality = index.setdefault(key, {"x": False, "y": False})
-            for plane in ("x", "y"):
-                value = entry.get(plane)
-                if isinstance(value, dict) and value.get("usable"):
-                    quality[plane] = True
-    restored = [exact.get(float(k1), legacy.get(format(float(k1), ".6e"), {}))
-                for k1 in k1_values]
-    return ([bool(q.get("x", False)) for q in restored],
-            [bool(q.get("y", False)) for q in restored])
+        usable = {
+            plane for plane in ("x", "y")
+            if isinstance(entry.get(plane), dict) and entry[plane].get("usable")
+        }
+        rows.append((k1, usable))
+
+    # Current archives record quality in sample order. Repeated K₁ values can
+    # have different quality flags, even after the operator removes a row.
+    k1_values = list(k1_values)
+    if len(rows) == len(k1_values) and all(
+        float(value) in (k1, float(format(k1, ".6e")))
+        for value, (k1, _) in zip(k1_values, rows)
+    ):
+        restored = [quality for _, quality in rows]
+    else:
+        exact, legacy = {}, {}
+        for k1, quality in rows:
+            exact.setdefault(k1, set()).update(quality)
+            legacy.setdefault(format(k1, ".6e"), set()).update(quality)
+        restored = [exact.get(float(k1), legacy.get(format(float(k1), ".6e"), set()))
+                    for k1 in k1_values]
+    return (["x" in q for q in restored], ["y" in q for q in restored])
 
 
 @dataclass(frozen=True)

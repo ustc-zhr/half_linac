@@ -106,6 +106,69 @@ class WidthMethodTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'cannot be converted'):
             w._validate_scan_metadata(metadata, expected, 'legacy archive')
 
+    def test_recalculate_redraws_both_error_bars_from_enabled_samples(self):
+        w = self.window
+        w.lineEdit_10.setText('3')
+        paras = w.get_setting()
+        paras.scan_strategy = 'grid'
+        paras.model_snapshot_metadata = {
+            'fields': [{'element_id': paras.quad_name, 'field_name': 'L', 'value': 1.0}]
+        }
+        w.loaded_scan_metadata = w._scan_metadata_from_paras(paras)
+        for k1 in (-2, -1, 0, 1, 2):
+            for width in (.10, .12, .40 if k1 == 0 else .11):
+                sigma = width + np.sqrt(.11**2 + .01 * k1**2 + .003 * k1) - .11
+                w._append_scan_point(k1, sigma, 2 * sigma)
+
+        def transfer_map(*args, k1=0, **kwargs):
+            matrix = np.eye(4)
+            matrix[0, 0], matrix[2, 2] = 1 - k1, 1 + k1
+            matrix[0, 1] = matrix[2, 3] = 1
+            return matrix
+
+        def recalculate():
+            w.recalculate()
+            w.scan.run()
+            w._on_scan_finished()
+            warn.assert_not_called()
+            return [widget.axes.collections[0].get_segments() for widget in (w.widget_2, w.widget_9)]
+
+        with (
+            patch.object(w, '_require_model_backend_available', return_value=True),
+            patch.object(w, '_warn') as warn,
+            patch.object(main.scanThread, 'start'),
+            patch.object(main.scanThread, '_sleep_or_stop', return_value=True),
+            patch.object(main, 'transfer') as transfer,
+        ):
+            transfer.return_value.get_lattice_float.return_value = 1.0
+            transfer.return_value.get_map.side_effect = transfer_map
+            original = recalculate()
+            w.scan_points_table.selectRow(8)
+            w._exclude_selected_scan_points()
+            updated = recalculate()
+            for before, after, scale in zip(original, updated, (1, 4)):
+                self.assertEqual(len(after), 5)
+                self.assertLess(np.ptp(after[2][:, 1]), np.ptp(before[2][:, 1]))
+                # (.11 mm)² ± 2 × .11 mm × .01 mm, with double the width in Y.
+                np.testing.assert_allclose(after[2][:, 1], scale * np.array([.0099, .0143]))
+                np.testing.assert_allclose(after[3], before[3])
+            w._restore_all_scan_points()
+            np.testing.assert_allclose(recalculate(), original)
+
+            # The middle sample is rejected in X only. Removing the first
+            # sample must leave X with just the last sample, and Y with two.
+            quality = [{'k1': k1, 'x': {'usable': i != 7}, 'y': {'usable': True}}
+                       for i, (k1, _, _) in enumerate(w._enabled_scan_points())]
+            w.loaded_scan_metadata.update(
+                scan_strategy='adaptive_quality', point_quality=quality,
+                adaptive_result={'x_range': [-2, 2], 'y_range': [-2, 2]},
+            )
+            w.scan_points_table.selectRow(6)
+            w._exclude_selected_scan_points()
+            x, y = recalculate()
+            np.testing.assert_allclose(x[2][:, 1], [.40**2, .40**2])
+            self.assertAlmostEqual(np.mean(y[2][:, 1]), (.12 + .40)**2)
+
     def test_save_raw_frames_retains_the_frame_that_aborts_a_grid_scan(self):
         w = self.window
         self.assertFalse(w.save_raw_frames_checkbox.isChecked())
