@@ -27,6 +27,8 @@ profile 时看平台与机器，需要 app 细节时进入应用目录，历史�
 ## 应用说明
 
 - [apps/EMIT_INFOBAX.md](apps/EMIT_INFOBAX.md): InfoBAX 标签页、共享测量流程与离线验证
+- [HALF 全线 Twiss 与粒子跟踪诊断](analysis/half_twiss_optics_diagnosis.md) 对比色散、RF 尾场、损失和二阶传输
+- [HALF 发射度测量链验证](analysis/half_emittance_chain.md) 用逐点跟踪核对 Quad-Scan 和多屏重建，区分视野截断、测宽与反演误差
 
 - [apps/JOINT_SOLENOID_CENTERING.md](apps/JOINT_SOLENOID_CENTERING.md): 联立螺线管 Centering 的 HALF 试验流程、配置和结果边界
 - [apps/BEAM_DYNAMICS_OPERATION_NOTES.md](apps/BEAM_DYNAMICS_OPERATION_NOTES.md): BBA、Twiss 等束流动力学计算的操作边界说明
