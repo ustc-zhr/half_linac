@@ -18,9 +18,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from repo_bootstrap import ensure_repo_import_path
 ensure_repo_import_path(__file__)
 from scripts.check_emittance_matching import isolated_model
+from half_linac.src.apps.emit_measure.matching_combine import combine_measurements
 from half_linac.src.apps.emit_measure.matching import (
-    Point, Twiss, MeasurementBaseline, MatchingRequest, MagnetLimit,
-    solve_matching, mismatch, endpoint, compare_measurement,
+    Point, Twiss, TwissTarget, IterationReference, MeasurementBaseline, MatchingRequest, MagnetLimit,
+    solve_matching, mismatch, endpoint, compare_measurement, save_result, load_result, prepare_matching_initial,
 )
 from half_linac.src.shared.elegant_runtime import run_elegant_input
 from half_linac.src.shared.machine_profile.model_backend import _load_sdds_columns
@@ -87,6 +88,105 @@ def standalone(model, directory, overrides, points):
     return result
 
 
+def combined_case(model, folder):
+    """Independent QT02 entrance measurements with QL27 nominal and off."""
+    common, reference = Point("QL27"), Point("QT02")
+    points = {"common": common, "reference": reference, "start": Point("QT01")}
+    inputs, samples, starts, report = {}, {}, {}, {}
+    for p in "xy":
+        settings = {q: {"K1": float(model.elements[q]["K1"])}
+                    for q in model.required_quads([common, reference])}
+        if p == "y":
+            settings["QL27"]["K1"] = 0.
+        sample = standalone(model, folder / p, settings, points)
+        samples[p] = sample["reference"]["planes"]
+        starts[p] = sample["start"]["planes"]
+        inputs[p] = MeasurementBaseline(reference, sample["reference"]["energy"], {p: samples[p][p]},
+                                        "half", "vm", "ALL_MAIN", settings)
+    for output, other in (("x", "y"), ("y", "x")):
+        result = combine_measurements(model, inputs, common, output, confirmed=True)
+        expected = samples[output][other]
+        value = result.planes[other]
+        raw = mismatch(samples[other][other], expected)
+        corrected = mismatch(value, expected)
+        assert raw > 1.01 and abs(corrected - 1) < 1e-7
+        assert math.isclose(value.emittance, expected.emittance, rel_tol=1e-6)
+        assert result.planes[output] == samples[output][output]
+        initial, _, _ = prepare_matching_initial(model, result, points["start"])
+        entrance = {p: mismatch(initial[p], starts[output][p]) for p in "xy"}
+        assert all(abs(bmag - 1) < 1e-7 for bmag in entrance.values())
+        report[output] = dict(reconstructed=other, raw_bmag=raw, reconstructed_bmag=corrected,
+                              expected=asdict(expected), actual=asdict(value), qt01_bmag=entrance)
+    return report
+
+
+def iterative_case(model, folder):
+    """Use independent QL13 entrance samples, including one partially applied step."""
+    points = {"start": Point("QL07"), "target": Point("QL12", "exit"), "measurement": Point("QL13")}
+    names = model.required_quads([points["start"], points["target"]])
+    settings = {q: {"K1": float(model.elements[q]["K1"])} for q in names}
+    limits = {q: MagnetLimit(v["K1"] - 1, v["K1"] + 1, .5) for q, v in settings.items()}
+    settings["QL10"]["K1"] += .15
+    sample = standalone(model, folder / "before", settings, points)
+    previous = None
+    reports = []
+    for index, planes in enumerate(("xy", "x", "x", "y", "xy"), 1):
+        step = folder / str(index)
+        diagnostic = sample["measurement"]
+        measurement = MeasurementBaseline(points["measurement"], diagnostic["energy"],
+            {p: diagnostic["planes"][p] for p in planes}, "half", "vm", "ALL_MAIN",
+            deepcopy(settings), same_state_declared=True)
+        if previous:
+            comparison = compare_measurement(model, previous, measurement)
+            if len(planes) == 1:
+                assert not comparison["both_within_tolerance"]
+                assert comparison["planes"]["y" if planes == "x" else "x"]["measured"] is None
+        custom = {"x": TwissTarget(20., .4), "y": TwissTarget(11., -.25)} if index >= 3 else None
+        request = MatchingRequest(measurement, points["target"], limits, tolerance=1e-4,
+            max_evaluations=150, target_twiss=custom, upstream_confirmed=True,
+            previous=IterationReference.from_result(previous) if previous else None)
+        result = solve_matching(model, request)
+        assert result.status == "model_target_met", result.diagnostics
+        assert result.round_number == index
+        save_result(step / "matching.json", result)
+        previous, _ = load_result(step / "matching.json")
+        for q, values in result.magnets.items():
+            assert values["current"] == settings[q]["K1"]
+            settings[q]["K1"] += values["change"] * (.5 if index == 1 else 1.)
+        after = standalone(model, step / "executed", settings, points)
+        report = {}
+        for p in "xy":
+            initial = Twiss(**result.initial["planes"][p])
+            entrance_error = mismatch(initial, sample["start"]["planes"][p]) - 1
+            assert entrance_error < 1e-6
+            assert result.plane_sources[p]["round_number"] == (
+                index if p in planes else 1 if p == "y" else 3)
+            profile = result.current if index == 1 else result.candidate
+            actual = (sample if index == 1 else after)["target"]["planes"][p]
+            prediction_error = mismatch(endpoint(profile[p]), actual) - 1
+            assert prediction_error < 1e-6
+            if index > 1:
+                assert mismatch(actual, result.target_twiss[p]) - 1 <= request.tolerance
+            report[p] = {"entrance_error": entrance_error, "prediction_error": prediction_error}
+        reports.append(report)
+        print("iteration", index, planes, report, flush=True)
+        sample = after
+    # A real upstream change should appear in the measured entrance, never as
+    # evidence that an inherited plane agrees with the new beam.
+    drifted = deepcopy(settings)
+    drifted["QL06"] = {"K1": float(model.elements["QL06"]["K1"]) + .15}
+    drift = standalone(model, folder / "upstream_change", drifted, points)
+    shot = MeasurementBaseline(points["measurement"], drift["measurement"]["energy"],
+        {"x": drift["measurement"]["planes"]["x"]}, "half", "vm", "ALL_MAIN",
+        drifted, same_state_declared=True)
+    initial, _, consistency = prepare_matching_initial(model, shot, points["start"],
+        IterationReference.from_result(previous), upstream_confirmed=True)
+    assert mismatch(initial["x"], drift["start"]["planes"]["x"]) - 1 < 1e-6
+    assert consistency["x"] - 1 > 1e-6 and consistency["y"] is None
+    reports.append({"upstream_change": consistency})
+    return reports
+
+
 def run(output, selected_case=None):
     output.mkdir(parents=True, exist_ok=True)
     model = isolated_model(output)
@@ -96,6 +196,13 @@ def run(output, selected_case=None):
              ('biased_input', [f'QL{i:02d}' for i in range(7, 13)], Point('QL12', 'exit'), Point('QT02'), 'QL10', .15),
              ('qt_biased', [f'QT{i:02d}' for i in range(1, 7)], Point('QT06', 'exit'), Point('QT06', 'exit'), 'QT03', .08)]
     reports = {}
+    if selected_case in (None, "combined"):
+        reports["combined"] = combined_case(model, output / "combined")
+        (output / 'report.json').write_text(json.dumps(reports, indent=2))
+        print("combined", json.dumps(reports["combined"]), flush=True)
+    if selected_case in (None, "iterative"):
+        reports["iterative"] = iterative_case(model, output / "iterative")
+        (output / "report.json").write_text(json.dumps(reports, indent=2))
     for label, magnets, target, measured_at, perturbed, delta in cases:
         if selected_case and label != selected_case:
             continue
@@ -162,6 +269,6 @@ def run(output, selected_case=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--case', choices=('ql', 'qt', 'cross_rf', 'biased_input', 'qt_biased'))
+    parser.add_argument('--case', choices=('ql', 'qt', 'cross_rf', 'biased_input', 'qt_biased', 'iterative', 'combined'))
     args = parser.parse_args()
     run(args.output, args.case)

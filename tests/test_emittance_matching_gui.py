@@ -17,10 +17,11 @@ from PyQt5.QtWidgets import QApplication
 from half_linac.src.shared.machine_profile import load_app_context, resolve_write_target
 from half_linac.src.apps.emit_measure.matching import (
     Point, Twiss, TwissTarget, MeasurementBaseline, MagnetLimit, MatchingRequest, MatchingResult,
-    save_result,
+    save_result, compare_measurement,
 )
 from half_linac.src.apps.emit_measure.matching_workspace import MatchingWorkspace
 from half_linac.src.apps.emit_measure.matching_import import import_measurement
+from half_linac.src.apps.emit_measure.matching_combine import combine_measurements
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -38,6 +39,200 @@ class WorkspaceTests(unittest.TestCase):
     def tearDown(self):
         self.workspace.timer.stop(); self.workspace.close()
         self.writes.stop(); self.reads.stop()
+
+    def first_match(self):
+        w = self.workspace
+        names = w.presets.currentData()
+        baseline = MeasurementBaseline(Point("QL13"), 234, {p: Twiss(3, 0, 1e-8) for p in "xy"},
+            "half", "vm", "ALL_MAIN", {q: {"K1": .5} for q in names}, same_state_declared=True)
+        targets = {"x": TwissTarget(20, 0.4), "y": TwissTarget(11, -0.25)}
+        request = MatchingRequest(baseline, Point("QL12", "exit"),
+            {q: MagnetLimit(-5, 5, 2) for q in names}, target_twiss=targets)
+        profiles = {p: [dict(s_m=1, beta=3, alpha=0, emittance=1e-8, sigma_m=1e-4)] for p in "xy"}
+        initial = {"energy_mev": 114, "planes": {p: asdict(Twiss(6, -1, 2e-8)) for p in "xy"}}
+        return MatchingResult(asdict(request), w.model.snapshot, asdict(Point("QL07")), initial,
+            profiles, profiles, profiles, {q: {"current": .5, "suggested": .8, "change": .3} for q in names},
+            "model_target_met", {"after_bmag": {"x": 1., "y": 1.}, "before_bmag": {"x": 2., "y": 2.},
+                                 "rank": 4, "evaluations": 1, "solver_message": "OK"})
+
+    def test_combine_old_scan_manual_k1_and_reload(self):
+        w = self.workspace
+        c = w.combine
+        w.input_tabs.setCurrentWidget(c)
+        for p in "xy":
+            c.set_source(p, dict(machine_id="half", backend="vm", quad="QT02", flag="PRF09", energy_mev=2200,
+                fit_summary={p+"plane": dict(status="valid", beta=3, alpha=1, emittance=.01)}))
+        c.common.setCurrentText("QL27")
+        self.assertEqual([c.table.item(i, 0).text() for i in range(c.table.rowCount())], ["QL27", "QT01"])
+        self.assertFalse(c.calculate.isEnabled())
+        self.assertEqual(c.table.item(0, 3).text(), "Missing")
+        for col, k in ((1, "-.58"), (2, "0")):
+            c.table.item(0, col).setText(k)
+            c.table.item(1, col).setText("-1.315")
+        self.assertEqual(c.table.item(0, 3).text(), "Different")
+        self.assertEqual(c.table.item(1, 3).text(), "Same")
+        c.confirm.setChecked(True)
+        with patch.object(w.model, "transport", side_effect=lambda m, target: (m.planes, m.energy_mev)), \
+             patch.object(w, "run_task", side_effect=lambda op, done, fail: done(op(lambda: False))):
+            c.calculate.click()
+        self.assertTrue(c.use.isEnabled())
+        self.assertIn("Y reconstructed", c.preview.text())
+        c.use.click()
+        self.assertEqual(w.input_tabs.currentIndex(), 0)
+        self.assertIn("Optics A", w.reference_label.text())
+        baseline = w.measurement()
+        self.assertEqual(baseline.overrides["QL27"]["K1"], -.58)
+        self.assertEqual(baseline.provenance["combination"]["inputs"]["y"]["provenance"]["manual_k1"]["QL27"], 0)
+        w.import_inputs(json.loads(json.dumps(asdict(baseline))))
+        self.assertEqual(w.measurement(), baseline)
+        c.output.setCurrentIndex(1)
+        self.assertFalse(c.use.isEnabled())
+        self.assertFalse(c.confirm.isChecked())
+        w.edits["y", "alpha"].setText("2")
+        with self.assertRaisesRegex(ValueError, "Recalculate"):
+            w.measurement()
+
+    def test_combination_manual_source_can_use_one_plane(self):
+        w = self.workspace
+        w.source.setCurrentText("QT02")
+        w.energy.setText("2200")
+        for field, value in (("beta", "4"), ("alpha", "-2"), ("emittance", ".01")):
+            w.edits["x", field].setText(value)
+        w.combine.load("x", "form")
+        self.assertEqual(w.combine.inputs["x"].planes, {"x": Twiss(4, -2, 1e-8)})
+        w.edits["x", "beta"].setText("7")
+        self.assertEqual(w.combine.inputs["x"].planes["x"].beta, 4)
+
+    def test_apply_checks_combined_path_before_first_matching_magnet(self):
+        w = self.workspace
+        inputs = {p: MeasurementBaseline(Point("QT02"), 2200, {p: Twiss(4, 1, 1e-8)},
+                  "half", "vm", "ALL_MAIN", {"QL27": {"K1": k}, "QT01": {"K1": -1.3}})
+                  for p, k in (("x", -.58), ("y", 0))}
+        with patch.object(w.model, "transport", side_effect=lambda m, target: (m.planes, m.energy_mev)):
+            result = combine_measurements(w.model, inputs, Point("QL27"), "x", confirmed=True)
+        start = Point("QT01")
+        request = MatchingRequest(result, Point("QT02"), {"QT01": MagnetLimit(-5, 5, 1)})
+        w.result = MatchingResult(asdict(request), w.model.snapshot, asdict(start), {}, {}, {}, {},
+            {"QT01": dict(current=-1.3, suggested=-1.2, change=.1)}, "model_target_met", {})
+        w.stale = False
+        with patch.object(w, "execution_io") as io, patch.object(w, "error") as error, \
+             patch.object(w, "run_task", side_effect=lambda operation, done: operation(lambda: False)):
+            w.apply_suggestion()
+            error.assert_not_called()
+            _, targets, expected = io.return_value.apply.call_args.args
+            self.assertEqual(set(targets), {"QT01"})
+            self.assertEqual(expected[resolve_write_target(w.context, "QL27", quantity="K1").pv_name], -.58)
+
+    def test_iteration_sources_confirmation_and_partial_comparison(self):
+        w = self.workspace
+        w.result = self.first_match()
+        w.populate(MeasurementBaseline(Point("QL13"), 234, {p: Twiss(3, 0, 1e-8) for p in "xy"},
+            "half", "vm", "ALL_MAIN", {"QL07": {"K1": .5}}))
+        w.match_mode.setCurrentText("Iterative match")
+        self.assertEqual(w.previous.record_id, w.result.record_id)
+        self.assertEqual(w.custom_target(), w.result.target_twiss)
+        self.assertFalse(w.overrides())
+        self.assertTrue(all(not edit.text() for edit in w.edits.values()))
+        self.assertEqual(w.target.currentText(), "QL12")
+        w.import_inputs({"machine_id": "half", "backend": "vm", "quad": "QL13", "energy_mev": 234,
+            "fit_summary": {"xplane": {"status": "valid", "beta": 20.000000123, "alpha": .4,
+                                       "emittance": .01}, "yplane": {"status": "fit_failed"}}})
+        self.assertEqual(w.plane_sources["y"].currentText(), "Previous")
+        self.assertIn("QL07 entrance", w.reference_label.text())
+        self.assertTrue(w.edits["y", "beta"].isReadOnly())
+        self.assertEqual(w.edits["y", "beta"].text(), "6")
+        self.assertEqual(w.measurement().planes, {"x": Twiss(20.000000123, .4, 1e-8)})
+        w.apply_snapshot({"machine_id": "half", "control_backend": "vm", "fields": [
+            {"element_id": q, "field_name": "K1", "value": .65} for q in w.presets.currentData()]})
+        with patch.object(w, "error") as error, patch.object(w, "run_task") as run:
+            w.calculate_match()
+            self.assertIn("upstream", str(error.call_args.args[0]))
+            run.assert_not_called()
+            w.upstream_confirmed.setChecked(True)
+            w.calculate_match()
+            run.assert_called_once()
+        request = w.active_matching_request
+        self.assertTrue(request.upstream_confirmed)
+        self.assertEqual(request.previous, w.previous)
+        self.assertEqual(len(request.magnets), 6)
+        self.assertEqual(request.measurement.overrides["QL07"]["K1"], .65)
+        self.assertEqual(set(request.measurement.planes), {"x"})
+        with patch.object(w.model, "transport", return_value=(request.measurement.planes, 114)):
+            comparison = compare_measurement(w.model, w.result, request.measurement)
+        w.show_comparison(comparison, persist=False)
+        self.assertIn("Y: Not measured", w.comparison_label.text())
+        self.assertIn("incomplete", w.comparison_label.text())
+        w.stale = False
+        w.plane_sources["y"].setCurrentText("Measured")
+        self.assertTrue(w.stale)
+        self.assertFalse(w.upstream_confirmed.isChecked())
+        self.assertEqual(w.edits["y", "beta"].text(), "")
+        w.edits["y", "beta"].setText("4")
+        w.plane_sources["y"].setCurrentText("Previous")
+        w.plane_sources["x"].setCurrentText("Previous")
+        with self.assertRaisesRegex(ValueError, "At least one"):
+            w.measurement()
+        w.match_mode.setCurrentText("New match")
+        self.assertEqual(w.edits["y", "beta"].text(), "4")
+        self.assertTrue(w.plane_sources["x"].isHidden())
+        self.assertFalse(w.edits["y", "beta"].isReadOnly())
+
+    def test_iteration_archive_reload_and_next_round(self):
+        w = self.workspace
+        first = self.first_match()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "matching.json"
+            save_result(path, first)
+            with patch("PyQt5.QtWidgets.QFileDialog.getOpenFileName", return_value=(str(path), "")):
+                w.load_previous.click()
+            self.assertEqual(w.previous.record_id, first.record_id)
+            second = deepcopy(first)
+            second.record_id = "second"
+            second.request["previous"] = asdict(w.previous)
+            second.request["measurement"]["planes"].pop("y")
+            second.initial["sources"] = deepcopy(first.plane_sources)
+            second.initial["sources"]["x"].update(record_id="second", round_number=2)
+            second.initial["sources"]["y"].update(source="previous", inherited_rounds=1)
+            second.diagnostics["entrance_bmag"] = {"x": 1.05, "y": None}
+            with patch.object(w, "archive"):
+                w.show_result(second)
+            self.assertIn("Y inherited from round 1", w.input_summary.text())
+            self.assertIn("Bmag 1.05", w.consistency_label.text())
+            self.assertTrue(w.apply_button.isEnabled())
+            w.next_round.click()
+            self.assertEqual(w.previous.record_id, "second")
+            self.assertFalse(w.apply_button.isEnabled())
+            save_result(path, second)
+            with patch("PyQt5.QtWidgets.QFileDialog.getOpenFileName", return_value=(str(path), "")):
+                w.open_archive()
+            self.assertEqual(w.previous.round_number, 2)
+            self.assertEqual(w.previous.sources["y"]["record_id"], first.record_id)
+            self.assertFalse(w.overrides())
+            self.assertTrue(w.stale)
+            self.assertEqual(w.custom_target(), first.target_twiss)
+
+    def test_failed_scan_cannot_reuse_the_outgoing_round(self):
+        w = self.workspace
+        w.result = self.first_match()
+        w.match_mode.setCurrentIndex(1)
+        valid = {"status": "valid", "beta": 2, "alpha": -1, "emittance": .05}
+        payload = {"machine_id": "half", "backend": "vm", "quad": "QL13", "energy_mev": 234,
+                   "fit_summary": {"yplane": valid}}
+        w.import_inputs(payload)
+        self.assertEqual(set(w.measurement().planes), {"y"})
+        w.upstream_confirmed.setChecked(True)
+        w.stale = False
+        payload["fit_summary"] = {"xplane": {"status": "failed"}, "yplane": {"status": "failed"}}
+        with self.assertRaisesRegex(ValueError, "Neither"):
+            w.import_inputs(payload)
+        self.assertTrue(w.stale)
+        self.assertFalse(w.upstream_confirmed.isChecked())
+        with self.assertRaisesRegex(ValueError, "Enter valid"):
+            w.measurement()
+        payload["fit_summary"] = {"xplane": valid, "yplane": valid}
+        w.import_inputs(payload)
+        self.assertEqual(set(w.measurement().planes), {"x", "y"})
+        self.assertTrue(w.upstream_confirmed.isHidden())
 
     def test_custom_target_preview_validation_and_boundary_reset(self):
         w = self.workspace

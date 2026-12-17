@@ -8,7 +8,7 @@ import uuid
 from pathlib import Path
 
 from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
-from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
+from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QCheckBox,
     QLineEdit, QComboBox, QPushButton, QTableWidget, QTableWidgetItem,
     QFileDialog, QMessageBox, QMenu, QDialog, QDialogButtonBox, QSplitter, QHeaderView, QScrollArea, QFrame, QTabWidget, QSizePolicy, QAbstractItemView)
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg
@@ -19,10 +19,13 @@ from half_linac.src.shared.machine_profile import (
     resolve_app_runtime_paths, resolve_write_target, resolve_channel, require_workflow_write_allowed,
 )
 from .matching import (Point, Twiss, TwissTarget, MeasurementBaseline, MagnetLimit, MatchingRequest, Cancelled,
+                       IterationReference, check_combination,
                        solve_matching, compare_measurement, save_result, save_failure, load_result, export_csv)
 from .matching_model import ElegantMatchingModel
-from .matching_import import import_measurement, measurement_from_dict
+from .matching_import import NoValidMeasurement, import_measurement, measurement_from_dict
 from .matching_execution import K1Execution, save_execution
+from .matching_combine import combination_label
+from .matching_combine_workspace import CombineWorkspace
 
 
 class MatchingWorker(QThread):
@@ -58,6 +61,8 @@ class MatchingWorkspace(QWidget):
         self.active_execution_record = None
         self.active_matching_request = None
         self.result = None
+        self.previous = None
+        self.measured_text = {}
         self.comparison = None
         self.stale = True
         self.provenance = {"kind": "manual"}
@@ -91,17 +96,38 @@ class MatchingWorkspace(QWidget):
         left.setContentsMargins(0, 0, 6, 0)
         left.setSpacing(12)
         self.input_panel = self.input_tabs
-        measurement_card = self._card(left, "Measurement input",
-                                      "Load both planes and check the reference. Energy uses measurement + model RF.")
+        measurement_card = self._card(left, "Measurement input")
+        mode_row = QHBoxLayout()
+        self.match_mode = QComboBox()
+        self.match_mode.addItems(["New match", "Iterative match"])
+        mode_row.addWidget(QLabel("Mode"))
+        mode_row.addWidget(self.match_mode, 1)
+        self.load_previous = QPushButton("Load previous match…")
+        self.load_previous.setProperty("compact", "true")
+        self.load_previous.clicked.connect(lambda: self.open_archive(as_previous=True))
+        mode_row.addWidget(self.load_previous)
+        measurement_card.addLayout(mode_row)
+        previous_row = QHBoxLayout()
+        self.previous_label = QLabel()
+        self.previous_label.setWordWrap(True)
+        previous_row.addWidget(self.previous_label, 1)
+        self.next_round = QPushButton("Next round")
+        self.next_round.setProperty("compact", "true")
+        self.next_round.setToolTip("Use this result as the previous match and clear measurement and K1 inputs.")
+        self.next_round.clicked.connect(self.begin_iteration)
+        previous_row.addWidget(self.next_round)
+        measurement_card.addLayout(previous_row)
         measurement_actions = QHBoxLayout()
         measurement_card.addLayout(measurement_actions)
         load_button = QPushButton("Load Measurement…")
         load_button.clicked.connect(self.load_measurement)
         self.use_result_button = QPushButton("Use Result")
-        self.use_result_button.setToolTip("Load both planes from a measurement result for matching.")
+        self.use_result_button.setToolTip("Use valid measurements. Iterative matches can inherit a missing plane.")
         self.use_result_menu = QMenu(self.use_result_button)
         self.use_quad_scan_result_action = self.use_result_menu.addAction("Quad-Scan Result")
         self.use_multi_screen_result_action = self.use_result_menu.addAction("Multi-Screen Result")
+        self.use_result_menu.addSeparator()
+        self.use_result_menu.addAction("Clear for manual input", self.new_manual_input)
         self.use_quad_scan_result_action.triggered.connect(self.latest_scan)
         self.use_multi_screen_result_action.triggered.connect(self.latest_multi)
         self.use_result_button.setMenu(self.use_result_menu)
@@ -168,28 +194,47 @@ class MatchingWorkspace(QWidget):
                 edit.setMinimumWidth(0)
                 edit.setAlignment(Qt.AlignRight)
                 edit.setAccessibleName(f"Target {plane.upper()} {heading}")
+                edit.setStyleSheet("font-size: 13px; padding: 4px;")
                 edit.setReadOnly(True)
                 edit.textChanged.connect(self.invalidate)
                 self.target_edits[plane, key] = edit
                 target_optics.addWidget(edit, row, column)
         twiss_grid = QGridLayout()
         grid.addLayout(twiss_grid, 3, 0, 1, 2)
-        for column, label in enumerate(("Plane", "β [m]", "α", "ε [mm mrad]")):
+        self.plane_sources = {}
+        self.source_heading = QLabel("Source")
+        twiss_grid.addWidget(self.source_heading, 0, 1)
+        for column, label in ((0, "Plane"), (2, "β [m]"), (3, "α"), (4, "ε [mm mrad]")):
             heading = QLabel(label)
             heading.setProperty("role", "field")
             twiss_grid.addWidget(heading, 0, column)
         for row, plane in enumerate(("x", "y"), 1):
             twiss_grid.addWidget(QLabel(plane.upper()), row, 0)
-            for column, field in enumerate(("beta", "alpha", "emittance"), 1):
+            combo = QComboBox()
+            combo.addItems(["Measured", "Previous"])
+            combo.setAccessibleName(plane.upper() + " input source")
+            self.plane_sources[plane] = combo
+            twiss_grid.addWidget(combo, row, 1)
+            combo.currentIndexChanged.connect(self.sources_changed)
+            for column, field in enumerate(("beta", "alpha", "emittance"), 2):
                 edit = QLineEdit()
                 edit.setMinimumWidth(0)
                 edit.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
                 edit.setAlignment(Qt.AlignRight)
+                edit.setStyleSheet("font-size: 13px; padding: 4px;")
                 edit.setToolTip(f"{plane.upper()} · " + ("β [m]" if field == "beta" else
                                 "α" if field == "alpha" else "Geometric ε [mm mrad]"))
                 self.edits[plane, field] = edit
                 twiss_grid.addWidget(edit, row, column)
                 twiss_grid.setColumnStretch(column, 1)
+        self.reference_label = QLabel()
+        self.reference_label.setWordWrap(True)
+        measurement_card.addWidget(self.reference_label)
+        self.upstream_confirmed = QCheckBox("Upstream beam conditions are unchanged")
+        self.upstream_confirmed.toggled.connect(self.invalidate)
+        measurement_card.addWidget(self.upstream_confirmed)
+        self.match_mode.currentIndexChanged.connect(self.mode_changed)
+        self.update_iteration_controls()
         self.envelopes = {}
         self.envelope_button = QPushButton("Beam size limits… · None")
         self.envelope_button.setProperty("role", "diagnostic")
@@ -214,6 +259,8 @@ class MatchingWorkspace(QWidget):
         magnet_layout = QVBoxLayout(magnet_panel)
         magnet_layout.setContentsMargins(0, 0, 6, 0)
         self.input_tabs.addTab(magnet_scroll, "Magnets && limits")
+        self.combine = CombineWorkspace(self)
+        self.input_tabs.addTab(self.combine, "Combine X/Y")
         magnet_card = self._card(magnet_layout, "Magnet snapshot & limits",
                                  "K1 [m⁻²] · Set device bounds and max |ΔK1|; scan limits are not used.")
         self._buttons(magnet_card, [("Read current K1 snapshot", self.current_snapshot)])
@@ -276,6 +323,19 @@ class MatchingWorkspace(QWidget):
             tabs.tabBar().setExpanding(False)
         execution_card = self._card(execution_layout, "Apply & restore",
                                     "Apply writes K1 to the displayed backend. Energy settings remain unchanged.")
+        self.input_summary = QLabel()
+        self.input_summary.setWordWrap(True)
+        self.input_summary.hide()
+        execution_card.addWidget(self.input_summary)
+        self.consistency_button = QPushButton("Entrance consistency")
+        self.consistency_button.setCheckable(True)
+        self.consistency_button.hide()
+        execution_card.addWidget(self.consistency_button)
+        self.consistency_label = QLabel()
+        self.consistency_label.setWordWrap(True)
+        self.consistency_label.hide()
+        self.consistency_button.toggled.connect(self.consistency_label.setVisible)
+        execution_card.addWidget(self.consistency_label)
         execution_row = QHBoxLayout(); execution_card.addLayout(execution_row)
         self.apply_button = QPushButton("Apply suggested K1")
         self.restore_button = QPushButton("Restore previous K1")
@@ -307,7 +367,7 @@ class MatchingWorkspace(QWidget):
         layout.addLayout(actions)
         self.line.currentIndexChanged.connect(self.change_line)
         for widget in (self.source, self.source_edge):
-            widget.currentIndexChanged.connect(self.invalidate)
+            widget.currentIndexChanged.connect(self.sources_changed)
         for widget in (self.target, self.target_edge):
             widget.currentIndexChanged.connect(self.target_changed)
         self.target_mode.currentIndexChanged.connect(self.target_mode_changed)
@@ -498,6 +558,7 @@ class MatchingWorkspace(QWidget):
         for (plane, key), edit in self.target_edits.items():
             edit.blockSignals(True)
             edit.setText("" if values is None else f"{getattr(values[plane], key):.12g}")
+            edit.setCursorPosition(0)
             edit.setPlaceholderText("Unavailable" if edit.isReadOnly() else "Required")
             edit.blockSignals(False)
 
@@ -545,9 +606,13 @@ class MatchingWorkspace(QWidget):
         try:
             model = ElegantMatchingModel(build_model_backend(self.context, line_name=self.line.currentData()))
             self.model = model
+            self.combine.reset()
             self.design_rows = None
             self.extra_overrides = {}
             self.updating = True
+            self.previous = None
+            self.match_mode.setCurrentIndex(0)
+            self.clear_measurement()
             for combo in (self.source, self.target):
                 combo.clear(); combo.addItems([n for n in model.names if model.names.count(n) == 1])
             quads = [n for n in model.names if model.elements[n]["TYPE"].upper() == "QUAD"]
@@ -578,6 +643,7 @@ class MatchingWorkspace(QWidget):
             for names in groups:
                 if set(names) <= set(quads): self.presets.addItem(names[0] + "–" + names[-1], names)
             self.updating = False
+            self.update_iteration_controls()
             self.target_changed()
             self.preview_design()
         except Exception as exc:
@@ -599,39 +665,199 @@ class MatchingWorkspace(QWidget):
             if text: result.setdefault(self.table.item(r, 1).text(), {})["K1"] = float(text)
         return result
 
-    def measurement(self):
+    @property
+    def iterative(self):
+        return self.match_mode.currentIndex() == 1
+
+    def clear_measurement(self):
+        self.provenance = {"kind": "manual"}
+        self.loaded_measurement = None
+        self.extra_overrides = {}
+        self.measured_text.clear()
+        self.upstream_confirmed.setChecked(False)
+        for combo in self.plane_sources.values():
+            combo.setCurrentIndex(0)
+        for edit in self.edits.values():
+            edit.setReadOnly(False)
+            edit.clear()
+        for row in range(self.table.rowCount()):
+            self.table.item(row, 2).setText("")
+
+    def new_manual_input(self):
+        self.updating = True
+        self.clear_measurement()
+        self.energy.clear()
+        self.updating = False
+        self.sources_changed()
+        self.status.setText("Enter a reference, kinetic energy, Twiss values and the corresponding K1.")
+
+    def mode_changed(self):
+        if self.updating:
+            return
+        if self.iterative:
+            self.begin_iteration()
+        else:
+            self.previous = None
+            for combo in self.plane_sources.values():
+                combo.setCurrentIndex(0)
+            self.sources_changed()
+
+    def begin_iteration(self, *, restore=True):
+        """Use the displayed result as parent, without reusing its measurement or K1."""
+        self.invalidate()
+        self.previous = None
+        self.updating = True
+        try:
+            self.clear_measurement()
+            if self.result is None:
+                self.status.setText("Load a previous match to begin an iteration.")
+                return
+            ref = IterationReference.from_result(self.result)
+            if (ref.machine, ref.backend, ref.line) != (
+                    self.context.profile.machine.id, self.context.control_backend.name, self.line.currentData()):
+                raise ValueError("Previous match machine/backend/line differs from this workspace")
+            self.model.assert_unchanged(ref.fingerprint)
+            if restore:
+                self.restore_settings(self.result)
+            point = self.result.request["measurement"]["point"]
+            self.source.setCurrentText(point["element"])
+            self.source_edge.setCurrentText(point["edge"])
+            self.energy.clear()
+            self.previous = ref
+            self.status.setText("Load a new measurement and supply its actual K1 snapshot.")
+        except Exception as exc:
+            self.status.setText(str(exc))
+        finally:
+            self.updating = False
+            self.update_iteration_controls()
+
+    def update_iteration_controls(self):
+        ref = self.previous
+        combination = self.provenance.get("combination")
+        for widget in (self.load_previous, self.previous_label, self.source_heading,
+                       self.reference_label, *self.plane_sources.values()):
+            widget.setVisible(self.iterative)
+        self.next_round.setVisible(bool(self.iterative and self.result and
+                                        (not ref or ref.record_id != self.result.record_id)))
+        self.previous_label.setText(
+            f"Previous · Round {ref.round_number} · {ref.start.element} entrance"
+            if ref else "No previous match selected")
+        self.previous_label.setToolTip(ref.record_id if ref else "")
+        descriptions = []
+        inherited = False
+        for p, combo in self.plane_sources.items():
+            reconstructed = combination and p != combination["output"]
+            combo.setItemText(0, "Reconstructed" if reconstructed else "Measured")
+            combo.model().item(1).setEnabled(ref is not None and not combination)
+            if ref and combo.currentIndex() == 1:
+                inherited = True
+                origin = ref.sources[p]
+                descriptions.append(f"{p.upper()} · {ref.start.element} entrance · inherited from "
+                                    f"round {origin['round_number']} ({origin['measured_at'] or 'time unknown'})")
+            else:
+                descriptions.append(f"{p.upper()} · {self.source.currentText()} {self.source_edge.currentText()} · "
+                                    + combo.itemText(0).lower())
+        if combination:
+            descriptions = [combination_label(combination)]
+            self.reference_label.show()
+        self.reference_label.setText("\n".join(descriptions))
+        self.upstream_confirmed.setVisible(inherited)
+        if ref:
+            self.upstream_confirmed.setText(f"Beam entering {ref.start.element} is unchanged")
+
+    def sources_changed(self):
+        if self.updating:
+            return
+        self.updating = True
+        self.upstream_confirmed.setChecked(False)
+        for (p, key), edit in self.edits.items():
+            inherit = self.iterative and self.previous is not None and self.plane_sources[p].currentIndex() == 1
+            if inherit and not edit.isReadOnly():
+                self.measured_text[p, key] = edit.text()
+                edit.setText(self.twiss_text(self.previous.planes[p], key))
+            elif not inherit and edit.isReadOnly():
+                edit.setText(self.measured_text.pop((p, key), ""))
+            edit.setReadOnly(inherit)
+            edit.setCursorPosition(0)
+        self.updating = False
+        self.update_iteration_controls()
+        self.invalidate()
+
+    @staticmethod
+    def twiss_text(twiss, key):
+        value = getattr(twiss, key) * (1e6 if key == "emittance" else 1)
+        return f"{value:.6g}"
+
+    def measurement(self, *, plane=None):
         model = self.model
         if model is None: raise ValueError("Model unavailable")
-        planes = {p: Twiss(float(self.edits[p, "beta"].text()), float(self.edits[p, "alpha"].text()),
-                           float(self.edits[p, "emittance"].text()) * 1e-6) for p in ("x", "y")}
+        planes = {}
+        loaded = self.loaded_measurement
+        edited = set()
+        for p, combo in self.plane_sources.items():
+            if plane and plane != p:
+                continue
+            if self.iterative and combo.currentIndex() == 1:
+                continue
+            try:
+                # Compact display must not round the beam matrix used by the solver.
+                original = loaded.planes.get(p) if loaded else None
+                values = {}
+                for key in ("beta", "alpha", "emittance"):
+                    text = self.edits[p, key].text()
+                    if original and text == self.twiss_text(original, key):
+                        values[key] = getattr(original, key)
+                    else:
+                        values[key] = float(text) * (1e-6 if key == "emittance" else 1)
+                        edited.add(p)
+                planes[p] = Twiss(**values)
+            except ValueError as exc:
+                raise ValueError(f"Enter valid measured β, α and ε for {p.upper()}.") from exc
+        if not planes:
+            raise ValueError("At least one newly measured plane is required")
         provenance = deepcopy(self.provenance)
         provenance.pop("declaration_at", None)
-        provenance["state_assumption"] = "matching_immediately_after_measurement"
+        provenance["state_assumption"] = ("selected_combined_optics" if provenance.get("combination")
+                                          else "matching_immediately_after_measurement")
         provenance["entered_values"] = {p: asdict(t) for p, t in planes.items()}
-        if self.loaded_measurement is None or planes != self.loaded_measurement.planes:
-            provenance.pop("uncertainty", None)
+        if edited:
             provenance["kind"] = "manual_or_edited"
+            provenance["edited_planes"] = sorted(edited)
+        uncertainty = provenance.pop("uncertainty", None)
+        if uncertainty and not edited:
+            provenance["uncertainty"] = {p: uncertainty[p] for p in planes if p in uncertainty}
         value = MeasurementBaseline(Point(self.source.currentText(), self.source_edge.currentText()),
             float(self.energy.text()), planes, self.context.profile.machine.id,
             self.context.control_backend.name, self.line.currentData(), self.overrides(), provenance,
             # Keep the archive/solver field compatible; the GUI assumes matching
             # follows measurement, rather than requesting a manual declaration.
             same_state_declared=True)
-        value.validate()
+        value.validate(allow_partial=self.iterative or bool(plane))
+        check_combination(model, value)
         return value
 
     def populate(self, measurement):
+        check_combination(self.model, measurement)
         if measurement.machine != self.context.profile.machine.id or measurement.backend != self.context.control_backend.name:
             raise ValueError("Measurement machine/control backend differs from this workspace")
-        if measurement.point.element not in self.model.names:
+        if self.source.findText(measurement.point.element) < 0:
             raise ValueError("Measurement reference is not on this line")
+        if len(measurement.planes) < 2 and not (self.iterative and self.previous):
+            raise ValueError("Load a previous match before using a single-plane measurement")
+        if self.iterative and self.result and self.previous and self.previous.record_id != self.result.record_id:
+            self.begin_iteration(restore=False)
+            if not self.previous:
+                raise ValueError("Cannot use this result as the next iteration reference")
         self.updating = True
+        self.clear_measurement()
         self.source.setCurrentText(measurement.point.element); self.source_edge.setCurrentText(measurement.point.edge)
         self.energy.setText(str(measurement.energy_mev))
-        for p, twiss in measurement.planes.items():
+        for p, combo in self.plane_sources.items():
+            if p not in measurement.planes:
+                combo.setCurrentIndex(1)
+                continue
             for key in ("beta", "alpha", "emittance"):
-                value = getattr(twiss, key) * (1e6 if key == "emittance" else 1)
-                self.edits[p, key].setText(f"{value:.12g}")
+                self.edits[p, key].setText(self.twiss_text(measurement.planes[p], key))
         self.provenance = deepcopy(measurement.provenance)
         self.loaded_measurement = deepcopy(measurement)
         self.extra_overrides = {name: {k: v for k, v in fields.items() if k != "K1"}
@@ -639,30 +865,56 @@ class MatchingWorkspace(QWidget):
         for r in range(self.table.rowCount()):
             k1 = measurement.overrides.get(self.table.item(r, 1).text(), {}).get("K1")
             self.table.item(r, 2).setText("" if k1 is None else str(k1))
-        self.updating = False; self.invalidate()
+        self.updating = False
+        self.sources_changed()
         self.status.setText("Measurement loaded. Read current K1 snapshot if required K1 values are missing.")
+        if self.provenance.get("combination"):
+            self.status.setText(combination_label(self.provenance["combination"]) +
+                                ". Verify the selected optics before matching. No K1 changed.")
+
+    def import_inputs(self, payload, *, comparison=False):
+        if (self.iterative or comparison) and payload.get("schema") == "emit_matching_v1":
+            raise ValueError("Load matching archives as previous matches. Supply a new scan or measurement here.")
+        try:
+            measurement = import_measurement(payload, line=self.line.currentData(),
+                                             allow_partial=self.iterative or comparison)
+        except NoValidMeasurement:
+            # Do not leave a preceding scan in the form as apparent new feedback.
+            self.updating = True
+            self.clear_measurement()
+            self.updating = False
+            self.sources_changed()
+            raise
+        if comparison and len(measurement.planes) == 1 and not self.iterative:
+            self.match_mode.setCurrentIndex(1)
+        self.populate(measurement)
 
     def load_measurement(self):
         path, _ = QFileDialog.getOpenFileName(self, "Measurement / scan metadata JSON", "", "JSON (*.json)")
         if path:
-            try: self.populate(import_measurement(json.loads(Path(path).read_text()), line=self.line.currentData()))
+            try: self.import_inputs(json.loads(Path(path).read_text()))
             except Exception as exc: self.error(exc)
+
+    def scan_payload(self):
+        parent = self.owner
+        metadata = deepcopy(parent.loaded_scan_metadata or parent.pending_scan_metadata or {})
+        metadata["fit_summary"] = deepcopy(parent.latest_emit_fit_summary or {})
+        metadata["quad"] = parent._latest_fit_source_quad()
+        return metadata
+
+    def multi_payload(self):
+        from .multi_screen import measurement_archive_payload
+        workspace = self.owner.multi_screen_workspace
+        return measurement_archive_payload(workspace.session, reconstruction=workspace.reconstruction)
 
     def latest_scan(self):
         try:
-            parent = self.owner
-            metadata = deepcopy(parent.loaded_scan_metadata or parent.pending_scan_metadata or {})
-            metadata["fit_summary"] = deepcopy(parent.latest_emit_fit_summary or {})
-            metadata["quad"] = parent._latest_fit_source_quad()
-            self.populate(import_measurement(metadata, line=self.line.currentData()))
+            self.import_inputs(self.scan_payload())
         except Exception as exc: self.error(exc)
 
     def latest_multi(self):
         try:
-            from .multi_screen import measurement_archive_payload
-            workspace = self.owner.multi_screen_workspace
-            payload = measurement_archive_payload(workspace.session, reconstruction=workspace.reconstruction)
-            self.populate(import_measurement(payload, line=self.line.currentData()))
+            self.import_inputs(self.multi_payload())
         except Exception as exc: self.error(exc)
 
     def apply_snapshot(self, metadata):
@@ -774,6 +1026,15 @@ class MatchingWorkspace(QWidget):
 
     def calculate_match(self):
         try:
+            if self.iterative and not self.previous:
+                raise ValueError("Select a compatible previous match before iterating.")
+            if self.iterative and any(c.currentIndex() == 1 for c in self.plane_sources.values()):
+                if all(c.currentIndex() == 1 for c in self.plane_sources.values()):
+                    raise ValueError("At least one newly measured plane is required")
+                if not self.upstream_confirmed.isChecked():
+                    self.input_tabs.setCurrentIndex(0)
+                    self.upstream_confirmed.setFocus()
+                    raise ValueError("Confirm stable upstream conditions before inheriting a plane.")
             targets = self.custom_target()
             magnets = self.selected_magnet_limits()
             measurement = self.measurement()
@@ -792,6 +1053,8 @@ class MatchingWorkspace(QWidget):
                 initial_evaluations=initial_evaluations,
                 max_evaluations=max_evaluations,
                 target_twiss=targets,
+                previous=self.previous if self.iterative else None,
+                upstream_confirmed=self.upstream_confirmed.isChecked(),
             )
             self.model.assert_unchanged(self.model.fingerprint)
             self.active_matching_request = request
@@ -809,6 +1072,7 @@ class MatchingWorkspace(QWidget):
 
     def show_result(self, result):
         self.result = result; self.comparison = None; self.stale = False
+        self.update_iteration_controls()
         if result.request.get("target_twiss") is None:
             self.fill_target(result.target_twiss)
         self.comparison_label.setText("Not yet remeasured")
@@ -848,6 +1112,40 @@ class MatchingWorkspace(QWidget):
                 f"{message} · Failure archive failed: {exc}"
             )
 
+    def show_entrance(self, result):
+        previous = result.request.get("previous")
+        combination = result.request["measurement"].get("provenance", {}).get("combination")
+        label = combination_label(combination) if combination else ""
+        self.input_summary.setVisible(bool(previous or combination))
+        self.consistency_button.setVisible(bool(previous))
+        self.consistency_button.setChecked(False)
+        if not previous:
+            self.input_summary.setText(label)
+            return label + "\n" if label else ""
+        start = result.start["element"]
+        names = []
+        lines = [f"{start} entrance · Previous → Updated"]
+        for p, source in result.plane_sources.items():
+            label = p.upper()
+            if source["source"] == "previous":
+                names.append(f"{label} inherited from round {source['round_number']} "
+                             f"({source['measured_at'] or 'time unknown'})")
+            else:
+                names.append(f"{label} {source['source']}")
+            bmag = result.diagnostics["entrance_bmag"][p]
+            lines.append(f"{label} · " + ("Inherited · Bmag —" if bmag is None else f"Bmag {bmag:.7g}"))
+            old, new = previous["planes"][p], result.initial["planes"][p]
+            for key, title in (("beta", "β [m]"), ("alpha", "α"), ("emittance", "ε [mm mrad]")):
+                scale = 1e6 if key == "emittance" else 1
+                lines.append(f"{title}   {old[key]*scale:.6g} → {new[key]*scale:.6g}")
+        lines.append("Agreement in one plane cannot verify the other plane.")
+        self.consistency_label.setText("\n".join(lines))
+        summary = f"Round {result.round_number} · " + " · ".join(names)
+        if combination:
+            summary += "\n" + combination_label(combination)
+        self.input_summary.setText(summary)
+        return summary + "\n"
+
     def draw_result(self):
         result = self.result
         custom = result.request.get("target_twiss") is not None
@@ -861,7 +1159,8 @@ class MatchingWorkspace(QWidget):
             for name, bound in diagnostics.get("active_bounds", {}).items()
             if bound
         ]
-        self.status.setText(f"{labels[result.status]} · {'Custom' if custom else 'Design'} target · Bmag X/Y: "
+        self.status.setText(self.show_entrance(result) +
+            f"{labels[result.status]} · {'Custom' if custom else 'Design'} target · Bmag X/Y: "
             f"{diagnostics['after_bmag']['x']:.5g} / {diagnostics['after_bmag']['y']:.5g} · "
             f"response rank {diagnostics['rank']}/4\n"
             f"Diagnosis: {diagnostics.get('outcome_reason', 'legacy_result')} · "
@@ -870,7 +1169,7 @@ class MatchingWorkspace(QWidget):
             f"{result.request.get('max_evaluations', '?')} in {len(attempts) or 1} attempt(s) · "
             f"active bounds: {', '.join(active_bounds) if active_bounds else 'none'} · "
             f"{diagnostics['solver_message']}\n"
-            "Envelope: quadrupole extrema + boundaries; RF/other interiors are not certified. Design RMS uses measured normalized emittance.")
+            "Envelope: quadrupole extrema + boundaries; RF/other interiors are not certified. Design RMS uses input normalized emittance.")
         self.figure.clear()
         axes = self.figure.subplots(3, 2, sharex="col")
         for col, p in enumerate(("x", "y")):
@@ -896,13 +1195,15 @@ class MatchingWorkspace(QWidget):
         self.results_table.setRowCount(len(result.magnets))
         for r, (q, value) in enumerate(result.magnets.items()):
             for c, text in enumerate((q, value["current"], value["suggested"], value["change"])):
-                item = QTableWidgetItem(str(text)); item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                item = QTableWidgetItem(f"{text:.8g}" if c else str(text))
+                item.setToolTip(str(text))
+                item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                 self.results_table.setItem(r, c, item)
 
     def archive(self):
         try:
             paths = resolve_app_runtime_paths(Path(__file__).resolve().parent, self.context)
-            if not hasattr(self, "archive_path") or self.comparison is None:
+            if not getattr(self, "archive_path", None) or self.comparison is None:
                 stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
                 self.archive_path = paths["runs_dir"] / ("matching_" + stamp) / "matching.json"
             save_result(self.archive_path, self.result, self.comparison)
@@ -972,6 +1273,10 @@ class MatchingWorkspace(QWidget):
                     raise ValueError(f"{name}: suggested K1 violates configured limits")
                 targets[name] = {"pv": target.pv_name, **values}
             points = [Point(**measurement["point"]), Point(**self.result.start), Point(**self.result.request["target"])]
+            combination = measurement.get("provenance", {}).get("combination")
+            if combination:
+                check_combination(self.model, measurement_from_dict(measurement))
+                points.append(Point(**combination["common"]))
             expected = {}
             from half_linac.src.shared.machine_profile.model_snapshot import resolve_model_snapshot_field_spec
             for name in self.model.required_quads(points):
@@ -1043,35 +1348,53 @@ class MatchingWorkspace(QWidget):
             if path: export_csv(path, self.result)
         except Exception as exc: self.error(exc)
 
-    def open_archive(self):
+    def restore_settings(self, result):
+        target = result.request["target"]
+        if self.target.findText(target["element"]) < 0:
+            raise ValueError("Archive target is unavailable on this line")
+        self.target.setCurrentText(target["element"]); self.target_edge.setCurrentText(target["edge"])
+        self.target_mode.setCurrentText("Custom" if result.request.get("target_twiss") is not None else "Design")
+        self.fill_target(result.target_twiss)
+        self.tolerance.setText(str(result.request["tolerance"]))
+        for p, value in result.request["envelope_m"].items():
+            self.envelopes[p].setText("" if value is None else str(value * 1e3))
+        for r in range(self.table.rowCount()):
+            limit = result.request["magnets"].get(self.table.item(r, 1).text())
+            self.table.item(r, 0).setCheckState(Qt.Checked if limit else Qt.Unchecked)
+            if limit:
+                for c, key in ((3, "lower"), (4, "upper"), (5, "max_change")):
+                    self.table.item(r, c).setText(str(limit[key]))
+
+    def open_archive(self, as_previous=False):
         path, _ = QFileDialog.getOpenFileName(self, "Matching archive", "", "JSON (*.json)")
         if not path: return
         try:
             result, comparison = load_result(path)
-            line_index = self.line.findData(result.request["measurement"]["line"])
+            measurement = measurement_from_dict(result.request["measurement"])
+            if (measurement.machine, measurement.backend) != (
+                    self.context.profile.machine.id, self.context.control_backend.name):
+                raise ValueError("Archive machine/backend differs from this workspace")
+            line_index = self.line.findData(measurement.line)
             if line_index < 0: raise ValueError("Archive line is unavailable")
+            self.invalidate()
             self.line.setCurrentIndex(line_index)
-            self.populate(measurement_from_dict(result.request["measurement"]))
+            # Iterative archives are history and can seed a fresh round. Never
+            # re-import their inherited plane or K1 settings as new measurements.
+            iterate = bool(as_previous or result.request.get("previous"))
             self.updating = True
-            target = result.request["target"]
-            if self.target.findText(target["element"]) < 0:
-                raise ValueError("Archive target is unavailable on this line")
-            self.target.setCurrentText(target["element"]); self.target_edge.setCurrentText(target["edge"])
-            self.target_mode.setCurrentText("Custom" if result.request.get("target_twiss") is not None else "Design")
-            self.fill_target(result.target_twiss)
-            self.tolerance.setText(str(result.request["tolerance"]))
-            for p, value in result.request["envelope_m"].items():
-                self.envelopes[p].setText("" if value is None else str(value * 1e3))
-            for r in range(self.table.rowCount()):
-                limit = result.request["magnets"].get(self.table.item(r, 1).text())
-                self.table.item(r, 0).setCheckState(Qt.Checked if limit else Qt.Unchecked)
-                if limit:
-                    for c, key in ((3, "lower"), (4, "upper"), (5, "max_change")):
-                        self.table.item(r, c).setText(str(limit[key]))
+            self.previous = None
+            self.match_mode.setCurrentIndex(int(iterate))
+            self.restore_settings(result)
             self.updating = False
-            self.result = result; self.comparison = comparison; self.stale = True
+            self.result = result
+            self.comparison = comparison
+            self.archive_path = None
             self.draw_result()
-            self.status.setText("Archived suggestion (historical): recalculate before exporting K1.")
+            if iterate:
+                self.begin_iteration(restore=False)
+            else:
+                self.populate(measurement)
+                self.status.setText("Archived suggestion (historical): recalculate before exporting K1.")
             if comparison: self.show_comparison(comparison, persist=False)
             else: self.comparison_label.setText("Not yet remeasured")
         except Exception as exc:
@@ -1082,8 +1405,7 @@ class MatchingWorkspace(QWidget):
         path, _ = QFileDialog.getOpenFileName(self, "Remeasurement JSON", "", "JSON (*.json)")
         if not path: return
         try:
-            measurement = import_measurement(json.loads(Path(path).read_text()), line=self.line.currentData())
-            self.populate(measurement)
+            self.import_inputs(json.loads(Path(path).read_text()), comparison=True)
             self.status.setText("Remeasurement loaded: supply actual executed K1, then Compare edited inputs.")
         except Exception as exc: self.error(exc)
 
@@ -1098,16 +1420,28 @@ class MatchingWorkspace(QWidget):
     def show_comparison(self, comparison, persist=True):
         self.comparison = comparison
         lines = ["Direct remeasurement" if comparison["kind"] == "measured" else "Remeasurement transported using executed snapshot"]
+        if comparison["kind"] == "combined_transport":
+            lines = [combination_label(comparison["measurement"]["provenance"]["combination"])]
         target = comparison["target"]
         mode = "Custom" if self.result.request.get("target_twiss") is not None else "Design"
         lines.append(f"{mode} target at {target['element']} {target['edge']} · " + " · ".join(
             f"{p.upper()} β={t.beta:.6g} m, α={t.alpha:.6g}" for p, t in self.result.target_twiss.items()))
         for p, v in comparison["planes"].items():
             measured = v["measured"]
+            if measured is None:
+                lines.append(f"{p.upper()}: Not measured")
+                continue
             lines.append(f"{p.upper()}: β={measured['beta']:.5g}, α={measured['alpha']:.5g}, "
                          f"ε={measured['emittance']*1e6:.5g} mm mrad; Bmag={v['bmag']:.5g}; "
                          f"improvement={v['improvement']:.5g}; within user tolerance={v['within_tolerance']}; "
                          f"prediction Δβ={v['prediction_error']['beta']:.4g}, Δα={v['prediction_error']['alpha']:.4g}")
+        if comparison["kind"] == "combined_transport":
+            lines.append("Model reconstruction only · Dual-plane verification incomplete")
+        elif all(v["measured"] is not None for v in comparison["planes"].values()):
+            lines.append("Both planes within tolerance" if all(
+                v["within_tolerance"] for v in comparison["planes"].values()) else "Outside tolerance")
+        else:
+            lines.append("Partial remeasurement · Dual-plane verification incomplete")
         lines.append(comparison["note"])
         if comparison.get("uncertainty"):
             lines.append("Imported fit quality / uncertainty available in tooltip and archive.")

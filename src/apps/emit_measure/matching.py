@@ -14,6 +14,7 @@ import json
 import math
 from pathlib import Path
 from typing import Callable
+import uuid
 
 import numpy as np
 from scipy.optimize import least_squares
@@ -95,14 +96,16 @@ class MeasurementBaseline:
     provenance: dict = field(default_factory=dict)
     same_state_declared: bool = False
 
-    def validate(self):
+    def validate(self, *, allow_partial=False):
         positive(self.energy_mev, "measurement kinetic energy")
-        if set(self.planes) != {"x", "y"}:
+        if allow_partial and (not self.planes or not self.planes.keys() <= {"x", "y"}):
+            raise ValueError("At least one newly measured plane is required")
+        if not allow_partial and set(self.planes) != {"x", "y"}:
             raise ValueError("Both planes from the same measurement are required")
         if not self.machine or not self.backend or not self.line:
             raise ValueError("Machine, control backend and line are required")
         if not self.same_state_declared:
-            raise ValueError("Declare that both planes, energy and snapshot describe the same state")
+            raise ValueError("Declare that the measurement, energy and snapshot describe the same state")
 
 
 @dataclass(frozen=True)
@@ -121,6 +124,36 @@ class MagnetLimit:
         return low, high
 
 
+@dataclass(frozen=True)
+class IterationReference:
+    """One fixed entrance and its origins. Never embed a chain of matching archives."""
+    record_id: str
+    round_number: int
+    machine: str
+    backend: str
+    line: str
+    fingerprint: str
+    start: Point
+    energy_mev: float
+    planes: dict[str, Twiss]
+    sources: dict
+
+    @classmethod
+    def from_result(cls, result: MatchingResult):
+        measurement = result.request["measurement"]
+        if result.start.get("edge") != "entrance" or set(result.initial.get("planes", {})) != {"x", "y"}:
+            raise ValueError("Previous match requires a complete dual-plane entrance")
+        sources = result.plane_sources
+        required = {"record_id", "round_number", "measured_at", "inherited_rounds", "point"}
+        if set(sources) != {"x", "y"} or any(not required.issubset(s) for s in sources.values()):
+            raise ValueError("Previous plane history is incomplete")
+        return cls(result.record_id, result.round_number, measurement["machine"], measurement["backend"],
+                   measurement["line"], result.model["fingerprint"], Point(**result.start),
+                   positive(result.initial["energy_mev"], "previous entrance energy"),
+                   {p: Twiss(**t) for p, t in result.initial["planes"].items()},
+                   deepcopy(sources))
+
+
 @dataclass
 class MatchingRequest:
     measurement: MeasurementBaseline
@@ -131,6 +164,8 @@ class MatchingRequest:
     initial_evaluations: int | None = None
     max_evaluations: int = 100
     target_twiss: dict[str, TwissTarget] | None = None
+    previous: IterationReference | None = None
+    upstream_confirmed: bool = False
 
 
 @dataclass
@@ -146,6 +181,18 @@ class MatchingResult:
     status: str
     diagnostics: dict
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    record_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+
+    @property
+    def round_number(self):
+        return (self.request.get("previous") or {}).get("round_number", 0) + 1
+
+    @property
+    def plane_sources(self):
+        # Older dual-plane archives have no explicit lineage or measurement time.
+        if "sources" in self.initial:
+            return self.initial["sources"]
+        return measured_sources(self.request["measurement"], self.record_id, self.round_number)
 
     @property
     def target_twiss(self):
@@ -155,8 +202,53 @@ class MatchingResult:
         return {p: TwissTarget(**custom[p]) for p in ("x", "y")}
 
 
-def check_snapshot(model, measurement, points):
-    measurement.validate()
+def measurement_time(provenance, plane):
+    if plane in provenance.get("edited_planes", ()):
+        return None
+    archive = provenance.get("archive") or {}
+    return provenance.get("measured_at") or archive.get("created_at") or archive.get("timestamp")
+
+
+def measured_sources(measurement, record_id, round_number):
+    combination = measurement.get("provenance", {}).get("combination")
+    sources = {}
+    for p in measurement["planes"]:
+        original = combination["inputs"][p] if combination else measurement
+        reconstructed = combination and p != combination["output"]
+        sources[p] = dict(source="reconstructed" if reconstructed else "measured",
+                          record_id=record_id, round_number=round_number, point=original["point"],
+                          measured_at=measurement_time(original.get("provenance", {}), p), inherited_rounds=0)
+    return sources
+
+
+def check_new_measurement(measurement, sources):
+    for p, current in measured_sources(asdict(measurement), "", 0).items():
+        origin = sources[p]
+        timestamp = current["measured_at"]
+        if timestamp and timestamp == origin["measured_at"] and current["point"] == origin["point"]:
+            raise ValueError(f"{p.upper()} uses the previous measurement. Load a new measurement.")
+
+
+def check_combination(model, measurement):
+    info = measurement.provenance.get("combination")
+    if not info:
+        return
+    selected = info["inputs"][info["output"]]
+    if (not info["confirmed"] or model.fingerprint != info["fingerprint"]
+            or any(getattr(measurement, k) != selected[k] for k in ("machine", "backend", "line", "energy_mev"))
+            or asdict(measurement.point) != selected["point"]
+            or {p: asdict(t) for p, t in measurement.planes.items()} != info["output_planes"]):
+        raise ValueError("Combined measurement changed. Recalculate in Combine X/Y.")
+    for name in model.required_quads([Point(**info["common"]), measurement.point]):
+        value = measurement.overrides.get(name, {}).get("K1")
+        if value is None or not math.isclose(float(value), float(selected["overrides"][name]["K1"]),
+                                              abs_tol=1e-6, rel_tol=1e-6):
+            raise ValueError(f"{name}: K1 differs from the combined optics. Recalculate in Combine X/Y.")
+
+
+def check_snapshot(model, measurement, points, *, allow_partial=False):
+    measurement.validate(allow_partial=allow_partial)
+    check_combination(model, measurement)
     missing = [q for q in model.required_quads(points)
                if "K1" not in measurement.overrides.get(q, {})]
     if missing:
@@ -174,6 +266,34 @@ def endpoint(profile):
 
 def design_targets(profiles):
     return {p: TwissTarget(profiles[p][-1]["beta"], profiles[p][-1]["alpha"]) for p in ("x", "y")}
+
+
+def prepare_matching_initial(model, measurement, start, previous=None, *, upstream_confirmed=False):
+    """Transport only fresh data. Missing planes already live at the common entrance."""
+    measurement.validate(allow_partial=previous is not None)
+    if previous is not None:
+        if any(getattr(previous, k) != getattr(measurement, k) for k in ("machine", "backend", "line")):
+            raise ValueError("Previous match machine/backend/line differs from the current measurement")
+        model.assert_unchanged(previous.fingerprint)
+        if previous.start != start:
+            raise ValueError("Matching entrance changed. Start a new match with both planes.")
+        if set(previous.planes) != {"x", "y"} or set(previous.sources) != {"x", "y"}:
+            raise ValueError("Previous entrance or plane history is incomplete")
+        check_new_measurement(measurement, previous.sources)
+        if len(measurement.planes) < 2 and not upstream_confirmed:
+            raise ValueError("Confirm stable upstream conditions before inheriting a plane")
+    initial, energy = model.transport(measurement, start)
+    consistency = {}
+    if previous is not None:
+        if not math.isclose(energy, previous.energy_mev, rel_tol=1e-6, abs_tol=1e-6):
+            raise ValueError("Entrance energy changed. Start a new match with both planes.")
+        for p, old in previous.planes.items():
+            if p in measurement.planes:
+                consistency[p] = mismatch(initial[p], old)
+            else:
+                initial[p] = old
+                consistency[p] = None
+    return initial, energy, consistency
 
 
 def solve_matching(model, request: MatchingRequest, cancelled: Callable[[], bool] = lambda: False):
@@ -196,7 +316,8 @@ def solve_matching(model, request: MatchingRequest, cancelled: Callable[[], bool
     required = model.required_quads([start, request.target])
     if any(q not in required for q in names):
         raise ValueError("Adjustable elements must be quadrupoles on the matching path")
-    check_snapshot(model, baseline, [baseline.point, start, request.target])
+    check_snapshot(model, baseline, [baseline.point, start, request.target],
+                   allow_partial=request.previous is not None)
     for plane in ("x", "y"):
         if request.envelope_m.get(plane) is not None:
             positive(request.envelope_m[plane], "RMS envelope limit")
@@ -212,7 +333,8 @@ def solve_matching(model, request: MatchingRequest, cancelled: Callable[[], bool
 
     check()
     # This call is deliberately outside every residual/candidate evaluation.
-    initial, start_energy = model.transport(baseline, start)
+    initial, start_energy, consistency = prepare_matching_initial(
+        model, baseline, start, request.previous, upstream_confirmed=request.upstream_confirmed)
     design_profiles = model.design(start, request.target)
     # Compare envelopes at the measured normalized emittance, not an arbitrary
     # design emittance. Design alpha/beta and energy remain immutable.
@@ -393,13 +515,23 @@ def solve_matching(model, request: MatchingRequest, cancelled: Callable[[], bool
     else:
         outcome_reason = "no_improvement"
     check()
+    payload = asdict(request)
+    record_id = uuid.uuid4().hex
+    previous = request.previous
+    sources = measured_sources(payload["measurement"], record_id, previous.round_number + 1 if previous else 1)
+    if previous:
+        for p in set(previous.planes) - sources.keys():
+            old = previous.sources[p]
+            sources[p] = dict(old, source="previous", inherited_rounds=old["inherited_rounds"] + 1)
     return MatchingResult(
-        request=asdict(request), model=deepcopy(model.snapshot), start=asdict(start),
-        initial={"energy_mev": start_energy, "planes": {p: asdict(t) for p, t in initial.items()}},
+        record_id=record_id, request=payload, model=deepcopy(model.snapshot), start=asdict(start),
+        initial={"energy_mev": start_energy, "planes": {p: asdict(t) for p, t in initial.items()},
+                 "sources": sources},
         design=design_profiles, current=current, candidate=candidate,
         magnets={q: {"current": float(old), "suggested": float(new), "change": float(new-old)}
                  for q, old, new in zip(names, original, fit.x)}, status=status,
         diagnostics={
+            "entrance_bmag": consistency,
             "before_bmag": before,
             "after_bmag": after,
             "rank": rank,
@@ -433,11 +565,14 @@ def compare_measurement(model, result: MatchingResult, measurement: MeasurementB
         raise ValueError("Remeasurement machine/backend/line differs from matching request")
     model.assert_unchanged(result.model["fingerprint"])
     target = Point(**result.request["target"])
-    check_snapshot(model, measurement, [measurement.point, target])
+    check_snapshot(model, measurement, [measurement.point, target], allow_partial=True)
+    check_new_measurement(measurement, result.plane_sources)
     # Actual executed settings are mandatory even when measuring at the target.
     missing = set(result.magnets) - {q for q, v in measurement.overrides.items() if "K1" in v}
     if missing:
         raise ValueError("Executed K1 snapshot missing: " + ", ".join(sorted(missing)))
+    if any(not math.isfinite(float(measurement.overrides[q]["K1"])) for q in result.magnets):
+        raise ValueError("Executed K1 snapshot must be finite")
     actual, energy = model.transport(measurement, target)
     predicted_energy = result.candidate["x"][-1].get("energy_mev")
     if predicted_energy is not None and not math.isclose(energy, predicted_energy, rel_tol=1e-6, abs_tol=1e-6):
@@ -446,6 +581,9 @@ def compare_measurement(model, result: MatchingResult, measurement: MeasurementB
     comparisons = {}
     targets = result.target_twiss
     for p in ("x", "y"):
+        if p not in measurement.planes:
+            comparisons[p] = {"measured": None, "within_tolerance": None}
+            continue
         bmag = mismatch(actual[p], targets[p])
         predicted = endpoint(result.candidate[p])
         comparisons[p] = {"before": asdict(endpoint(result.current[p])), "predicted": asdict(predicted),
@@ -454,9 +592,13 @@ def compare_measurement(model, result: MatchingResult, measurement: MeasurementB
                           "prediction_error": {"beta": actual[p].beta - predicted.beta,
                                                "alpha": actual[p].alpha - predicted.alpha},
                           "within_tolerance": bmag - 1 <= tolerance}
+    kind = "measured" if measurement.point == target else "remeasurement_transport"
+    if measurement.provenance.get("combination"):
+        kind = "combined_transport"
     return {"measurement": asdict(measurement), "target": asdict(target), "energy_mev": energy,
-            "kind": "measured" if measurement.point == target else "remeasurement_transport",
+            "kind": kind,
             "tolerance": tolerance, "planes": comparisons,
+            "both_within_tolerance": all(v["within_tolerance"] is True for v in comparisons.values()),
             "executed_k1": {q: measurement.overrides[q]["K1"] for q in result.magnets},
             "executed_minus_suggested": {q: float(measurement.overrides[q]["K1"]) - v["suggested"]
                                          for q, v in result.magnets.items()},
@@ -492,7 +634,10 @@ def load_result(path):
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
     if payload.get("schema") != SCHEMA:
         raise ValueError("Unsupported matching archive")
-    return MatchingResult(**payload["result"]), payload.get("comparison")
+    data = payload["result"]
+    if "record_id" not in data:
+        data["record_id"] = uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(data, sort_keys=True)).hex
+    return MatchingResult(**data), payload.get("comparison")
 
 
 def export_csv(path, result):

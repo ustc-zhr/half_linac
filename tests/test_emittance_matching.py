@@ -1,6 +1,6 @@
 """Offline matching regression tests; no EPICS calls or persistent model outputs."""
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 import math
 from pathlib import Path
@@ -13,7 +13,7 @@ ensure_repo_import_path(__file__)
 from half_linac.src.apps.emit_measure.matching import (
     Point, Twiss, TwissTarget, MeasurementBaseline, MatchingRequest, MagnetLimit, Cancelled,
     solve_matching, compare_measurement, save_result, save_failure, load_result, export_csv,
-    propagate, mismatch,
+    propagate, mismatch, IterationReference,
 )
 from half_linac.src.apps.emit_measure.matching_import import import_measurement
 
@@ -71,6 +71,135 @@ def fixture():
 
 
 class MatchingTests(unittest.TestCase):
+    def test_partial_scan_and_multi_screen_are_opt_in(self):
+        item = {"status": "valid", "beta": 2, "alpha": -1, "emittance": 1}
+        payload = {"machine_id": "half", "backend": "vm", "quad": "Q1", "energy_mev": 100,
+                   "model_line": "TEST", "fit_summary": {"yplane": item}}
+        with self.assertRaisesRegex(ValueError, "X fit"):
+            import_measurement(payload)
+        sample = import_measurement(payload, allow_partial=True)
+        self.assertEqual(sample.planes, {"y": Twiss(2, -1, 1e-6)})
+        self.assertEqual(sample.point, Point("Q1"))
+        with self.assertRaisesRegex(ValueError, "Both planes"):
+            import_measurement(asdict(sample))
+        self.assertEqual(import_measurement(asdict(sample), allow_partial=True), sample)
+        payload["fit_summary"]["xplane"] = dict(item, validation_status="insufficient_quality_points")
+        self.assertEqual(import_measurement(payload, allow_partial=True).planes, sample.planes)
+        payload.update(schema="emit_multi_screen_v1", reference_element="END",
+                       reconstruction={"x": dict(item, beta_m=3, geometric_emittance_m_rad=2e-9),
+                                       "y": {"status": "invalid", "condition_number": math.inf}})
+        multi = import_measurement(payload, allow_partial=True)
+        json.dumps(asdict(multi), allow_nan=False)
+        self.assertEqual(multi.point, Point("END", "exit"))
+        self.assertEqual(multi.planes, {"x": Twiss(3, -1, 2e-9)})
+        payload["reconstruction"].pop("x")
+        with self.assertRaisesRegex(ValueError, "Neither"):
+            import_measurement(payload, allow_partial=True)
+
+    def test_iteration_lineage_and_entrance_drift(self):
+        model, request = fixture()
+        request.measurement.provenance["measured_at"] = "2026-12-16T01:00:00Z"
+        first = solve_matching(model, request)
+        initial_y = first.initial["planes"]["y"]
+        previous = first
+        request.upstream_confirmed = True
+        request.measurement.point = Point("END", "exit")
+        request.measurement.overrides["Q1"]["K1"] = first.magnets["Q1"]["suggested"] / 2
+        with tempfile.TemporaryDirectory() as d:
+            for index, planes in enumerate(("x", "x", "y", "xy"), 2):
+                request.previous = IterationReference.from_result(previous)
+                request.measurement.provenance = {}
+                request.measurement.planes = {p: Twiss(index + 2, 0.3, index * 1e-7) for p in planes}
+                result = solve_matching(model, request)
+                self.assertEqual(result.round_number, index)
+                self.assertEqual(result.request["previous"]["record_id"], previous.record_id)
+                self.assertNotIn("request", result.request["previous"])
+                self.assertEqual(set(result.request["measurement"]["planes"]), set(planes))
+                self.assertEqual(result.magnets["Q1"]["current"], first.magnets["Q1"]["suggested"] / 2)
+                self.assertEqual(model.transports, index)
+                for p in "xy":
+                    origin = result.plane_sources[p]
+                    if p in planes:
+                        self.assertEqual(origin["record_id"], result.record_id)
+                        self.assertEqual(origin["inherited_rounds"], 0)
+                        self.assertGreater(result.diagnostics["entrance_bmag"][p], 1)
+                    else:
+                        self.assertIsNone(result.diagnostics["entrance_bmag"][p])
+                        self.assertEqual(result.initial["planes"][p], previous.initial["planes"][p])
+                        self.assertEqual(origin["record_id"], previous.plane_sources[p]["record_id"])
+                if index <= 3:
+                    self.assertEqual(result.plane_sources["y"]["measured_at"], "2026-12-16T01:00:00Z")
+                    self.assertEqual(result.plane_sources["y"]["inherited_rounds"], index - 1)
+                    self.assertEqual(result.initial["planes"]["y"], initial_y)
+                path = Path(d) / f"round-{index}.json"
+                save_result(path, result)
+                previous, _ = load_result(path)
+                self.assertEqual(previous, result)
+
+    def test_iteration_rejects_invalid_reference_or_current_state(self):
+        model, request = fixture()
+        ref = IterationReference.from_result(solve_matching(model, request))
+        request.measurement.planes.pop("y")
+        with self.assertRaisesRegex(ValueError, "Both planes"):
+            solve_matching(model, request)
+        request.previous = ref
+        with self.assertRaisesRegex(ValueError, "Confirm stable"):
+            solve_matching(model, request)
+        request.upstream_confirmed = True
+        for change, reason in (({"line": "other"}, "line"), ({"machine": "other"}, "machine"),
+                               ({"backend": "other"}, "backend"), ({"fingerprint": "other"}, "Model"),
+                               ({"start": Point("Q2")}, "entrance"), ({"energy_mev": 110}, "energy"),
+                               ({"planes": {}}, "incomplete")):
+            request.previous = replace(ref, **change)
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, reason):
+                solve_matching(model, request)
+        request.previous = ref
+        del request.measurement.overrides["Q3"]
+        with self.assertRaisesRegex(ValueError, "Snapshot"):
+            solve_matching(model, request)
+        request.measurement.planes.clear()
+        with self.assertRaisesRegex(ValueError, "At least one"):
+            solve_matching(model, request)
+
+    def test_previous_scan_is_not_new_feedback(self):
+        model, request = fixture()
+        request.measurement.provenance["archive"] = {"created_at": "2026-12-16T10:25:35"}
+        result = solve_matching(model, request)
+        request.previous = IterationReference.from_result(result)
+        with self.assertRaisesRegex(ValueError, "previous measurement"):
+            solve_matching(model, request)
+        with self.assertRaisesRegex(ValueError, "previous measurement"):
+            compare_measurement(model, result, request.measurement)
+
+    def test_legacy_history_does_not_invent_measurement_time(self):
+        model, request = fixture()
+        result = solve_matching(model, request)
+        legacy = asdict(result)
+        del legacy["record_id"], legacy["initial"]["sources"], legacy["request"]["previous"]
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "old.json"
+            path.write_text(json.dumps({"schema": "emit_matching_v1", "result": legacy}))
+            loaded, _ = load_result(path)
+            self.assertEqual(loaded.record_id, load_result(path)[0].record_id)
+        ref = IterationReference.from_result(loaded)
+        self.assertIsNone(ref.sources["y"]["measured_at"])
+        del loaded.initial["planes"]["x"]
+        with self.assertRaisesRegex(ValueError, "complete"):
+            IterationReference.from_result(loaded)
+
+    def test_partial_remeasurement_cannot_pass_both_planes(self):
+        model, request = fixture()
+        request.target_twiss = {"x": TwissTarget(4, 1), "y": TwissTarget(5, 1)}
+        result = solve_matching(model, request)
+        shot = deepcopy(request.measurement)
+        shot.planes = {"x": Twiss(4, 1, 2e-6)}
+        comparison = compare_measurement(model, result, shot)
+        self.assertTrue(comparison["planes"]["x"]["within_tolerance"])
+        self.assertIsNone(comparison["planes"]["y"]["within_tolerance"])
+        self.assertFalse(comparison["both_within_tolerance"])
+        shot.planes["y"] = Twiss(5, 1, 2e-6)
+        self.assertTrue(compare_measurement(model, result, shot)["both_within_tolerance"])
+
     def test_custom_targets_drive_solver_and_archived_remeasurement(self):
         model, request = fixture()
         request.target_twiss = {"x": TwissTarget(3.0, -0.25), "y": TwissTarget(1.4, 0.4)}

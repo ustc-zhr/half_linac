@@ -89,7 +89,7 @@ class ElegantMatchingModel:
     def transport(self, measurement, target):
         matrix = self._map(measurement.point, target, measurement.energy_mev, measurement.overrides)
         values = {p: propagate(measurement.planes[p], matrix[i:i+2, i:i+2])
-                  for p, i in (("x", 0), ("y", 2))}
+                  for p, i in (("x", 0), ("y", 2)) if p in measurement.planes}
         return values, self.energy_at(measurement.energy_mev, measurement.point, target, measurement.overrides)
 
     def profile(self, start, target, initial, energy, overrides, *, interiors=True):

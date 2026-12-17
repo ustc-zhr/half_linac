@@ -1,6 +1,6 @@
 # Emittance Twiss Matching v1
 
-`emittance → Matching` 根据同一运行状态下的双平面实测 Twiss，生成四极铁 K1 建议，并保存执行后的复测对比。计算和导出不写 PV；新增 Apply suggested K1 和 Restore previous K1 按钮可显式写入当前后端的 K1。能量按钮保持不变。
+`emittance → Matching` 根据双平面入射 Twiss 生成四极铁 K1 建议，并保存执行后的复测对比。默认 New match 使用同一光学下的双平面输入。Combine X/Y 可将两次独立测量换算到同一光学。Iterative match 允许在仅一个平面有新测量时继承另一平面的历史入射条件。计算和导出不写 PV。Apply suggested K1 和 Restore previous K1 按钮可显式写入当前后端的 K1。能量按钮保持不变。
 
 ## 使用流程
 
@@ -14,6 +14,32 @@
 8. 载入复测 JSON，或在左侧输入复测参数，填写**实际执行后的** K1 快照，核对状态一致，然后 Compare edited inputs。复测可以位于不同测量点，传输至目标的结果明确标为复测推算。修改左侧输入后，原建议变为过期，但仍可作为历史预测参与复测比较。
 
 JSON 自动保存到当前 machine/backend 的 `runtime/.../runs/matching_<timestamp>/matching.json`，包括测量、声明、快照、模型内容和指纹、限制、入射边界、设计／当前／候选曲线、求解诊断与复测。重新打开历史建议可查看，但需重新计算才能导出 K1。
+
+## 不同光学下分别测量 X 和 Y
+
+以 HALF 的 QT02 扫描、PRF09 观测为例。A 为 QL27 正常时测到的 X，B 为 QL27 置零时测到的 Y。两次拟合的参考点均为 **QT02 入口**。以下操作只处理数据，不切换设备状态。
+
+1. 在 Measurement 选择完整线路，进入 **Combine X/Y**。分别通过 **A · Load X** 和 **B · Load Y** 加载测量 JSON、当前四极扫描或多屏重建。手动输入时，在 Measurement 填写该平面的参考点、动能、β、α、几何 ε 和对应 K1，选择 **From Measurement form** 保存到该侧。可通过 **Use Result → Clear for manual input** 清空表单后填写另一侧，已保存的 A、B 独立保留。
+2. 选择共同入口 **QL27**，使所有发生变化的四极铁都在入口处或其下游。核对 A、B 两列的 QL27 和 QT01 实际 K1。旧归档缺值时，双击空格填写，或用 **K1 A… / K1 B…** 分别加载同期快照。程序不会借用另一组或设计值。共同入口上游存在已知 K1 差异时，需将入口移至更上游。
+3. 选择 **A · X optics** 以恢复正常光学下的双平面输入。确认两次进入 QL27 的束流相同、RF 未变、快照对应各次测量，再点击 **Reconstruct X/Y**。程序按各自快照回推到共同入口，校验入口动能，再按 A 传回 QT02 入口，保留原始 X 并重建 Y。选择 B 时则保留原始 Y 并重建 X。若参考点不同，输出位置及动能跟随所选侧。
+4. **Use for Matching** 将两平面和所选侧的快照送回 Measurement。匹配磁铁仍可独立选择 QT01–QT06。请确认设备已回到所选光学，补齐匹配段实际 K1。若重建路径 K1、参考点或 Twiss 改变，需重新合并。Apply 的基线校验覆盖共同入口至输出点。**Use for Twiss** 可选择单个平面分析。**Save JSON…** 保存两次原始输入、补充快照、共同入口及输出，可用 Load Measurement… 重载。
+
+该方法假设线性、横向解耦传输，依赖模型中的 RF 和能量变化。仅凭两次单平面测量无法验证共同入口束流稳定性。重建平面在匹配和复测界面会明确标记，不能作为独立双平面实测验收。可用 `python3 scripts/validate_matching_independent.py --case combined --output /tmp/half_combined` 复现两种输出光学的离线 Elegant 对照。
+
+## 迭代匹配
+
+以 HALF 为例，第一轮用 QL13 扫描、PRF04 观测，得到 **QL13 入口** 的双平面 Twiss。选择 QL07–QL12 组匹配到 QL12 出口。第一轮后若仅 X 拟合有效，可按以下步骤继续。
+
+1. 选择 **Iterative match**。默认使用当前结果，也可用 **Load previous match…** 选择历史 `matching.json`。核对上轮编号与入口，检查继承的磁铁、限制、Design／Custom 目标和容差。新一轮的测量及 K1 输入会清空。
+2. 通过 **Use Result** 或 **Load Measurement…** 导入新扫描或多屏测量。实测行标为 Measured，缺失行自动选择 Previous。手动输入时可逐行选择来源，至少一个平面必须提供本轮数据。若扫描提供自适应验证结果，迭代时跳过未通过验证的平面。两个平面均无效时需重新测量或手动输入。
+3. 核对 X 的测量位置和动能。X 将用本轮快照跨加速段反推到 QL07 入口。Y 行只读，显示上轮保存的 **QL07 入口** β、α、几何发射度，直接用于求解。只有能确认 QL07 入射束流保持稳定时，才勾选上游状态确认。若上游已变化，应重新建立双平面基线。
+4. 在 **Magnets & limits** 中补齐与本轮测量同时的实际 K1。即使上轮只执行了部分调节量，也要使用实际值。确认当前状态与测量相符时可显式点击 **Read current K1 snapshot**。点击 **Calculate suggestion**。求解仍以双平面等权优化，沿用原有约束和手动 Apply／Restore 机制。
+5. 在 **Apply & verify → Entrance consistency** 查看两轮入口 β、α、ε 及实测平面的 Bmag。继承平面无新测量，Bmag 留空。此诊断不设额外的阻断阈值。X 一致不能证明 Y 稳定。应用区会标出继承来源。
+6. 复测时，使用 **Compare measurement JSON** 导入新数据，补齐实际 K1 后点击 **Compare edited inputs**。缺失平面标为 Not measured。只有两个平面都实测且满足原建议的目标容差时，才显示双平面通过。继续导入新测量会使用最新结果作为上一轮。手动录入新一轮前先点击 **Next round**。
+
+继承要求机器、控制后端、完整匹配线路、模型指纹和匹配入口一致。入口动能校验沿用相对或绝对 `1e-6` MeV 容差。支持更换测量位置及调整目标。切换来源、参考或测量会清除上游确认，修改输入会使建议过期。
+
+每轮单独保存。原始实测平面位于 `request.measurement.planes`，完整入口条件位于 `initial.planes`。当前记录有独立的 `record_id`，`request.previous` 仅保存上一轮入口摘要。`initial.sources` 按平面保留最近实测的记录、轮次、测量位置、时间和连续继承次数。测量时间未知时留空。可继续使用旧版双平面归档。
 
 ## 目标 Twiss
 
@@ -76,7 +102,10 @@ bash scripts/check.sh
 
 ```sh
 python scripts/validate_matching_independent.py --output /tmp/matching_validation
+python scripts/validate_matching_independent.py --case iterative --output /tmp/matching_iteration
 ```
+
+`iterative` 场景使用独立线路的 QL13 入口 Twiss，按双平面、仅 X、仅 X、仅 Y、双平面的顺序模拟五轮，首轮仅执行一半调节量，第三轮切换自定义目标。另行扰动 QL06 检查入口一致性诊断。此验证不覆盖 PRF04 成像及拟合误差。
 
 该脚本不访问 PV、不改运行中的 VM。它在设计线路中主动扰动一个四极铁，直接读取独立完整线路 Elegant 输出作为测量输入，求解后把建议 K1 写入另一份临时线路，再运行 Elegant 验收。测量和验收参考不由 matching 的传输接口生成。每个场景保存设计、扰动、执行后的 JSON/lattice/Elegant 输入输出，以及 matching 输入、候选值和数值报告。
 
@@ -93,3 +122,42 @@ python scripts/validate_matching_independent.py --output /tmp/matching_validatio
 | 跨 RF | 1.05948 / 1.05489 | 1.2e-9 | 7.8e-8 |
 
 预测 β 与独立完整线路的相对差最大约 1.6e-6。偏置输入反例中，模型预测 Bmag 接近 1，而独立执行后为 1.04158 / 1.04165，说明求解器满足模型目标不能替代测量准确性验证。
+
+## HALF 末端双状态扫描闭环验证
+
+2026-12-16 在独立目录用 HALF 的 `lattice_ini.lte` 和 `one_ini.ele` 运行 Elegant，未连接 IOC 或操作设备。两组束流分别来自 VM 模板的高斯束和仓库的注入器粒子文件 `HALFpre_1A_main_n30000.dat`。每组各做三次独立闭环。图像来自 VM 的 PRF09 成像函数，分辨率 360 × 270，像素宽 0.0868 mm。另取屏上未裁剪的粒子 RMS 作为对照，这项数据仅在模拟中可用。
+
+**测试流程**
+
+1. 用标称线路的 Twiss 输出确定 QT06 出口设计目标。在模拟中将 QT03 的 K1 增加 0.08 m⁻² 作为初始扰动。QT01–QT06 的测试边界为各自设计值 ±1 m⁻²，单次最大改变量 0.5 m⁻²。这些数值仅用于离线验证。
+2. 每轮分别在 A 状态（QL27 标称）测 X，在 B 状态（QL27 为零）测 Y。从注入端重新追踪每个扫描点至 PRF09，QT02 的 X、Y 扫描区间分别为 1.15–2.15、0.60–1.60 m⁻²，各 11 点。这是根据离线束腰位置选择的固定网格。图像逐平面做质量筛选，至少需要 5 个不同的合格 K1，且最小束宽不能落在所选点的端点。
+3. 用扫描拟合器 `solve_beam_matrix` 反演 QT02 入口 Twiss，经 Combine X/Y 回推到 QL27 入口并恢复 A 光学。用同一光学下独立追踪得到的粒子二阶矩核对 QT02 重建误差和 QT06 匹配偏差。粒子参考值不参与求解。
+4. 首次只执行 QT01–QT06 建议改变量的 50%，重新扫描并从保存的上一轮结果迭代。第二次执行新建议的 100%，最后再独立扫描两组。两轮都从 A 的实际执行值起算。所有扫描固定种子，未模拟额外的相机噪声、束流漂移、磁铁回差或设备时序。
+
+**QT06 出口 Bmag**，每格按 X / Y 排列。前三列为粒子跟踪结果，最后一列为扫描重建后传至目标的估计。通过标准为两平面均不超过 1.01。
+
+| 束流与测宽 | 调节前 | 首轮执行一半 | 二轮执行后 | 最终扫描估计 |
+| --- | --- | --- | --- | --- |
+| 高斯束 · 图像高斯拟合 | 1.15073 / 1.05144 | 1.03106 / 1.03622 | 1.00114 / 1.02346 | 1.00006 / 1.00015 |
+| 高斯束 · 图像 RMS | 1.15073 / 1.05144 | 1.03804 / 1.01974 | 1.00047 / 1.00463 | 1.00000 / 1.00011 |
+| 高斯束 · 粒子 RMS | 1.15073 / 1.05144 | 1.03634 / 1.01334 | 1.00000 / 1.00000 | 1.00002 / 1.00001 |
+| 注入器 · 图像高斯拟合 | 1.21987 / 1.08267 | 1.01698 / 1.15280 | 1.03604 / 1.65086 | 1.00006 / 1.01434 |
+| 注入器 · 图像 RMS | 1.21987 / 1.08267 | 1.02892 / 1.02085 | 1.01888 / 1.01709 | 1.00001 / 1.00487 |
+| 注入器 · 粒子 RMS | 1.21987 / 1.08267 | 1.02834 / 1.01687 | 1.01843 / 1.00002 | 1.00001 / 1.00000 |
+
+**结论与限制**
+
+- 高斯束的图像 RMS 闭环通过。图像高斯拟合的最终扫描显示两平面达标，但实际 Y 超出容差。最后一次 QT02 入口 Y 重建对粒子参考的 Bmag 分别为 1.00366（图像 RMS）、1.02741（高斯拟合）、1.00001（粒子 RMS）。
+- 注入器样本中，高斯拟合的 Y 逐轮恶化。图像 RMS 有改善，仍出现扫描达标、跟踪未达标的情况。B 侧初始扫描有一个点仅约 98.06% 的屏上粒子落入相机视场，需检查二维裁剪对投影的影响。使用未裁剪粒子 RMS 时，Y 接近目标，X 仍超出容差，应进一步核对束流分布和传输模型。现有对照不足以认定单一原因。
+- 本次只验证离线物理和分析流程。重建估计与预测一致仍可能存在共同偏差，不能单凭这两项判断现场双平面匹配完成。
+
+**复现**
+
+```sh
+python3 scripts/validate_half_matching_loop.py --beam gaussian --method rms --require-convergence --output "$(mktemp -d)"
+python3 scripts/validate_half_matching_loop.py --beam injector --method gaussian --output "$(mktemp -d)"
+```
+
+需安装 Elegant 和支持 SDDS 类的 Python 绑定。`--beam` 可选 `gaussian`、`injector`，`--method` 可选 `gaussian`、`rms`、`particle`。每次使用独立空目录，`--jobs` 控制并发跟踪数。默认完成实验后分别报告扫描判定和粒子判定，加 `--require-convergence` 时任一判定未通过均返回非零退出码。
+
+`report.json` 保存每轮快照、QT02 入口重建与参考、QT06 目标估计与参考以及建议改变量。`step_0`、`step_1`、`step_2` 分别对应调节前和两次复测。每个目录包含两侧 `x/`、`y/` 的逐点跟踪结果、`sizes.json`、`fits.json` 和可导入 Combine X/Y 的 `metadata.json`，以及双平面 `combined.json`。前两轮的 `matching.json` 还保存了下一次复测比较。

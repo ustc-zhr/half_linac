@@ -6085,6 +6085,30 @@ class myWindow(QWidget,Ui_Form):
         layout.addWidget(buttons)
         dialog.exec_()
 
+    def use_combined_twiss(self, measurement, plane):
+        from half_linac.src.apps.emit_measure.matching_combine import combination_label
+
+        if self.twissCal is not None or self.twiss_k1_thread is not None:
+            raise ValueError("Wait for the current Twiss calculation or K1 read to finish.")
+        point = measurement.point
+        info = measurement.provenance["combination"]
+        if not self._set_combo_current_text(self.comboBox_2, point.element):
+            raise ValueError(f"{point.element} is unavailable in the Twiss reference list.")
+        self.twiss_plane_combo.setCurrentIndex(self.twiss_plane_combo.findData(plane + "plane"))
+        t = measurement.planes[plane]
+        self.lineEdit.setText(str(t.beta))
+        self.lineEdit_3.setText(str(t.alpha))
+        self._sync_initial_twiss_gamma()
+        snapshot = dict(machine_id=measurement.machine, control_backend=measurement.backend,
+                        line=measurement.line, fingerprint=info["fingerprint"],
+                        fields=[dict(element_id=n, field_name="K1", model_unit="1/m^2", value=f["K1"])
+                                for n, f in measurement.overrides.items() if "K1" in f])
+        self._import_twiss_measurement(dict(energy_mev=measurement.energy_mev, full_line_snapshot=snapshot),
+                                       point.edge.title(), t.emittance * 1e6)
+        self.twiss_initial_source = dict(deepcopy(measurement.provenance), plane=plane + "plane")
+        self.tabWidget.setCurrentWidget(self.twiss_tab)
+        self.twiss_status_edit.setText(combination_label(info))
+
     def _import_twiss_measurement(self, data, edge, emit):
         self._invalidate_twiss()
         self._configure_twiss_line_choices(self.comboBox_2.currentText())
