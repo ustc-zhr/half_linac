@@ -16,9 +16,9 @@ from half_linac.src.apps.emit_measure.matching import (
 from half_linac.src.apps.emit_measure.matching_model import ElegantMatchingModel
 
 
-def isolated_model(directory):
+def isolated_model(directory, *, line_name="ALL_MAIN"):
     context = load_app_context("emit_measure", machine_id="half", control_backend="vm")
-    backend = build_model_backend(context, line_name="ALL_MAIN")
+    backend = build_model_backend(context, line_name=line_name)
     for attribute, name in (("working_dir", ""), ("optics_lte", "optics.lte"),
                             ("optics_ele", "optics.ele"), ("optics_json", "optics.json"),
                             ("optics_mat", "optics.mat")):

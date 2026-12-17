@@ -606,6 +606,7 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(self.host.scan_points_table.rowCount(), 1)
         self.assertTrue(self.host._scan_result_ready)
         self.assertIs(self.host.tabWidget.currentWidget(), self.host.X_Plane)
+        self.assertIs(self.host.scan_views.currentWidget(), self.host.scan_view)
         self.assertIn('Optimization measurement complete', self.host.scan_strategy_status_label.text())
         main.epics.caput.assert_not_called()
         self.dialog.session = None

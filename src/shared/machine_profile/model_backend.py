@@ -174,6 +174,7 @@ class BeamModelBackend(Protocol):
         twiss0: Mapping[str, float],
         plane: str = "xplane",
         lattice_overrides: LatticeOverrides | None = None,
+        *, edge: str = "entrance",
     ) -> TwissProfileResult: ...
 
     def get_design_twiss_profile(self, plane: str = "xplane") -> TwissProfileResult: ...
@@ -496,18 +497,21 @@ class ElegantModelBackend:
         twiss0: Mapping[str, float],
         plane: str = "xplane",
         lattice_overrides: LatticeOverrides | None = None,
+        *, edge: str = "entrance",
     ) -> TwissProfileResult:
         line_start, line_end = self.get_line_endpoints()
+        if edge not in ("entrance", "exit"):
+            raise MachineProfileError("Select an entrance or exit reference.")
         upstream_twiss = _normalize_initial_twiss(twiss0)
         original_energy = self.energy_mev
         try:
-            if source_element != line_start:
+            if source_element != line_start or edge == "exit":
                 self.energy_mev = self._entrance_energy_for_measurement(
-                    line_start, source_element, lattice_overrides=lattice_overrides
+                    line_start, source_element, lattice_overrides=lattice_overrides, edge=edge
                 )
                 entrance_matrix = self.get_map(
                     line_start, source_element, lattice_overrides=lattice_overrides,
-                    seq="ent2ent", twiss_only=True,
+                    seq="ent2exit" if edge == "exit" else "ent2ent", twiss_only=True,
                 )
                 transported = _transport_twiss(
                     np.linalg.inv(_plane_matrix(entrance_matrix, plane)), upstream_twiss
@@ -520,7 +524,7 @@ class ElegantModelBackend:
         finally:
             self.energy_mev = original_energy
 
-    def _entrance_energy_for_measurement(self, line_start, source_element, *, lattice_overrides=None):
+    def _entrance_energy_for_measurement(self, line_start, source_element, *, lattice_overrides=None, edge="entrance"):
         if self.energy_mev is None:
             raise MachineProfileError("Full-line Twiss requires measurement-point kinetic energy.")
         kinetic = float(self.energy_mev)
@@ -530,7 +534,7 @@ class ElegantModelBackend:
         ))
         usedline = state["usedline"]
         start, source = self._usedline_index_pair_from_usedline(usedline, line_start, source_element)
-        for element_name in usedline[start:source]:
+        for element_name in usedline[start:source + (edge == "exit")]:
             element = state["lattice"][element_name]
             if str(element.get("TYPE", "")).upper() not in _ACCELERATING_ELEMENT_TYPES:
                 continue
@@ -598,6 +602,7 @@ class ElegantModelBackend:
         twiss_plane: str = "xplane",
         twiss_only: bool = False,
         use_template_energy: bool = False,
+        indices: tuple[int, int] | None = None,
     ) -> np.ndarray:
         prepare_elegant_model_workdir(
             self.working_dir,
@@ -613,8 +618,12 @@ class ElegantModelBackend:
         usedline = lte["usedline"]
 
         try:
-            id1 = usedline.index(elem1)
-            id2 = usedline.index(elem2)
+            if indices is None:
+                id1, id2 = usedline.index(elem1), usedline.index(elem2)
+            else:
+                id1, id2 = indices
+                if not 0 <= id1 <= id2 < len(usedline) or (usedline[id1], usedline[id2]) != (elem1, elem2):
+                    raise MachineProfileError("Model line changed during calculation.")
         except ValueError as exc:
             missing = elem1 if elem1 not in usedline else elem2
             raise MachineProfileError(
@@ -756,6 +765,37 @@ class ElegantModelBackend:
             twiss_only=twiss_only,
         )
         return rows
+
+    def get_twiss_segment(self, names, start, stop, reference, twiss0, *, plane, lattice_overrides, energy_mev):
+        """Reconstruct [start, stop) by occurrence. Energies refer to the segment entrance."""
+        if not 0 <= start <= reference <= stop <= len(names) or start == stop:
+            raise MachineProfileError("No continuous transport interval around the reference.")
+        initial = _normalize_initial_twiss(twiss0)
+        original = self.energy_mev
+        try:
+            self.energy_mev = energy_mev
+            with _exclusive_model_workspace(self.working_dir):
+                def forward(end, seed=None):
+                    return self._get_map_unlocked(
+                        names[start], names[end - 1], indices=(start, end - 1),
+                        seq="ent2exit", lattice_overrides=lattice_overrides, twiss_only=True,
+                        initial_twiss=seed, twiss_plane=plane,
+                    )
+
+                if reference > start:
+                    inverse = np.linalg.inv(_plane_matrix(forward(reference), plane))
+                    inferred = _transport_twiss(inverse, initial)
+                    initial = {key + "0": value for key, value in inferred.items()}
+                matrix = forward(stop, initial)
+                rows = _select_twiss_profile_rows(
+                    self._load_optics_profile_rows(), plane=plane,
+                    initial_element=names[start], final_element=names[stop - 1],
+                )
+                if [r["element_name"] for r in rows[1:]] != list(names[start:stop]):
+                    raise MachineProfileError("Elegant rows do not match the requested element sequence.")
+                return TwissProfileResult(matrix, rows, energy_mev, names[start])
+        finally:
+            self.energy_mev = original
 
     def _run_optics_profile(
         self,

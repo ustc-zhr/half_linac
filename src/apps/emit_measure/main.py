@@ -53,7 +53,9 @@ from PyQt5.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSpinBox,
+    QScrollArea,
     QSizePolicy,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QTextEdit,
@@ -121,6 +123,9 @@ from half_linac.src.apps.emit_measure.measurement_service import (
     scan_sample_error,
 )
 
+from half_linac.src.apps.emit_measure import twiss_snapshot, twiss_transport, twiss_tracking
+from half_linac.src.apps.emit_measure.matching_model import ElegantMatchingModel
+
 nest_dict    = lambda: defaultdict(nest_dict)
 
 ELECTRON_MASS_EV = 0.51099895000e6
@@ -132,15 +137,17 @@ SCAN_DATA_SCHEMA_VERSION = "emit_scan_v2"
 BEAM_SIZE_SOURCE_LABELS = {LOCAL_FIT: "Local fit", PUBLISHED_SIZE: "Published size"}
 SCAN_POINT_COLUMNS = ("Use", "K₁ (m⁻²)", "σₓ (mm)", "σᵧ (mm)")
 TWISS_TRANSPORT_TOOLTIP = (
-    "Calculate the complete Elegant Twiss profile using the measured Twiss as an "
-    "interior boundary condition. RF acceleration is included; particle tracking "
-    "and wakefields are disabled."
+    "Compare linear optics with model RF and a frozen K₁ snapshot. "
+    "Tracking uses an existing VM result. No particle tracking is started here."
 )
 TWISS_PLOT_METRICS = {
     "beta": ("β", "m", "beta"),
     "sqrt_beta": ("√β", "m¹⁄²", "beta"),
     "alpha": ("α", "", "alpha"),
     "gamma": ("γ", "m⁻¹", "gamma"),
+    "bmag": ("Bmag−1", "", "bmag"),
+    "rms": ("RMS", "mm", "rms_mm"),
+    "norm": ("εn", "mm·mrad", "norm_um"),
 }
 
 HEADER_ACTION_HEIGHT = 32
@@ -731,7 +738,31 @@ QPushButton[role="danger"] {{
     color: {metric_warning_fg};
 }}
 
-QPushButton[twissMetric="true"]:checked {{
+QPushButton#scanViewButton {{
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+}}
+
+QPushButton#analysisViewButton {{
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+}}
+
+QWidget#X_Plane QLineEdit, QWidget#X_Plane QComboBox,
+QWidget#X_Plane QTableWidget, QWidget#X_Plane QProgressBar {{
+    font-size: 13px;
+}}
+
+QWidget#resultCard QLineEdit {{
+    padding: 4px 6px;
+}}
+
+QLabel#scanFitNotice {{
+    color: {metric_warning_fg};
+}}
+
+QPushButton[twissMetric="true"]:checked,
+QPushButton#scanViewButton:checked, QPushButton#analysisViewButton:checked {{
     background-color: {metric_active_fg};
     border-color: {metric_active_fg};
     color: {panel_bg};
@@ -965,7 +996,8 @@ class EmitStatusStrip(QWidget):
         value_label = QLabel(value, container)
         value_label.setProperty("role", "value")
         value_label.setProperty("tone", "subtle")
-        value_label.setWordWrap(True)
+        # The status strip is one line high. Allow long values to shrink.
+        value_label.setMinimumWidth(1)
 
         inner.addWidget(title_label)
         inner.addWidget(value_label)
@@ -989,7 +1021,7 @@ class EmitStatusStrip(QWidget):
         value_label.setProperty("tone", tone)
         value_label.setText(text)
         container.setToolTip(tooltip or "")
-        value_label.setToolTip(tooltip or "")
+        value_label.setToolTip(tooltip or text)
         self._refresh_tone(container, value_label)
 
     @staticmethod
@@ -1075,6 +1107,13 @@ class myWindow(QWidget,Ui_Form):
         self.latest_emit_fit_summary = None
         self.latest_scan_completion = None
         self._scan_result_ready = False
+        self._fitted_rows = None
+        self._recalc_rows = None
+        self.twiss_revision = 0
+        self.twiss_result = None
+        self.twiss_measurement = None
+        self.twiss_snapshots = {}
+        self.twiss_k1_thread = None
         self.latest_twiss_summary = None
         self.latest_twiss_profile = None
         self.latest_twiss_design_profile = None
@@ -1120,7 +1159,6 @@ class myWindow(QWidget,Ui_Form):
         self.beam_image_timer.setInterval(2000)
         self.beam_image_timer.timeout.connect(self._auto_refresh_beam_image_fit)
         self._plot_wrappers = {}
-        self._result_fields = []
         self._configure_window()
         self._build_shell()
         self._configure_form_content()
@@ -1142,7 +1180,18 @@ class myWindow(QWidget,Ui_Form):
         # other function
         self.comboBox.currentIndexChanged.connect(self.updateComboBox4)
         self.comboBox_4.currentIndexChanged.connect(self._handle_emit_flag_changed)
-        self.comboBox_2.currentIndexChanged.connect(self._update_twiss_path_status)
+        self.comboBox_2.currentTextChanged.connect(self._twiss_reference_changed)
+        for combo in (self.twiss_line_combo, self.twiss_plane_combo, self.twiss_edge,
+                      self.twiss_source, self.twiss_occurrence):
+            combo.currentIndexChanged.connect(self._invalidate_twiss)
+        self.twiss_mode.currentTextChanged.connect(self._twiss_mode_changed)
+        self.twiss_source.currentTextChanged.connect(self._twiss_source_changed)
+        self.twiss_corrected.toggled.connect(self._invalidate_twiss)
+        for edit in (self.lineEdit, self.lineEdit_3, self.twiss_energy, self.twiss_emit):
+            edit.textChanged.connect(self._invalidate_twiss)
+        self.twiss_line_combo.currentIndexChanged.connect(self._twiss_occurrences)
+        self._twiss_mode_changed()
+        self._twiss_source_changed()
         self.comboBox_3.currentIndexChanged.connect(self._update_twiss_path_status)
         self.twiss_line_combo.currentIndexChanged.connect(self._update_twiss_path_status)
         self.twiss_plane_combo.currentIndexChanged.connect(self._handle_twiss_plane_changed)
@@ -1178,7 +1227,7 @@ class myWindow(QWidget,Ui_Form):
 
     def _configure_window(self):
         self.setWindowTitle(f"{self.machine_profile.machine.display_name} Emittance Measurement")
-        self.resize(1600, 1020)
+        self.resize(1760, 1020)
         self.setMinimumSize(1320, 880)
 
     def _build_shell(self):
@@ -1188,10 +1237,6 @@ class myWindow(QWidget,Ui_Form):
         self.tabWidget.tabBar().setDrawBase(False)
         self.tabWidget.setElideMode(Qt.ElideNone)
         self._attach_tab_roots()
-        self.gridLayout_2.setRowStretch(0, 4)
-        self.gridLayout_2.setRowStretch(1, 1)
-        self.gridLayout_4.setRowStretch(0, 4)
-        self.gridLayout_4.setRowStretch(1, 1)
 
         self._build_summary_panel()
         self._style_plot_cards()
@@ -1200,7 +1245,8 @@ class myWindow(QWidget,Ui_Form):
 
     def _attach_tab_roots(self):
         self.tabWidget.setTabText(self.tabWidget.indexOf(self.X_Plane), "Quad-Scan")
-        self.tabWidget.setTabText(self.tabWidget.indexOf(self.tab_2), "Analysis")
+        # Reuse the existing fit plots and result panels inside Quad-Scan.
+        self.tabWidget.removeTab(self.tabWidget.indexOf(self.tab_2))
         if self.X_Plane.layout() is self.gridLayout:
             self.gridLayout.setContentsMargins(0, 0, 0, 0)
         if self.tab_2.layout() is None:
@@ -1214,8 +1260,6 @@ class myWindow(QWidget,Ui_Form):
         self.twiss_tab_layout.setContentsMargins(0, 0, 6, 6)
         self.twiss_tab_layout.setSpacing(10)
         self._build_twiss_plot_panel()
-        twiss_tab_index = self.tabWidget.addTab(self.twiss_tab, "Twiss")
-        self.tabWidget.setTabToolTip(twiss_tab_index, TWISS_TRANSPORT_TOOLTIP)
         self.multi_screen_workspace = MultiScreenWorkspace(
             self.app_context,
             parent=self,
@@ -1231,6 +1275,8 @@ class myWindow(QWidget,Ui_Form):
             multi_screen_tab_index,
             "Read-only multi-screen beam-matrix reconstruction.",
         )
+        twiss_tab_index = self.tabWidget.addTab(self.twiss_tab, "Twiss")
+        self.tabWidget.setTabToolTip(twiss_tab_index, TWISS_TRANSPORT_TOOLTIP)
         self.matching_workspace = MatchingWorkspace(self.app_context, parent=self)
         self.tabWidget.addTab(self.matching_workspace, "Matching")
 
@@ -1261,20 +1307,31 @@ class myWindow(QWidget,Ui_Form):
         header.setSpacing(6)
         title = QLabel("Twiss Profile", self.twiss_plot_card)
         title.setObjectName("panelTitle")
+        self.twiss_mode = QComboBox()
+        self.twiss_mode.addItems([name for name in twiss_transport.PAIRS
+                                  if name != "Tracking Validation" or self.machine_type == "vm"])
         header.addWidget(title)
+        header.addWidget(self.twiss_mode)
         header.addStretch(1)
-
         self.twiss_plot_cursor_label = QLabel("--", self.twiss_plot_card)
         self.twiss_plot_cursor_label.setProperty("role", "field")
-        header.addWidget(self.twiss_plot_cursor_label)
-
-        self.twiss_design_checkbox = QCheckBox("Design Reference", self.twiss_plot_card)
-        self.twiss_design_checkbox.setChecked(True)
-        self.twiss_design_checkbox.setToolTip(
-            "Overlay the design lattice using its configured entrance Twiss."
-        )
-        self.twiss_design_checkbox.toggled.connect(self._draw_twiss_profile)
-        header.addWidget(self.twiss_design_checkbox)
+        self.twiss_plot_cursor_label.setWordWrap(True)
+        self.twiss_plot_cursor_label.setMinimumHeight(38)
+        legends = QHBoxLayout()
+        self.twiss_visible = {}
+        for key, label in (("design", "Design"), ("current", "Current Optics"),
+                           ("reconstructed", "Reconstructed"), ("tracking", "Tracking")):
+            check = QCheckBox(label)
+            check.toggled.connect(self._draw_twiss_profile)
+            legends.addWidget(check)
+            self.twiss_visible[key] = check
+        self.twiss_corrected = QCheckBox("Dispersion corrected")
+        legends.addWidget(self.twiss_corrected)
+        legends.addStretch()
+        self.twiss_diagnostics = QLabel()
+        self.twiss_diagnostics.setWordWrap(True)
+        self.twiss_diagnostics.setTextFormat(Qt.PlainText)
+        self.twiss_diagnostics.setTextInteractionFlags(Qt.TextSelectableByMouse)
 
         self.twiss_metric_group = QButtonGroup(self.twiss_plot_card)
         self.twiss_metric_group.setExclusive(True)
@@ -1283,7 +1340,7 @@ class myWindow(QWidget,Ui_Form):
         for metric, (label, _, _) in TWISS_PLOT_METRICS.items():
             button = QPushButton(label, self.twiss_plot_card)
             button.setCheckable(True)
-            button.setFixedWidth(46 if metric == "sqrt_beta" else 40)
+            button.setFixedWidth(78 if metric == "bmag" else 48)
             button.setProperty("compact", True)
             button.setProperty("twissMetric", True)
             button.setToolTip(f"Plot {label} along the selected model path.")
@@ -1295,7 +1352,9 @@ class myWindow(QWidget,Ui_Form):
             header.addWidget(button)
         self.twiss_metric_buttons["beta"].setChecked(True)
         layout.addLayout(header)
-
+        layout.addLayout(legends)
+        layout.addWidget(self.twiss_diagnostics)
+        layout.addWidget(self.twiss_plot_cursor_label)
         self.twiss_plot_widget = MplWidget(self.twiss_plot_card)
         self.twiss_plot_widget.fig.clear()
         twiss_grid = self.twiss_plot_widget.fig.add_gridspec(
@@ -1429,6 +1488,7 @@ class myWindow(QWidget,Ui_Form):
 
         self.beam_image_title_label = QLabel("Current PRF Image", card)
         self.beam_image_title_label.setObjectName("panelTitle")
+        self.beam_image_title_label.setMinimumHeight(HEADER_ACTION_HEIGHT)
         self.beam_image_title_label.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         header.addWidget(self.beam_image_title_label)
         header.addStretch(1)
@@ -1565,8 +1625,6 @@ class myWindow(QWidget,Ui_Form):
         status_grid.setColumnStretch(3, 2)
         layout.addLayout(status_grid)
 
-        self.gridLayout_2.addWidget(card, 0, 2, 1, 1)
-        self.gridLayout_2.setColumnStretch(2, 2)
         self.beam_image_card = card
         self._plot_wrappers[self.beam_image_widget] = card
 
@@ -1580,31 +1638,67 @@ class myWindow(QWidget,Ui_Form):
         self._clear_layout_positions(self.gridLayout_4)
         self._clear_layout_positions(self.twiss_tab_layout)
 
-        self.gridLayout_2.setHorizontalSpacing(10)
-        self.gridLayout_2.setVerticalSpacing(10)
         self._clear_layout_positions(self.scan_left_column_layout)
         self.scan_left_column_layout.addWidget(self.widget_4)
         self.scan_left_column_layout.addWidget(self.scan_points_card, 1)
-        self.gridLayout_2.addWidget(
-            self.scan_left_column,
-            0,
-            0,
-            2,
-            1,
-        )
-        self.gridLayout_2.addWidget(self.beam_image_card, 0, 1, 1, 2)
-        self.gridLayout_2.addWidget(self._plot_wrappers[self.widget], 1, 1)
-        self.gridLayout_2.addWidget(self._plot_wrappers[self.widget_8], 1, 2)
-        self.gridLayout_2.setColumnStretch(0, 2)
+        self.gridLayout_2.setContentsMargins(0, 6, 6, 6)
+        self.gridLayout_2.setSpacing(8)
+        self.gridLayout_2.addWidget(self.scan_left_column, 0, 0)
+        self.gridLayout_2.setColumnStretch(0, 1)
         self.gridLayout_2.setColumnStretch(1, 3)
-        self.gridLayout_2.setColumnStretch(2, 3)
-        self.gridLayout_2.setRowStretch(0, 3)
-        self.gridLayout_2.setRowStretch(1, 5)
-        self.beam_image_widget.setMinimumHeight(240)
-        for plot in (self.widget, self.widget_8):
-            plot.setMinimumHeight(300)
-            self._plot_wrappers[plot].setMinimumHeight(340)
+        self.gridLayout_2.setRowStretch(1, 0)
 
+        self.scan_views = QStackedWidget(self.X_Plane)
+        self.scan_view = QWidget()
+        self.scan_views.addWidget(self.scan_view)
+        self.scan_views.addWidget(self.tab_2)
+        self.gridLayout_2.addWidget(self.scan_views, 0, 1)
+
+        view_switch = QWidget()
+        header = QHBoxLayout(view_switch)
+        header.setContentsMargins(0, 0, 6, 4)
+        header.setSpacing(0)
+        self.scan_fit_notice = QLabel()
+        self.scan_fit_notice.setObjectName("scanFitNotice")
+        header.addWidget(self.scan_fit_notice)
+        header.addSpacing(12)
+        self.scan_view_group = QButtonGroup(view_switch)
+        for index, title in enumerate(("Scan", "Analysis")):
+            button = QPushButton(title)
+            button.setObjectName(title.lower() + "ViewButton")
+            button.setProperty("compact", True)
+            button.setFixedWidth(100)
+            button.setCheckable(True)
+            self.scan_view_group.addButton(button, index)
+            header.addWidget(button)
+        self.scan_view_group.button(0).setChecked(True)
+        self.scan_view_group.buttonClicked[int].connect(self.scan_views.setCurrentIndex)
+        self.scan_views.currentChanged.connect(
+            lambda index: self.scan_view_group.button(index).setChecked(True)
+        )
+        self.tabWidget.setCornerWidget(view_switch, Qt.TopRightCorner)
+        self.tabWidget.currentChanged.connect(
+            lambda _: view_switch.setVisible(self.tabWidget.currentWidget() is self.X_Plane)
+        )
+
+        scan_layout = QGridLayout(self.scan_view)
+        scan_layout.setContentsMargins(0, 0, 0, 0)
+        scan_layout.setSpacing(10)
+        scan_layout.addWidget(self.beam_image_card, 0, 0, 1, 2)
+        scan_layout.addWidget(self._plot_wrappers[self.widget], 1, 0)
+        scan_layout.addWidget(self._plot_wrappers[self.widget_8], 1, 1)
+        scan_layout.setColumnStretch(0, 1)
+        scan_layout.setColumnStretch(1, 1)
+        # Let both rows grow even when the image canvas requests its full figure height.
+        scan_layout.setRowStretch(0, 11)
+        scan_layout.setRowStretch(1, 9)
+        self.beam_image_widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+        self.beam_image_widget.setMinimumHeight(175)
+        for plot in (self.widget, self.widget_8):
+            plot.setMinimumHeight(210)
+            self._plot_wrappers[plot].setMinimumHeight(255)
+
+        self.gridLayout_4.setContentsMargins(0, 0, 0, 0)
         self.gridLayout_4.setHorizontalSpacing(10)
         self.gridLayout_4.setVerticalSpacing(10)
         self.gridLayout_4.addWidget(self._plot_wrappers[self.widget_2], 0, 0)
@@ -1616,7 +1710,12 @@ class myWindow(QWidget,Ui_Form):
         self.gridLayout_4.setRowStretch(0, 4)
         self.gridLayout_4.setRowStretch(1, 1)
 
-        self.twiss_tab_layout.addWidget(self.widget_13, 0, 0, Qt.AlignTop)
+        scroll = QScrollArea(self.twiss_tab)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(self.widget_13)
+        scroll.setMinimumWidth(358)
+        self.twiss_tab_layout.addWidget(scroll, 0, 0)
         self.twiss_tab_layout.addWidget(self.twiss_plot_card, 0, 1)
         self.twiss_tab_layout.setColumnStretch(0, 2)
         self.twiss_tab_layout.setColumnStretch(1, 5)
@@ -1635,6 +1734,8 @@ class myWindow(QWidget,Ui_Form):
 
         title = QLabel(title_text, card)
         title.setObjectName("panelTitle")
+        if widget in (self.widget_2, self.widget_9):
+            title.setMinimumHeight(HEADER_ACTION_HEIGHT)
         card_layout.addWidget(title)
         card_layout.addWidget(widget)
 
@@ -1711,9 +1812,11 @@ class myWindow(QWidget,Ui_Form):
         self.pushButton_4.setText("Calculate Twiss")
         self.pushButton_5.setText("Stop")
         self.label_32.setText("Settle time (s)")
-        self.label_22.setText("Measurement energy (MeV)")
-        self.label_4.setText("From")
-        self.label_7.setText("To")
+        self.label_22.setText("Energy (MeV)")
+        self.label_45.setText("Screen")
+        self.label_10.setText("Quadrupole")
+        self.label_4.setText("Reference")
+        self.label_7.setText("Boundary")
         self.twiss_initial_title.setText("Initial Twiss at Measurement Point")
         self.twiss_result_title.setText("Twiss at Line End")
         self.twiss_plane_label.setText("Plane")
@@ -1778,23 +1881,22 @@ class myWindow(QWidget,Ui_Form):
         self.twiss_status_edit.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.twiss_map_edit.setReadOnly(True)
         self.twiss_map_edit.setPlainText("No Twiss calculation yet")
-        self.twiss_map_edit.setFixedHeight(58)
+        self.twiss_map_edit.setFixedHeight(64)
         self.twiss_map_edit.setLineWrapMode(QTextEdit.NoWrap)
         self.lineEdit_6.setReadOnly(True)
         self.lineEdit_6.setToolTip("Derived from β and α using γ = (1 + α²) / β.")
         self.label_49.setToolTip(self.lineEdit_6.toolTip())
 
-        self._result_fields = [
+        self._scan_result_fields = [
             self.lineEdit_11, self.lineEdit_12, self.lineEdit_13, self.lineEdit_14, self.lineEdit_15, self.lineEdit_16,
             self.lineEdit_39, self.lineEdit_35, self.lineEdit_40, self.lineEdit_36, self.lineEdit_38, self.lineEdit_37,
             self.lineEdit_4, self.lineEdit_5, self.lineEdit_20, self.lineEdit_19, self.lineEdit_18,
             self.lineEdit_41, self.lineEdit_42, self.lineEdit_43, self.lineEdit_44, self.lineEdit_45,
-            self.lineEdit_17, self.lineEdit_21, self.lineEdit_22,
         ]
-        for widget in self._result_fields:
+        for widget in (*self._scan_result_fields, self.lineEdit_17, self.lineEdit_21, self.lineEdit_22):
             widget.setReadOnly(True)
         for widget in (self.lineEdit_16, self.lineEdit_37):
-            widget.setMinimumWidth(360)
+            widget.setMinimumWidth(0)
             widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
 
         self._rebuild_panel_layouts()
@@ -1853,9 +1955,8 @@ class myWindow(QWidget,Ui_Form):
         self.comboBox_2.setToolTip("Start element for Twiss transport.")
         self.label_4.setToolTip(self.comboBox_2.toolTip())
         self.comboBox_3.setToolTip("End element for Twiss transport.")
-        self.label_7.setToolTip(self.comboBox_3.toolTip())
-        for widget in (self.label_4, self.comboBox_2, self.label_7, self.comboBox_3):
-            widget.setVisible(False)
+        self.label_7.setToolTip("Position at which the initial Twiss and kinetic energy are defined.")
+        self.comboBox_3.hide()
         self.twiss_plane_combo.setToolTip("Choose the Twiss plane to calculate.")
         self.twiss_plane_label.setToolTip(self.twiss_plane_combo.toolTip())
         self.twiss_line_combo.setToolTip("Complete model line containing the measurement point.")
@@ -1867,16 +1968,23 @@ class myWindow(QWidget,Ui_Form):
 
     def _rebuild_panel_layouts(self):
         self._rebuild_scan_control_panel()
-        self._rebuild_x_results_panel()
+        self.quad_scan_diagnostics_button = self._rebuild_results_panel(
+            self.widget_5, self.layoutWidget, self.gridLayout_3, self.label_15
+        )
         self._rebuild_twiss_control_panel()
-        self._rebuild_y_results_panel()
+        self.gridLayout_6.addWidget(self.lineEdit_37, 6, 1, 1, 2)
+        self.quad_scan_diagnostics_button_y = self._rebuild_results_panel(
+            self.widget_10, self.layoutWidget_4, self.gridLayout_6, self.label_42
+        )
+        self.widget_7.hide()
 
     def _rebuild_scan_control_panel(self):
         layout = QVBoxLayout(self.widget_4)
-        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setContentsMargins(8, 10, 8, 8)
         layout.setSpacing(6)
 
         self.label_9.setParent(self.widget_4)
+        self.label_9.setMinimumHeight(HEADER_ACTION_HEIGHT)
         layout.addWidget(self.label_9)
         self.label_20.hide()
 
@@ -2020,7 +2128,7 @@ class myWindow(QWidget,Ui_Form):
         self.scan_points_table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.scan_points_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.scan_points_table.setAlternatingRowColors(True)
-        self.scan_points_table.setMinimumHeight(260)
+        self.scan_points_table.setMinimumHeight(150)
         self.scan_points_table.verticalHeader().setVisible(False)
         header = self.scan_points_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
@@ -2053,24 +2161,24 @@ class myWindow(QWidget,Ui_Form):
         self.restore_points_button.clicked.connect(self._restore_all_scan_points)
         points_layout.addLayout(point_actions)
 
-    def _rebuild_x_results_panel(self):
-        layout = QVBoxLayout(self.widget_5)
+    def _rebuild_results_panel(self, panel, fields, grid, title):
+        layout = QVBoxLayout(panel)
         layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(0)
-
-        self.layoutWidget.setParent(self.widget_5)
-        self.layoutWidget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        self.gridLayout_3.setVerticalSpacing(6)
-        self.quad_scan_diagnostics_button = QPushButton("Diagnostics…", self.layoutWidget)
-        self.quad_scan_diagnostics_button.setProperty("compact", True)
-        self.quad_scan_diagnostics_button.setToolTip(
-            "Show scan coverage, data quality, fit and live-optics diagnostics."
-        )
-        self.quad_scan_diagnostics_button.clicked.connect(
-            self._show_quad_scan_diagnostics
-        )
-        self.gridLayout_3.addWidget(self.quad_scan_diagnostics_button, 0, 3)
-        layout.addWidget(self.layoutWidget)
+        layout.setSpacing(4)
+        header = QHBoxLayout()
+        header.addWidget(title)
+        header.addStretch()
+        diagnostics = QPushButton("Diagnostics…", panel)
+        diagnostics.setProperty("compact", True)
+        diagnostics.setToolTip("Show scan coverage, data quality, fit and live-optics diagnostics.")
+        diagnostics.clicked.connect(self._show_quad_scan_diagnostics)
+        header.addWidget(diagnostics)
+        layout.addLayout(header)
+        fields.setParent(panel)
+        fields.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        grid.setVerticalSpacing(5)
+        layout.addWidget(fields)
+        return diagnostics
 
     def _rebuild_twiss_control_panel(self):
         layout = QVBoxLayout(self.widget_13)
@@ -2096,7 +2204,47 @@ class myWindow(QWidget,Ui_Form):
         top_row.addWidget(self.label_4, 2, 0)
         top_row.addWidget(self.label_7, 2, 1)
         top_row.addWidget(self.comboBox_2, 3, 0)
-        top_row.addWidget(self.comboBox_3, 3, 1)
+        self.comboBox_3.hide()
+        self.twiss_edge = QComboBox()
+        self.twiss_edge.addItems(["Entrance", "Exit"])
+        self.twiss_occurrence = QComboBox()
+        self.twiss_occurrence.hide()
+        self.twiss_occurrence.setToolTip("Occurrence in the selected model line")
+        top_row.addWidget(self.twiss_edge, 3, 1)
+        top_row.addWidget(self.twiss_occurrence, 4, 0, 1, 2)
+        self.twiss_energy = QLineEdit()
+        self.twiss_energy.setPlaceholderText("Kinetic MeV")
+        self.twiss_emit = QLineEdit()
+        self.twiss_emit.setPlaceholderText("Optional")
+        self.twiss_emit.setToolTip("Geometric emittance at the selected reference. Used for betatron RMS.")
+        top_row.addWidget(QLabel("Energy (MeV)"), 5, 0)
+        top_row.addWidget(QLabel("ε (mm·mrad)"), 5, 1)
+        top_row.addWidget(self.twiss_energy, 6, 0)
+        top_row.addWidget(self.twiss_emit, 6, 1)
+        self.twiss_source = QComboBox()
+        self.twiss_source.addItems(["Measurement", "Current", "Design", "Load"])
+        self.twiss_source.setCurrentText("Design")
+        self.twiss_source.setToolTip("K₁ for Current Optics and Reconstructed. Design Optics always uses design values.")
+        self.twiss_read = QPushButton()
+        self.twiss_read.setProperty("compact", True)
+        self.twiss_read.setToolTip("Read a frozen K₁ snapshot or load a JSON file.")
+        self.twiss_read.clicked.connect(self._read_twiss_source)
+        self.twiss_details = QPushButton("K₁ details")
+        self.twiss_details.setProperty("compact", True)
+        self.twiss_details.clicked.connect(self._show_twiss_details)
+        self.twiss_snapshot_label = QLabel("K₁ source")
+        self.twiss_snapshot_label.setWordWrap(True)
+        top_row.addWidget(self.twiss_snapshot_label, 7, 0, 1, 2)
+        top_row.addWidget(self.twiss_source, 8, 0)
+        top_row.addWidget(self.twiss_read, 8, 1)
+        top_row.addWidget(self.twiss_details, 9, 0)
+        self.twiss_fill = QComboBox()
+        self.twiss_fill.addItems(["No fill", "Fill · Design", "Fill · Current"])
+        self.twiss_fill.setToolTip("Fill missing K₁ only. Mixed results are hypothetical.")
+        self.twiss_fill.currentIndexChanged.connect(self._invalidate_twiss)
+        self.twiss_fill.currentIndexChanged.connect(self._twiss_fill_changed)
+        top_row.addWidget(self.twiss_fill, 9, 1)
+        self.use_result_menu.addAction("Open Twiss Archive…", self._open_twiss_archive)
         top_row.setColumnStretch(0, 3)
         top_row.setColumnStretch(1, 2)
         self.twiss_line_combo.setMinimumWidth(126)
@@ -2105,6 +2253,7 @@ class myWindow(QWidget,Ui_Form):
 
         self.gridLayoutWidget.hide()
         self.gridLayoutWidget_2.hide()
+        layout.setSpacing(6)
         self.twiss_initial_title.setText("Measurement")
         self.twiss_result_title.setText("Line End")
         values_grid = QGridLayout()
@@ -2157,30 +2306,6 @@ class myWindow(QWidget,Ui_Form):
         footer.addWidget(self.pushButton_4)
         layout.addLayout(footer)
 
-    def _rebuild_y_results_panel(self):
-        layout = QVBoxLayout(self.widget_10)
-        layout.setContentsMargins(8, 8, 8, 8)
-        layout.setSpacing(0)
-
-        self.layoutWidget_4.setParent(self.widget_10)
-        self.layoutWidget_4.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        self.gridLayout_6.setVerticalSpacing(6)
-        self.gridLayout_6.addWidget(self.lineEdit_37, 6, 1, 1, 2)
-        self.quad_scan_diagnostics_button_y = QPushButton(
-            "Diagnostics…",
-            self.layoutWidget_4,
-        )
-        self.quad_scan_diagnostics_button_y.setProperty("compact", True)
-        self.quad_scan_diagnostics_button_y.setToolTip(
-            "Show scan coverage, data quality, fit and live-optics diagnostics."
-        )
-        self.quad_scan_diagnostics_button_y.clicked.connect(
-            self._show_quad_scan_diagnostics
-        )
-        self.gridLayout_6.addWidget(self.quad_scan_diagnostics_button_y, 0, 3)
-        layout.addWidget(self.layoutWidget_4)
-        self.widget_7.hide()
-
     def _palette(self):
         return DARK_THEME if self.current_theme == "dark" else LIGHT_THEME
 
@@ -2206,6 +2331,8 @@ class myWindow(QWidget,Ui_Form):
             self.status_panel.setFixedHeight(self.status_panel.sizeHint().height())
         self._update_theme_toggle_button()
         self._style_all_plots()
+        for plot in (self.widget, self.widget_8, self.widget_2, self.widget_9, self.beam_image_widget):
+            plot.set_toolbar_colors(palette["plot_card_bg"], palette["plot_text"])
         if hasattr(self, "matching_workspace"):
             self.matching_workspace.apply_theme(palette)
         if hasattr(self, "multi_screen_workspace"):
@@ -2284,12 +2411,75 @@ class myWindow(QWidget,Ui_Form):
         self.twiss_metric_buttons[metric].setChecked(True)
         self._draw_twiss_profile()
 
+    def _plot_comparison(self, metric):
+        result = self.twiss_result
+        curves = result["curves"]
+        primary = self.latest_twiss_profile
+        request = result["request"]
+        axes = self.twiss_plot_widget.axes
+        palette = self._palette()
+        axes.clear()
+        self.twiss_lattice_axes.clear()
+        self._style_twiss_plot_axes(metric)
+        _, _, field = TWISS_PLOT_METRICS[metric]
+        colors = dict(design=palette["muted_fg"], current="#428ad4", reconstructed="#e68b31",
+                      tracking="#27ac82", difference=palette["plot_fit"])
+        labels = dict(design="Design optics", current="Current optics · "+request["snapshot_source"],
+                      reconstructed="Reconstructed · linear", difference=request["mode"])
+        if "tracking" in curves:
+            labels["tracking"] = "Tracking · " + result["tracking"]["definition"]
+        self._twiss_displayed = {}
+        if metric == "bmag":
+            series = {"difference": result["differences"]}
+        else:
+            series = {name: data for name, data in curves.items() if self.twiss_visible[name].isChecked()}
+        for key, data in series.items():
+            available = {r["index"]: r for r in data if r.get(field) is not None}
+            if not available:
+                continue
+            self._twiss_displayed[key] = available
+            label = labels[key]
+            if metric == "rms":
+                label += " · projected" if key == "tracking" else " · betatron"
+            axes.plot([r["distance_m"] for r in data],
+                      [_twiss_plot_value(metric, r[field]) if r.get(field) is not None else np.nan for r in data],
+                      label=label, color=colors[key], linewidth=1.7,
+                      linestyle="--" if key in ("current", "design") else "-")
+        ref = result["reference_index"]
+        target = primary[ref-result["start"]] if ref is not None else primary[0]
+        if ref is not None:
+            axes.axvline(target["distance_m"], linestyle=":", color=palette["plot_point"])
+            if "reconstructed" in self._twiss_displayed and metric in ("beta", "alpha", "gamma", "sqrt_beta"):
+                beta, alpha = request["beta"], request["alpha"]
+                value = dict(beta=beta, alpha=alpha, gamma=(1+alpha**2)/beta)[field]
+                axes.scatter([target["distance_m"]], [_twiss_plot_value(metric, value)],
+                             label=f"{request['source']} {request['edge']}", color=palette["plot_point"], zorder=4)
+        if self._twiss_displayed:
+            legend = axes.legend(loc="upper right", frameon=False, fontsize=8)
+            for text in legend.get_texts():
+                text.set_color(palette["plot_text"])
+        else:
+            axes.text(.5, .5, "No visible data for this metric", transform=axes.transAxes,
+                      ha="center", color=palette["muted_fg"])
+        self._twiss_cursor_line = axes.axvline(0, color=palette["plot_point"], lw=1, visible=False)
+        self._twiss_cursor_rows = primary
+        self._draw_twiss_lattice_strip(self._twiss_cursor_rows)
+        if result["start"] and primary[-1]["distance_m"] > primary[0]["distance_m"]:
+            self.twiss_lattice_axes.set_xlim(primary[0]["distance_m"], primary[-1]["distance_m"])
+        self._set_twiss_cursor_point(target, metric)
+        self.twiss_plot_widget.canvas.draw_idle()
+
     def _draw_twiss_profile(self):
         if not hasattr(self, "twiss_plot_widget"):
             return
         rows = self.latest_twiss_profile or ()
         design_rows = self.latest_twiss_design_profile or ()
         metric = self.twiss_plot_metric
+        if self.twiss_result:
+            return self._plot_comparison(metric)
+        if rows and metric in ("bmag", "rms", "norm"):
+            self._select_twiss_plot_metric("beta")
+            return
         if not rows:
             self.twiss_plot_cursor_label.setText("--")
             axes = self.twiss_plot_widget.axes
@@ -2319,7 +2509,7 @@ class myWindow(QWidget,Ui_Form):
         axes.clear()
         self.twiss_lattice_axes.clear()
         self._style_twiss_plot_axes(metric)
-        if self.twiss_design_checkbox.isChecked() and design_rows:
+        if design_rows:
             axes.plot(
                 [row["distance_m"] for row in design_rows],
                 [_twiss_plot_value(metric, row[field]) for row in design_rows],
@@ -2406,8 +2596,10 @@ class myWindow(QWidget,Ui_Form):
             (row for row in rows if row.get("element_name") == source_element),
             None,
         )
+        if self.twiss_result and self.twiss_result["reference_index"] is not None:
+            source_row = next(r for r in rows if r["index"] == self.twiss_result["reference_index"])
         if source_row is not None:
-            source_distance = max(
+            source_distance = float(source_row["distance_m"]) if self.twiss_result else max(
                 0.0,
                 float(source_row["distance_m"])
                 - float(source_row.get("element_length_m", 0.0)),
@@ -2427,7 +2619,7 @@ class myWindow(QWidget,Ui_Form):
             is_bpm = name.upper().startswith("BPM") or element_type == "MONI"
             is_rf = "RF" in element_type or element_type in {"TWLA", "KICKMAP"}
             if is_bend:
-                tilt = float(row.get("element_tilt_rad", 0.0))
+                tilt = float(row.get("element_tilt_rad") or 0.0)
                 family = "bend_v" if abs(math.sin(tilt)) > 0.7 else "bend_h"
             elif "QUAD" in element_type:
                 family = "quad"
@@ -2448,8 +2640,8 @@ class myWindow(QWidget,Ui_Form):
             center = left + width / 2.0
 
             if family == "quad":
-                k1 = float(row.get("element_k1_m2", float("nan")))
-                bottom = 0.5 if not math.isfinite(k1) or k1 >= 0 else 0.12
+                k1 = _finite_float_or_none(row.get("element_k1_m2"))
+                bottom = 0.5 if k1 is None or k1 >= 0 else 0.12
                 axes.add_patch(
                     mpl.patches.Rectangle(
                         (left, bottom), width, 0.38,
@@ -2516,18 +2708,43 @@ class myWindow(QWidget,Ui_Form):
             f"{row['element_name']} · {row['distance_m']:.3f} m · "
             f"{symbol} = {value:.5g}{suffix}"
         )
-        k1 = float(row.get("element_k1_m2", float("nan")))
-        if math.isfinite(k1):
+        k1 = _finite_float_or_none(row.get("element_k1_m2"))
+        if k1 is not None and math.isfinite(k1):
             text += f" · K₁ = {k1:.5g} m⁻²"
         return text
 
     def _set_twiss_cursor_point(self, row, metric):
+        if self.twiss_result:
+            i = row["index"]
+            ref = self.twiss_result["reference_index"]
+            req = self.twiss_result["request"]
+            where = row["element_name"] + (" entrance" if i == self.twiss_result["start"] else " exit")
+            if i == ref:
+                where = req["source"] + " " + req["edge"]
+            parts = [f"{where} · {row['distance_m']:.3f} m"]
+            if ref is not None and ref != i:
+                parts.append("inferred" if i < ref else "predicted")
+            symbol, unit, field = TWISS_PLOT_METRICS[metric]
+            for key, data in self._twiss_displayed.items():
+                if i in data:
+                    value = _twiss_plot_value(metric, data[i][field])
+                    parts.append(f"{key.capitalize()} {symbol} {value:.5g} {unit}")
+                    if data[i].get("transmission") is not None:
+                        parts.append(f"Transmission {data[i]['transmission']:.3g}%")
+            snap = req["snapshot"]
+            name = req["source"] if i == ref else row["element_name"]
+            for f in snap["fields"]:
+                if f["element_id"] == name:
+                    parts.append(f"ΔK₁ {f['value']-snap['design'][name]:+.5g} m⁻²")
+                    break
+            self.twiss_plot_cursor_label.setText(" · ".join(parts))
+            return
         self.twiss_plot_cursor_label.setText(
             self._format_twiss_profile_point(row, metric)
         )
 
     def _handle_twiss_plot_hover(self, event):
-        rows = self.latest_twiss_profile or ()
+        rows = self._twiss_cursor_rows if self.twiss_result else self.latest_twiss_profile or ()
         if (
             not rows
             or event.inaxes not in {self.twiss_plot_widget.axes, self.twiss_lattice_axes}
@@ -3120,7 +3337,7 @@ class myWindow(QWidget,Ui_Form):
 
     @staticmethod
     def _twiss_transport_tooltip(prefix=None):
-        base = "Calculate Twiss transport from the selected From element to the selected To element."
+        base = "Calculate the interval covered by the selected K₁ snapshot."
         if prefix:
             base = f"{prefix} {base}"
         return f"{base} {TWISS_TRANSPORT_TOOLTIP}"
@@ -3178,7 +3395,12 @@ class myWindow(QWidget,Ui_Form):
             return
         active, total = self._scan_points_counts()
         self.scan_points_summary_label.setText(f"{active} active / {total} total")
+        self._update_scan_fit_notice()
         self._refresh_status()
+
+    def _update_scan_fit_notice(self):
+        changed = self._fitted_rows is not None and tuple(self._enabled_scan_rows()) != self._fitted_rows
+        self.scan_fit_notice.setText("Points changed · Recalculate" if changed else "")
 
     def _on_scan_point_item_changed(self, item):
         if item.column() != 0:
@@ -3285,8 +3507,8 @@ class myWindow(QWidget,Ui_Form):
         return self._scan_latest_dir() / SCAN_RESULTS_FILENAME
 
     def _twiss_results_path(self):
-        if self.loaded_scan_results_path is not None:
-            return Path(self.loaded_scan_results_path).parent / TWISS_RESULTS_FILENAME
+        if self.twiss_initial_source.get("kind") == "latest_fit" and self.twiss_initial_source.get("scan_results_path"):
+            return Path(self.twiss_initial_source["scan_results_path"]).parent / TWISS_RESULTS_FILENAME
         return self._scan_latest_dir() / TWISS_RESULTS_FILENAME
 
     def _emit_model_snapshot_fields_for_path(self, elem1, elem2, *, model_line=None):
@@ -3376,6 +3598,8 @@ class myWindow(QWidget,Ui_Form):
         model_snapshot = getattr(paras, "model_snapshot_metadata", None)
         if isinstance(model_snapshot, Mapping):
             metadata["model_snapshot"] = dict(model_snapshot)
+        if getattr(paras, "full_line_snapshot", None):
+            metadata["full_line_snapshot"] = paras.full_line_snapshot
         background_path = getattr(paras, "background_image_path", None)
         if background_path is not None:
             metadata["background_image_path"] = str(background_path)
@@ -3641,11 +3865,37 @@ class myWindow(QWidget,Ui_Form):
             self._append_scan_point(k1, sigx, sigy)
         self.loaded_scan_metadata = metadata
         self.loaded_scan_results_path = results_path
+        self.latest_scan_completion = None
+        self._scan_result_ready = False
+        self.latest_emit_fit_summary = None
         if isinstance(metadata, Mapping) and isinstance(metadata.get("fit_summary"), Mapping):
             fit_summary = metadata["fit_summary"]
             preferred_method = "leastSquares" if "leastSquares" in fit_summary else "parabolic"
             self.latest_emit_fit_summary = fit_summary.get(preferred_method)
+        self._fitted_rows = tuple(self._enabled_scan_rows()) if self.latest_emit_fit_summary else None
+        self._update_scan_fit_notice()
         self._redraw_scan_points_from_table()
+        self._show_archived_scan_results()
+        self._refresh_status()
+
+    def _show_archived_scan_results(self):
+        # A saved summary contains numbers, but no sampled fit curve or error bars.
+        for field in self._scan_result_fields:
+            field.clear()
+            field.setToolTip("")
+        summary = (self.loaded_scan_metadata or {}).get("fit_summary") or {}
+        for plane, plot, xlabel, ylabel in (
+            ("xplane", self.widget_2, NEGATIVE_KL_AXIS_LABEL, SIGMA_X_SQUARED_AXIS_LABEL),
+            ("yplane", self.widget_9, POSITIVE_KL_AXIS_LABEL, SIGMA_Y_SQUARED_AXIS_LABEL),
+        ):
+            for method, display in (("parabolic", self._display_parabolic_fields),
+                                    ("leastSquares", self._display_least_square_plane)):
+                fit = summary.get(method) if isinstance(summary, Mapping) else None
+                saved = fit.get(plane) if isinstance(fit, Mapping) else None
+                if isinstance(saved, Mapping):
+                    display(plane, {**saved, "ex": saved.get("emittance", "--"),
+                                    "exn": saved.get("normalized_emittance", "--")})
+            self._draw_placeholder(plot, xlabel, ylabel, "Recalculate to plot the fit")
 
     def _load_scan_archive(self):
         archive_dir = self._scan_archive_dir()
@@ -3663,6 +3913,11 @@ class myWindow(QWidget,Ui_Form):
             metadata = self._read_scan_metadata(results_path)
             self._apply_scan_metadata_to_controls(metadata, str(results_path))
             self._load_scan_results_into_table(results_path)
+            self.scan_progress.setRange(0, 1)
+            self.scan_progress.setValue(0)
+            self.scan_progress.setFormat("Archive loaded")
+            self.scan_progress.setToolTip(str(results_path))
+            self.scan_views.setCurrentWidget(self.tab_2)
         except RuntimeError as exc:
             self._warn(str(exc))
 
@@ -3677,55 +3932,17 @@ class myWindow(QWidget,Ui_Form):
         }
 
     def _append_twiss_result_log(self, result):
-        path = self._twiss_results_path()
+        path = self._twiss_log_target
         path.parent.mkdir(parents=True, exist_ok=True)
-        record = {
-            "schema_version": "twiss_result_v1",
-            "timestamp": datetime.now().isoformat(timespec="seconds"),
-            "machine_id": self.machine_profile.machine.id,
-            "machine_display_name": self.machine_profile.machine.display_name,
-            "backend": self.machine_type,
-            "plane": result.get("plane"),
-            "direction": result.get("direction"),
-            "from_element": result.get("from_element"),
-            "to_element": result.get("to_element"),
-            "line_name": result.get("line_name"),
-            "source_element": result.get("source_element"),
-            "energy_mev": _finite_float_or_none(result.get("energy_mev")),
-            "measurement_energy_mev": _finite_float_or_none(
-                result.get("measurement_energy_mev", result.get("energy_mev"))
-            ),
-            "entrance_energy_mev": _finite_float_or_none(result.get("entrance_energy_mev")),
-            "entrance_element": result.get("entrance_element"),
-            "model_energy_source": result.get(
-                "model_energy_source", "Elegant lattice RF profile"
-            ),
-            "initial_source": self._latest_twiss_initial_source(),
-            "initial_twiss": {
-                "beta": _finite_float_or_none(result.get("beta0")),
-                "alpha": _finite_float_or_none(result.get("alpha0")),
-                "gamma": _finite_float_or_none(result.get("gamma0")),
-            },
-            "result_twiss": {
-                "beta": _finite_float_or_none(result.get("beta")),
-                "alpha": _finite_float_or_none(result.get("alpha")),
-                "gamma": _finite_float_or_none(result.get("gamma")),
-            },
-            "transfer_matrix": result.get("matrix"),
-            "profile": [dict(row) for row in result.get("profile", ())],
-            "design_profile": [dict(row) for row in result.get("design_profile", ())],
-        }
-        if result.get("design_error"):
-            record["design_error"] = str(result["design_error"])
-        if self.loaded_scan_results_path is not None:
-            record["scan_results_path"] = str(Path(self.loaded_scan_results_path))
-        elif self.loaded_scan_metadata or self.pending_scan_metadata:
-            record["scan_results_path"] = str(self._latest_scan_results_path())
-        model_snapshot = result.get("model_snapshot")
-        if isinstance(model_snapshot, Mapping):
-            record["model_snapshot"] = dict(model_snapshot)
+        def clean(value):
+            if isinstance(value, dict):
+                return {k: clean(v) for k, v in value.items()}
+            if isinstance(value, (tuple, list)):
+                return [clean(v) for v in value]
+            return None if isinstance(value, float) and not math.isfinite(value) else value
+
         with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, sort_keys=True) + "\n")
+            handle.write(json.dumps(clean(result), allow_nan=False) + "\n")
         return path
 
     def _redraw_scan_points_from_table(self):
@@ -3963,6 +4180,7 @@ class myWindow(QWidget,Ui_Form):
             self.scan_progress.setToolTip(f"Raw frames saved in {raw_frame_index.parent}")
         self.scan = None
         self.scan_mode = None
+        self._recalc_rows = None
         self.pending_scan_metadata = None
         self.scan_strategy_combo.setEnabled(True)
         self._refresh_status()
@@ -3973,10 +4191,11 @@ class myWindow(QWidget,Ui_Form):
 
     def _show_completed_scan_analysis(self):
         if self.latest_scan_completion and self.tabWidget.currentWidget() is self.X_Plane:
-            self.tabWidget.setCurrentWidget(self.tab_2)
+            self.scan_views.setCurrentWidget(self.tab_2)
 
     def _on_twiss_finished(self):
-        self.twissCal = None
+        if self.sender() is self.twissCal:
+            self.twissCal = None
         self._refresh_status()
 
     def _selected_twiss_plane(self):
@@ -4026,12 +4245,18 @@ class myWindow(QWidget,Ui_Form):
         self.twiss_status_edit.setText(message or self._format_twiss_path_status())
 
     def _mark_twiss_initial_manual(self):
+        if self.twiss_measurement:
+            self.twiss_status_edit.setText("Measurement edited · hypothetical")
+            return
         self.twiss_initial_source = {
             "kind": "manual",
             "source_quad": self.comboBox_2.currentText() or None,
         }
 
     def _handle_twiss_plane_changed(self, _index):
+        self.twiss_measurement = None
+        self.twiss_snapshots.pop("Measurement", None)
+        self.twiss_emit.clear()
         for field in (self.lineEdit, self.lineEdit_3, self.lineEdit_6):
             field.clear()
         self.twiss_initial_source = {"kind": "manual"}
@@ -4079,6 +4304,9 @@ class myWindow(QWidget,Ui_Form):
         if not isinstance(plane_summary, Mapping):
             self._warn_twiss(f"No latest fit summary is available for {self._format_twiss_plane_label(plane)} plane.")
             return
+        if plane_summary.get("validation_status") not in (None, "valid", "validated"):
+            self._warn_twiss("Scan quality validation failed for this plane.")
+            return
         if plane_summary.get("status") != "valid":
             fit_status = _display_fit_status(plane_summary.get("status"))
             message = str(plane_summary.get("message") or "").strip()
@@ -4100,19 +4328,24 @@ class myWindow(QWidget,Ui_Form):
             self._warn_twiss(f"Latest {self._format_twiss_plane_label(plane)} plane fit has incomplete Twiss values.")
             return
 
-        self.lineEdit.setText(f"{beta:.8g}")
-        self.lineEdit_3.setText(f"{alpha:.8g}")
-        self._sync_initial_twiss_gamma()
         source_quad = self._latest_fit_source_quad()
         if source_quad and not self._set_combo_current_text(self.comboBox_2, source_quad):
             self._warn_twiss(f"Latest fit source element {source_quad} is not available in the Twiss From list.")
             return
+        self.lineEdit.setText(f"{beta:.12g}")
+        self.lineEdit_3.setText(f"{alpha:.12g}")
         self.twiss_initial_source = {
             "kind": "latest_fit",
+            "beam_width_method": (self.loaded_scan_metadata or self.pending_scan_metadata or {}).get("beam_width_method"),
+            "scan_results_path": str(self.loaded_scan_results_path) if self.loaded_scan_results_path else None,
             "method": self.latest_emit_fit_summary.get("method"),
             "plane": plane,
             "source_quad": source_quad,
         }
+        metadata = self.loaded_scan_metadata or self.pending_scan_metadata or {}
+        det = _finite_float_or_none(plane_summary.get("determinant"))
+        emit = math.sqrt(det) if det and det > 0 else _finite_float_or_none(plane_summary.get("emittance"))
+        self._import_twiss_measurement(metadata, "Entrance", emit)
         source_text = f" from {source_quad}" if source_quad else ""
         self.twiss_status_edit.setText(
             f"Loaded latest {self._format_twiss_plane_label(plane)} plane fit{source_text}."
@@ -4151,10 +4384,11 @@ class myWindow(QWidget,Ui_Form):
         self.lineEdit.setText(f"{beta:.8g}")
         self.lineEdit_3.setText(f"{alpha:.8g}")
         self._sync_initial_twiss_gamma()
-        if session.energy_mev is not None:
-            self.lineEdit_2.setText(f"{float(session.energy_mev):.8g}")
+        emit = _finite_float_or_none(getattr(plane_result, "geometric_emittance_m_rad", None))
+        self._import_twiss_measurement(vars(session), "Exit", emit * 1e6 if emit else None)
         self.twiss_initial_source = {
             "kind": "multi_screen_result",
+            "beam_width_method": getattr(session, "beam_width_method", None),
             "plane": self._selected_twiss_plane(),
             "source_element": reference,
             "preset": session.preset,
@@ -5084,7 +5318,8 @@ class myWindow(QWidget,Ui_Form):
         return error is None
 
     def _auto_refresh_beam_image_fit(self):
-        if self.tabWidget.currentWidget() is not self.X_Plane:
+        if (self.tabWidget.currentWidget() is not self.X_Plane
+                or self.scan_views.currentWidget() is not self.scan_view):
             return
         if not self._beam_image_auto_refresh_ready:
             return
@@ -5112,10 +5347,7 @@ class myWindow(QWidget,Ui_Form):
             self._auto_refresh_beam_image_fit()
 
     def _schedule_beam_image_refresh(self):
-        QTimer.singleShot(
-            250,
-            lambda: self.refresh_current_beam_image_fit(show_warning=False),
-        )
+        QTimer.singleShot(250, self._auto_refresh_beam_image_fit)
 
     def _show_background_dialog(self):
         if self.background_dialog is None:
@@ -5550,12 +5782,16 @@ class myWindow(QWidget,Ui_Form):
             return
         try:
             self._prepare_emit_model_snapshot(self.paras)
+            self.paras.full_line_snapshot = twiss_snapshot.capture_baseline(
+                self.app_context, getattr(self.paras, "model_snapshot_metadata", None),
+                (self.paras.quad_name, self.paras.flag_name), self.paras.model_line)
         except MachineProfileError as exc:
             self._warn(str(exc))
             return
         self.latest_scan_completion = None
         self._scan_result_ready = False
         self.display({"clear": True, "preserve_beam_image": True})
+        self.scan_views.setCurrentWidget(self.scan_view)
         self.paras.recal = False
         self.paras.clear = False 
         self.paras.archive_beam_sizes = True
@@ -5658,6 +5894,7 @@ class myWindow(QWidget,Ui_Form):
         self.latest_scan_completion = None
         self._scan_result_ready = False
         self.scan_mode = "recalculate"
+        self._recalc_rows = tuple(self._enabled_scan_rows())
         self._scan_progress_completed = 0
         self._scan_progress_limit = 1
         self._scan_progress_bounded = True
@@ -5675,113 +5912,327 @@ class myWindow(QWidget,Ui_Form):
         self.clear.trigger.connect(self.display)
         self.clear.start()
 
+    def _invalidate_twiss(self, *_):
+        self.twiss_revision += 1
+        if self.latest_twiss_summary or self.twiss_result or self._twiss_is_running():
+            self.latest_twiss_summary = self.twiss_result = None
+            self.latest_twiss_profile = self.latest_twiss_design_profile = None
+            self.twiss_diagnostics.setMinimumHeight(0)
+            self.twiss_diagnostics.setToolTip("")
+            self.twiss_diagnostics.clear()
+            self.twiss_result_title.setText("Line End")
+            self.twiss_map_label.setText("Transfer Map")
+            for field in (self.lineEdit_17, self.lineEdit_21, self.lineEdit_22):
+                field.clear()
+            self.twiss_map_edit.clear()
+            self.twiss_status_edit.setText("Inputs changed · recalculate")
+            self._draw_twiss_profile()
+            self._refresh_status()
+
+    def _twiss_reference_changed(self, source):
+        self._invalidate_twiss()
+        if source and self._model_backend_available:
+            self._configure_twiss_line_choices(source)
+            self._twiss_occurrences()
+
+    def _twiss_occurrences(self):
+        self.twiss_occurrence.clear()
+        line = self.twiss_line_combo.currentData()
+        if not line or not self._model_backend_available:
+            return
+        backend = build_model_backend(self.app_context, line_name=line)
+        names = backend._new_parser().build_runtime_state()["usedline"]
+        count = names.count(self.comboBox_2.currentText())
+        self.twiss_occurrence.setVisible(count > 1)
+        if count > 1:
+            self.twiss_occurrence.addItem("Choose occurrence…", None)
+            for i in range(count):
+                self.twiss_occurrence.addItem(f"Occurrence {i+1}", i+1)
+        self.twiss_snapshot_label.setText("K₁ source · " + line)
+
+    def _twiss_mode_changed(self):
+        self._invalidate_twiss()
+        mode = self.twiss_mode.currentText()
+        tracking = mode == "Tracking Validation"
+        self.twiss_corrected.setVisible(tracking)
+        self.twiss_visible["tracking"].setVisible(tracking)
+        for key, check in self.twiss_visible.items():
+            check.setChecked(key in twiss_transport.PAIRS[mode])
+        lattice = mode == "Lattice Change"
+        for control in (self.lineEdit, self.lineEdit_3, self.twiss_energy, self.twiss_emit,
+                        self.twiss_edge, self.twiss_occurrence):
+            control.setEnabled(not lattice)
+        self.twiss_status_edit.setText("Design entrance Twiss, energy and RF" if lattice else
+                                       "Linear optics · model RF")
+
+    def _twiss_source_changed(self):
+        source = self.twiss_source.currentText()
+        self.twiss_fill.setCurrentIndex(0)
+        self.twiss_snapshots.pop("Fill", None)
+        self.twiss_fill.setEnabled(source in ("Measurement", "Load"))
+        self.twiss_snapshot_label.setText("K₁ source")
+        self._twiss_fill_changed()
+
+    def _twiss_fill_changed(self):
+        current = self.twiss_source.currentText() == "Current" or self.twiss_fill.currentIndex() == 2
+        self.twiss_read.setText("Read K₁" if current else "Open file…")
+        self.twiss_read.setVisible(current or self.twiss_source.currentText() == "Load")
+        self.twiss_snapshot_label.setText("K₁ source")
+
+    def _twiss_model(self):
+        line = self.twiss_line_combo.currentData()
+        if not line:
+            raise ValueError("Choose a complete model line.")
+        return ElegantMatchingModel(build_model_backend(self.app_context, line_name=line))
+
+    def _read_twiss_source(self):
+        try:
+            model = self._twiss_model()
+            if self.twiss_source.currentText() == "Load" and self.twiss_fill.currentIndex() != 2:
+                path, _ = QFileDialog.getOpenFileName(self, "Load K₁ snapshot", "", "JSON (*.json)")
+                if not path:
+                    return
+                data = json.loads(Path(path).read_text())
+                data = data.get("full_line_snapshot") or data.get("model_snapshot") or data
+                key = "Load"
+            else:
+                key = "Current"
+                names = None
+                if self.twiss_fill.currentIndex() == 2:
+                    names = self._twiss_selection(model, no_fill=True)["missing"]
+                self._invalidate_twiss()
+                self.twiss_snapshots.pop("Fill" if names is not None else key, None)
+                self.twiss_read.setEnabled(False)
+                self.twiss_snapshot_label.setText("Reading K₁…")
+                worker = TwissSnapshotThread(self.app_context, model, names, self.twiss_revision)
+                self.twiss_k1_thread = worker
+                worker.ready.connect(self._receive_twiss_snapshot)
+                worker.finished.connect(self._twiss_read_finished)
+                worker.start()
+                return
+            twiss_snapshot.select_snapshot(self.app_context, model, data)
+            self._invalidate_twiss()
+            self.twiss_snapshots[key] = data
+            self._twiss_selection(model)
+        except Exception as exc:
+            self._warn_twiss(str(exc))
+
+    def _twiss_read_finished(self):
+        self.twiss_k1_thread = None
+        self.twiss_read.setEnabled(True)
+
+    def _receive_twiss_snapshot(self, revision, data, error):
+        if revision != self.twiss_revision:
+            self.twiss_snapshot_label.setText("Inputs changed · refresh K₁")
+            return
+        try:
+            if error:
+                raise ValueError(error)
+            self.twiss_snapshots["Current" if self.twiss_source.currentText() == "Current" else "Fill"] = data
+            self._twiss_selection(self._twiss_model())
+        except Exception as exc:
+            self.twiss_snapshot_label.setText("K₁ unavailable")
+            self._warn_twiss(str(exc))
+
+    def _twiss_selection(self, model, no_fill=False):
+        source = self.twiss_source.currentText()
+        design = twiss_snapshot.design_snapshot(self.app_context, model)
+        data = design if source == "Design" else self.twiss_snapshots.get(source)
+        if not data:
+            raise ValueError(f"{source} snapshot unavailable. Import a result, read K₁ or choose Design.")
+        fill = None
+        if not no_fill:
+            if self.twiss_fill.currentIndex() == 1:
+                fill = design
+            elif self.twiss_fill.currentIndex() == 2:
+                fill = self.twiss_snapshots.get("Fill")
+                if not fill:
+                    raise ValueError("Click Read current K₁ to fill missing fields.")
+        result = twiss_snapshot.select_snapshot(self.app_context, model, data, fill)
+        label = "Mixed" if result.get("source") == "mixed" else source
+        stamp = result.get("created_at")
+        self.twiss_snapshot_label.setText(
+            f"K₁ · {label} · {len(result['fields'])}/{len(result['design'])}" + (f" · {stamp}" if stamp else ""))
+        return result
+
+    def _show_twiss_details(self):
+        try:
+            snapshot = self._twiss_selection(self._twiss_model())
+        except Exception as exc:
+            self._warn_twiss(str(exc))
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("K₁ snapshot · m⁻²")
+        dialog.resize(850, 510)
+        layout = QVBoxLayout(dialog)
+        table = QTableWidget(len(snapshot["design"]), 6)
+        table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        table.setHorizontalHeaderLabels(["Quad", "Design", "Selected", "ΔK₁", "Source", "Captured"])
+        by_name = {f["element_id"]: f for f in snapshot["fields"]}
+        for row, (name, value) in enumerate(snapshot["design"].items()):
+            field = by_name.get(name, {})
+            k = field.get("value")
+            cells = (name, f"{value:.8g}", "Missing" if k is None else f"{k:.8g}",
+                     "" if k is None else f"{k-value:+.7g}", field.get("selected_from"),
+                     field.get("captured_at"))
+            for col, cell in enumerate(cells):
+                table.setItem(row, col, QTableWidgetItem(str(cell or "")))
+        table.resizeColumnsToContents()
+        layout.addWidget(table)
+        layout.addWidget(QLabel(" · ".join(snapshot["warnings"])))
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.exec_()
+
+    def _import_twiss_measurement(self, data, edge, emit):
+        self._invalidate_twiss()
+        self._configure_twiss_line_choices(self.comboBox_2.currentText())
+        snapshot = data.get("full_line_snapshot") or data.get("model_snapshot")
+        self.twiss_snapshots["Measurement"] = deepcopy(snapshot)
+        self.twiss_snapshots.pop("Fill", None)
+        line = (snapshot or {}).get("line") or data.get("model_line")
+        index = self.twiss_line_combo.findData(line)
+        if index >= 0:
+            self.twiss_line_combo.setCurrentIndex(index)
+        self._twiss_occurrences()
+        self.twiss_mode.setCurrentText("Beam Mismatch")
+        self.twiss_edge.setCurrentText(edge)
+        self.twiss_source.setCurrentText("Measurement")
+        self.twiss_fill.setCurrentIndex(0)
+        energy = _finite_float_or_none(data.get("energy_mev"))
+        self.twiss_energy.setText("" if energy is None else f"{energy:.12g}")
+        self.twiss_emit.setText(f"{emit:.12g}" if emit and emit > 0 else "")
+        self.twiss_measurement = self._twiss_values()
+        if not snapshot:
+            self.twiss_snapshot_label.setText("K₁ · no measurement snapshot")
+        if snapshot:
+            try:
+                self._twiss_selection(self._twiss_model())
+            except Exception as exc:
+                self.twiss_snapshot_label.setText(str(exc))
+
+    def _twiss_values(self):
+        emit = _finite_float_or_none(self.twiss_emit.text())
+        return dict(source=self.comboBox_2.currentText(), edge=self.twiss_edge.currentText().lower(),
+                    occurrence=self.twiss_occurrence.currentData(), plane=self._selected_twiss_plane(),
+                    line=self.twiss_line_combo.currentData(), beta=_finite_float_or_none(self.lineEdit.text()),
+                    alpha=_finite_float_or_none(self.lineEdit_3.text()),
+                    energy=_finite_float_or_none(self.twiss_energy.text()),
+                    emittance=emit * 1e-6 if emit is not None else None)
+
     def start_twissCalc(self):
         if not self._require_model_backend_available("Twiss calculation", title="Twiss Calculation"):
             return
-        if self._twiss_is_running():
-            self._warn_twiss("Twiss calculation is already running.")
-            return
-
-        try:
-            beta0 = float(self.lineEdit.text())
-            alpha0 = float(self.lineEdit_3.text())
-            gamma0 = float(self.lineEdit_6.text())
-            energy = float(self.lineEdit_2.text())
-        except ValueError:
-            self.twiss_status_edit.setText("Invalid input")
-            self._warn_twiss("Twiss input values must be numeric.")
-            return
-        if energy <= 0:
-            self.twiss_status_edit.setText("Invalid input")
-            self._warn_twiss("Energy must be positive.")
-            return
-        if beta0 <= 0:
-            self.twiss_status_edit.setText("Invalid input")
-            self._warn_twiss("Initial β must be positive.")
-            return
-        if gamma0 <= 0:
-            self.twiss_status_edit.setText("Invalid input")
-            self._warn_twiss("Initial γ must be positive.")
-            return
-
-        para = {}
-        para["inverse_map"] = False
-        para["direction"] = "full"
-
-        source_element = self.comboBox_2.currentText().strip()
-        if not source_element:
-            self.twiss_status_edit.setText("Invalid source element")
-            self._warn_twiss("Select a From element before calculating Twiss.")
+        if self.twissCal is not None or self.twiss_k1_thread is not None:
+            self.twiss_status_edit.setText("Wait for the running calculation or snapshot read.")
             return
         try:
-            model_line = str(self.twiss_line_combo.currentData() or "")
-            if not model_line:
-                raise MachineProfileError("No complete model line contains the measurement point.")
-            line_backend = build_model_backend(
-                self.app_context,
-                line_name=model_line,
-            )
-            line_start, line_end = line_backend.get_line_endpoints()
+            model = self._twiss_model()
+            request = self._twiss_values()
+            mode = self.twiss_mode.currentText()
+            if mode != "Lattice Change":
+                if not request["beta"] or request["beta"] < 0 or request["alpha"] is None:
+                    raise ValueError("Enter positive β and finite α or use a measurement.")
+                if not request["energy"] or request["energy"] < 0:
+                    raise ValueError("Enter a positive kinetic energy at the reference.")
+                if self.twiss_emit.text().strip() and (request["emittance"] or 0) <= 0:
+                    raise ValueError("Enter a positive geometric emittance or leave it blank.")
+            selected = self._twiss_selection(model)
+            original = self.twiss_measurement
+            edited = [k for k in request if original and original[k] != request[k]]
+            source = self.twiss_source.currentText()
+            if selected.get("source") == "mixed":
+                source = "Mixed"
+            request.update(mode=mode, snapshot=selected, snapshot_source=source,
+                           original=original, overrides=edited, initial_source=self._latest_twiss_initial_source(),
+                           corrected=self.twiss_corrected.isChecked(),
+                           hypothetical=bool(edited or (original and source != "Measurement") or
+                                             selected.get("source") == "mixed"))
+            if original:
+                request["measurement_snapshot"] = deepcopy(self.twiss_snapshots.get("Measurement"))
         except Exception as exc:
-            self.twiss_status_edit.setText("Model line failed")
             self._warn_twiss(str(exc))
             return
-        para["quad1"] = source_element
-        para["quad2"] = line_end
-        para["model_line"] = model_line
-        para["line_start"] = line_start
-
-        para["plane"] = self._selected_twiss_plane()
-        
-        para["beta0"] = beta0
-        para["alpha0"] = alpha0
-        para["gamma0"] = gamma0
-        para["EnergyMeV"] = energy
-        para["app_context"] = self.app_context
-        para["from_element"] = para["quad1"]
-        para["to_element"] = para["quad2"]
-        try:
-            model_snapshot = self._build_emit_model_snapshot_metadata_for_path(
-                line_start,
-                para["quad2"],
-                model_line=model_line,
-            )
-        except MachineProfileError as exc:
-            self.twiss_status_edit.setText("Model snapshot failed")
-            self._warn_twiss(str(exc))
-            return
-        para["model_snapshot_metadata"] = model_snapshot
-        para["model_lattice_overrides"] = model_snapshot_lattice_overrides(model_snapshot)
-
-        self.latest_twiss_summary = {
-            "status": "running",
-            "plane": para["plane"],
-            "direction": para["direction"],
-            "from_element": para["from_element"],
-            "to_element": para["to_element"],
-            "energy_mev": energy,
-            "measurement_energy_mev": energy,
-            "model_energy_source": "Elegant lattice RF profile",
-            "beta0": beta0,
-            "alpha0": alpha0,
-            "gamma0": gamma0,
-            "line_name": model_line,
-            "source_element": source_element,
-        }
-        self.latest_twiss_profile = None
-        self.latest_twiss_design_profile = None
-        self._draw_twiss_profile()
-        for field in (self.lineEdit_17, self.lineEdit_21, self.lineEdit_22):
-            field.setText("")
-        self.twiss_map_edit.setPlainText("Calculating transfer map...")
-        self.twiss_status_edit.setText(
-            f"Running: {self._format_twiss_status_tooltip(self.latest_twiss_summary)}"
-        )
-        self.twissCal = twissCalThread(para)
+        self._invalidate_twiss()
+        self.latest_twiss_summary = dict(status="running", plane=request["plane"], direction="full")
+        self.twiss_status_edit.setText("Calculating linear optics…")
+        self._twiss_log_target = self._twiss_results_path()
+        self.twissCal = twissCalThread(model, deepcopy(request), self.twiss_revision, self.app_context)
         self.twissCal.trigger.connect(self.showTwiss)
         self.twissCal.finished.connect(self._on_twiss_finished)
         self.twissCal.start()
         self._refresh_status()
+
+    def _restore_twiss_inputs(self, record):
+        """Restore a replayable selection without re-reading the control system."""
+        request = record["request"]
+        source = request["source"]
+        if self.comboBox_2.findText(source) < 0:
+            self.comboBox_2.addItem(source)
+        self.comboBox_2.setCurrentText(source)
+        self.twiss_plane_combo.setCurrentIndex(self.twiss_plane_combo.findData(request["plane"]))
+        self.twiss_line_combo.setCurrentText(request["line"])
+        self._twiss_occurrences()
+        if request["occurrence"]:
+            self.twiss_occurrence.setCurrentIndex(self.twiss_occurrence.findData(request["occurrence"]))
+        self.twiss_edge.setCurrentText(request["edge"].title())
+        self.twiss_corrected.setChecked(request["corrected"])
+        for edit, key in ((self.lineEdit, "beta"), (self.lineEdit_3, "alpha"),
+                          (self.twiss_energy, "energy"), (self.twiss_emit, "emittance")):
+            value = request[key]
+            if value is not None and key == "emittance":
+                value *= 1e6
+            edit.setText("" if value is None else str(value))
+        self.twiss_initial_source = deepcopy(request["initial_source"])
+        self.twiss_initial_source.pop("scan_results_path", None)
+        self.twiss_measurement = deepcopy(request["original"])
+        self.twiss_snapshots = {"Load": deepcopy(request["snapshot"]),
+                                "Measurement": deepcopy(request.get("measurement_snapshot"))}
+        self.twiss_source.setCurrentText("Load")
+        self.twiss_fill.setCurrentIndex(0)
+        self.twiss_snapshot_label.setText("K₁ · archived selection")
+
+    def _open_twiss_archive(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Open Twiss results", "", "Twiss (*.jsonl)")
+        if not path:
+            return
+        try:
+            records = [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
+            if not records:
+                raise ValueError("Empty archive")
+            from PyQt5.QtWidgets import QInputDialog
+            opts = [f"{i+1} · {r.get('timestamp')} · {r.get('plane')} · {r.get('source_element')}"
+                    for i, r in enumerate(records)]
+            choice, ok = QInputDialog.getItem(self, "Twiss history", "Calculation", opts, len(opts)-1, False)
+            if not ok:
+                return
+            record = records[opts.index(choice)]
+            if record["machine_id"] != self.machine_profile.machine.id or record["backend"] != self.machine_type:
+                raise ValueError("Archive machine or backend differs")
+            self._invalidate_twiss()
+            self.twiss_mode.setCurrentText(record.get("request", {}).get("mode", "Design Comparison"))
+            if record.get("schema_version") == "twiss_result_v2":
+                self._restore_twiss_inputs(record)
+                self.showTwiss(record, historical=True)
+            else:
+                for key, button in self.twiss_metric_buttons.items():
+                    button.setEnabled(key in ("beta", "sqrt_beta", "alpha", "gamma"))
+                self._select_twiss_plot_metric("beta")
+                self.twiss_plane_combo.setCurrentIndex(self.twiss_plane_combo.findData(record["plane"]))
+                for key, check in self.twiss_visible.items():
+                    check.setEnabled(False)
+                    check.setChecked(key in ("design", "reconstructed"))
+                self.latest_twiss_summary = dict(record, status="valid",
+                    **{key+"0": value for key, value in record["initial_twiss"].items()})
+                self.latest_twiss_profile = record["profile"]
+                self.latest_twiss_design_profile = record.get("design_profile")
+                self.twiss_status_edit.setText("Historical v1 · reference boundary and state unverified")
+                self.twiss_diagnostics.setText(f"History · {record.get('timestamp', '')} · "
+                                               f"{record.get('line_name', '')} · {record['plane']}")
+                self._draw_twiss_profile()
+        except Exception as exc:
+            self._warn_twiss(str(exc))
 
     def display(self,dict):
         if "error" in dict:
@@ -5808,31 +6259,10 @@ class myWindow(QWidget,Ui_Form):
             else:
                 self._draw_placeholder_plots()
 
-            self.lineEdit_11.setText("")
-            self.lineEdit_12.setText("")
-            self.lineEdit_13.setText("")
-            self.lineEdit_14.setText("")
-            self.lineEdit_15.setText("")
-            self.lineEdit_16.setText("")
-
-            self.lineEdit_39.setText("")
-            self.lineEdit_35.setText("")
-            self.lineEdit_40.setText("")
-            self.lineEdit_36.setText("")
-            self.lineEdit_38.setText("")
-            self.lineEdit_37.setText("")
-
-            self.lineEdit_4.setText( "")
-            self.lineEdit_5.setText( "")
-            self.lineEdit_20.setText("")
-            self.lineEdit_19.setText("")
-            self.lineEdit_18.setText("")
-            
-            self.lineEdit_41.setText("")
-            self.lineEdit_42.setText("")
-            self.lineEdit_43.setText("")
-            self.lineEdit_44.setText("")
-            self.lineEdit_45.setText("")
+            self._fitted_rows = None
+            for field in self._scan_result_fields:
+                field.clear()
+                field.setToolTip("")
 
             self.lineEdit_17.setText("")
             self.lineEdit_21.setText("")
@@ -5846,6 +6276,13 @@ class myWindow(QWidget,Ui_Form):
             self.latest_emit_fit_summary = None
             self.latest_scan_completion = None
             self._scan_result_ready = False
+            self._invalidate_twiss()
+            self.twiss_measurement = None
+            self.twiss_snapshots.clear()
+            self.twiss_energy.clear()
+            self.twiss_emit.clear()
+            self.lineEdit.clear()
+            self.lineEdit_3.clear()
             self.latest_twiss_summary = None
             self.latest_twiss_profile = None
             self.twiss_initial_source = {"kind": "manual"}
@@ -5903,6 +6340,9 @@ class myWindow(QWidget,Ui_Form):
             self.latest_emit_fit_summary = dict.get("fit_summary")
             self._display_least_square_plane("xplane", dict["xplane"])
             self._display_least_square_plane("yplane", dict["yplane"])
+            self._fitted_rows = (self._recalc_rows if self._recalc_rows is not None
+                                 else tuple(range(self.scan_points_table.rowCount())))
+            self._update_scan_fit_notice()
             self._scan_result_ready = True
 
         else:
@@ -5917,17 +6357,11 @@ class myWindow(QWidget,Ui_Form):
             xlabel = NEGATIVE_KL_AXIS_LABEL
             ylabel = SIGMA_X_SQUARED_AXIS_LABEL
             plot_sign = -1
-            fields = (self.lineEdit_11, self.lineEdit_12, self.lineEdit_13, self.lineEdit_14, self.lineEdit_15)
-            text_field = self.lineEdit_16
-            curve_name = "σₓ²"
         else:
             widget = self.widget_9
             xlabel = POSITIVE_KL_AXIS_LABEL
             ylabel = SIGMA_Y_SQUARED_AXIS_LABEL
             plot_sign = 1
-            fields = (self.lineEdit_39, self.lineEdit_35, self.lineEdit_40, self.lineEdit_36, self.lineEdit_38)
-            text_field = self.lineEdit_37
-            curve_name = "σᵧ²"
 
         widget.axes.clear()
         self._style_axes(widget, xlabel, ylabel)
@@ -5980,13 +6414,24 @@ class myWindow(QWidget,Ui_Form):
             )
         widget.canvas.draw()
 
+        self._display_parabolic_fields(plane, result)
+
+    def _display_parabolic_fields(self, plane, result):
+        if plane == "xplane":
+            fields = (self.lineEdit_11, self.lineEdit_12, self.lineEdit_13, self.lineEdit_14, self.lineEdit_15)
+            text_field = self.lineEdit_16
+            curve_name = "σₓ²"
+        else:
+            fields = (self.lineEdit_39, self.lineEdit_35, self.lineEdit_40, self.lineEdit_36, self.lineEdit_38)
+            text_field = self.lineEdit_37
+            curve_name = "σᵧ²"
         if result.get("status") == "valid":
             for field, key in zip(fields, ("ex", "beta", "alpha", "gamma", "exn")):
                 field.setText(str(result.get(key)))
             text_field.setText(
                 _format_quadratic_equation(curve_name, result)
             )
-            text_field.setToolTip("")
+            text_field.setToolTip(text_field.text())
             return
 
         display_status = _display_fit_status(result.get("status", "fit_failed"))
@@ -6023,71 +6468,70 @@ class myWindow(QWidget,Ui_Form):
         for field in fields[1:]:
             field.setText("--")
 
-    def showTwiss(self, dict):
-        if "error" in dict:
-            message = str(dict["error"])
-            self.latest_twiss_summary = {
-                "status": "error",
-                "plane": dict.get("plane"),
-                "direction": dict.get("direction"),
-                "from_element": dict.get("from_element"),
-                "to_element": dict.get("to_element"),
-                "message": message,
-            }
-            self.lineEdit_17.setText("--")
-            self.lineEdit_21.setText("--")
-            self.lineEdit_22.setText("--")
-            self.twiss_map_edit.setPlainText("--")
-            self.twiss_status_edit.setText("Error")
-            self.latest_twiss_profile = None
-            self.latest_twiss_design_profile = None
-            self._draw_twiss_profile()
-            self._refresh_status()
-            self._warn_twiss(message)
+    def showTwiss(self, result, historical=False):
+        if not historical and result.get("revision") != self.twiss_revision:
             return
-        beta = round(dict["beta"], 2)
-        alpha = round(dict["alpha"], 2)
-        gamma = round(dict["gamma"], 2)
-        matrix_summary = dict.get("matrix")
-        self.latest_twiss_profile = tuple(dict.get("profile") or ())
-        self.latest_twiss_design_profile = tuple(dict.get("design_profile") or ())
-
-        self.latest_twiss_summary = {
-            "status": "valid",
-            "plane": dict.get("plane"),
-            "direction": dict.get("direction"),
-            "from_element": dict.get("from_element"),
-            "to_element": dict.get("to_element"),
-            "energy_mev": dict.get("energy_mev"),
-            "measurement_energy_mev": dict.get("measurement_energy_mev"),
-            "entrance_energy_mev": dict.get("entrance_energy_mev"),
-            "entrance_element": dict.get("entrance_element"),
-            "model_energy_source": dict.get("model_energy_source"),
-            "beta0": dict.get("beta0"),
-            "alpha0": dict.get("alpha0"),
-            "gamma0": dict.get("gamma0"),
-            "beta": beta,
-            "alpha": alpha,
-            "gamma": gamma,
-            "matrix": matrix_summary,
-            "line_name": dict.get("line_name"),
-            "source_element": dict.get("source_element"),
-        }
-        self.lineEdit_17.setText(str(beta))
-        self.lineEdit_21.setText(str(alpha))
-        self.lineEdit_22.setText(str(gamma))
-        self.twiss_map_edit.setPlainText(_format_matrix_summary(matrix_summary) or "No transfer map returned")
-        self._draw_twiss_profile()
-        status_text = self._format_twiss_status_tooltip(self.latest_twiss_summary)
-        try:
-            self._append_twiss_result_log(dict)
-        except Exception as exc:
-            print(f"Warning: failed to write Twiss result log: {exc}")
+        if "error" in result:
+            self.latest_twiss_summary = dict(result, status="error", message=result["error"])
+            self.twiss_status_edit.setText("Error")
+            self._warn_twiss(result["error"])
+            return
+        self.twiss_result = result
+        request = result["request"]
+        curves = result["curves"]
+        rows = curves.get("reconstructed") or curves["current"]
+        self.latest_twiss_profile = rows
+        self.latest_twiss_design_profile = curves.get("design")
+        direction = "partial" if request["snapshot"]["missing"] else "full"
+        self.latest_twiss_summary = dict(status="valid", direction=direction, plane=request["plane"],
+            line_name=request["line"], source_element=result["source_element"],
+            from_element=result["entrance_element"], to_element=result["end_element"],
+            entrance_element=result["entrance_element"], entrance_energy_mev=result["entrance_energy_mev"],
+            measurement_energy_mev=request["energy"] if result["reference_index"] is not None else None)
+        for edit, key in zip((self.lineEdit_17, self.lineEdit_21, self.lineEdit_22), ("beta", "alpha", "gamma")):
+            edit.setText(f"{rows[-1][key]:.7g}")
+        self.twiss_result_title.setText(result["end_element"]+" exit")
+        self.twiss_map_label.setText(f"Map · {result['entrance_element']} → {result['end_element']}")
+        self.twiss_map_edit.setPlainText(_format_matrix_summary(result["transfer_matrix"]))
+        for name, check in self.twiss_visible.items():
+            check.blockSignals(True)
+            check.setEnabled(name in curves)
+            check.setChecked(name in curves and name in twiss_transport.PAIRS[request["mode"]])
+            check.blockSignals(False)
+        for metric, (_, _, field) in TWISS_PLOT_METRICS.items():
+            data = [result["differences"]] if metric == "bmag" else curves.values()
+            self.twiss_metric_buttons[metric].setEnabled(any(r.get(field) is not None for c in data for r in c))
+        if not self.twiss_metric_buttons[self.twiss_plot_metric].isEnabled():
+            self._select_twiss_plot_metric("beta")
+        ref = result["reference_index"]
+        warnings = list(result["warnings"])
+        if request["mode"] == "Tracking Validation" and result.get("tracking"):
+            method = request["initial_source"].get("beam_width_method") or "unknown width method"
+            definition = result["tracking"]["definition"]
+            warnings.append(f"Measurement: {method} · tracking: {definition} moments")
+        if request.get("overrides"):
+            warnings.append("Edited: " + ", ".join(request["overrides"]))
+        summary = [f"{request['line']} · {request['plane'][0].upper()} · {request['snapshot_source']} K₁"]
+        if ref is not None:
+            summary.append(f"{request['source']} {request['edge']} · {request['energy']:.6g} MeV")
+        residual = next((d for d in result["differences"] if d["index"] == ref), None)
+        if residual and "bmag" in residual:
+            summary.append(f"Bmag−1 {residual['bmag']:.4g}   Δβ/β {residual['beta_relative']:+.3%}   Δα {residual['delta_alpha']:+.4g}")
+        if historical:
+            summary.insert(0, f"History · {result['timestamp']}")
         else:
-            status_text = f"{status_text}; result saved"
-        if dict.get("design_error"):
-            status_text = f"{status_text}; design reference unavailable"
-        self.twiss_status_edit.setText(status_text)
+            try:
+                self._append_twiss_result_log(result)
+            except (OSError, TypeError, ValueError) as exc:
+                warnings.append(f"Could not save: {exc}")
+        message = " · ".join(summary) + ("\n" + " · ".join(warnings) if warnings else "")
+        self.twiss_diagnostics.setText(message)
+        self.twiss_diagnostics.setToolTip(message)
+        self.twiss_diagnostics.setMinimumHeight(max(22, self.twiss_diagnostics.heightForWidth(
+            max(440, self.twiss_diagnostics.width())) + 6))
+        self.twiss_status_edit.setText(f"Linear · model RF · {result['entrance_element']} entrance "
+                                       f"{result['entrance_energy_mev']:.6g} MeV")
+        self._draw_twiss_profile()
         self._refresh_status()
 
     def closeEvent(self, event):
@@ -6113,9 +6557,10 @@ class myWindow(QWidget,Ui_Form):
             event.ignore()
             QTimer.singleShot(250, self.close)
             return
-        if self._twiss_is_running():
-            if not self.twissCal.wait(3000):
-                print("Timed out waiting for twiss thread to finish.")
+        if self._twiss_is_running() or (self.twiss_k1_thread and self.twiss_k1_thread.isRunning()):
+            event.ignore()
+            QTimer.singleShot(250, self.close)
+            return
         event.accept()
 
 class clearThread(QThread):
@@ -6128,85 +6573,50 @@ class clearThread(QThread):
         todisp["clear"] = True
         self.trigger.emit(todisp)
  
-class twissCalThread(QThread):
-    trigger = pyqtSignal(dict)
-    def __init__(self, para):
-        super().__init__()
+class TwissSnapshotThread(QThread):
+    ready = pyqtSignal(int, dict, str)
 
-        self.input = para
+    def __init__(self, context, model, names, revision):
+        super().__init__()
+        self.context, self.model, self.names, self.revision = context, model, names, revision
 
     def run(self):
         try:
-            quad1 = self.input["quad1"]
-            quad2 = self.input["quad2"]
-            context = {
-                "plane": self.input.get("plane"),
-                "direction": self.input.get("direction"),
-                "from_element": self.input.get("from_element", quad1),
-                "to_element": self.input.get("to_element", quad2),
-                "energy_mev": self.input.get("EnergyMeV"),
-                "measurement_energy_mev": self.input.get("EnergyMeV"),
-                "model_energy_source": "Elegant lattice RF profile",
-                "model_snapshot": self.input.get("model_snapshot_metadata"),
-                "line_name": self.input.get("model_line"),
-                "source_element": quad1,
-            }
-
-            twiss0={}
-            twiss0["beta0"]  = self.input["beta0"]
-            twiss0["alpha0"] = self.input["alpha0"]
-            twiss0["gamma0"] = self.input["gamma0"]
-
-            plane = self.input["plane"]
-
-            trans = transfer(
-                self.input["EnergyMeV"],
-                app_context=self.input["app_context"],
-                model_line=self.input.get("model_line"),
-                lattice_overrides=self.input.get("model_lattice_overrides"),
-            )
-            profile = trans.model_backend.get_full_twiss_profile(
-                quad1,
-                twiss0,
-                plane=plane,
-                lattice_overrides=self.input.get("model_lattice_overrides"),
-            )
-            profile_rows = list(profile.rows)
-            context["entrance_energy_mev"] = profile.entrance_energy_mev
-            context["entrance_element"] = profile.entrance_element
-            matrix = profile.matrix
-            endpoint = profile_rows[-1]
-            twiss1 = {
-                "beta": endpoint["beta"],
-                "alpha": endpoint["alpha"],
-                "gamma": endpoint["gamma"],
-                "profile": profile_rows,
-                "line_name": self.input.get("model_line"),
-                "source_element": quad1,
-            }
-            try:
-                design_profile = trans.model_backend.get_design_twiss_profile(plane=plane)
-            except Exception as exc:
-                twiss1["design_profile"] = []
-                twiss1["design_error"] = str(exc)
-            else:
-                twiss1["design_profile"] = [dict(row) for row in design_profile.rows]
-            twiss1.update(context)
-            twiss1["beta0"] = twiss0["beta0"]
-            twiss1["alpha0"] = twiss0["alpha0"]
-            twiss1["gamma0"] = twiss0["gamma0"]
-            twiss1["matrix"] = _plane_transfer_matrix_summary(matrix, plane=plane)
-
-            self.trigger.emit(twiss1)
+            data = twiss_snapshot.read_current(self.context, self.model, self.names)
+            self.ready.emit(self.revision, data, "")
         except Exception as exc:
-            error_payload = {
-                "error": str(exc),
-                "plane": self.input.get("plane"),
-                "direction": self.input.get("direction"),
-                "from_element": self.input.get("from_element"),
-                "to_element": self.input.get("to_element"),
-            }
-            self.trigger.emit(error_payload)
+            self.ready.emit(self.revision, {}, str(exc))
+
+
+class twissCalThread(QThread):
+    trigger = pyqtSignal(dict)
+
+    def __init__(self, model, request, revision, context):
+        super().__init__()
+        self.model, self.request = model, request
+        self.revision, self.context = revision, context
+
+    def run(self):
+        try:
+            observation = None
+            if self.request["mode"] == "Tracking Validation":
+                try:
+                    observation = twiss_tracking.read_observation(self.context)
+                except Exception as exc:
+                    self.request["tracking_error"] = str(exc)
+            result, matrix = twiss_transport.compare(self.model, self.request, observation)
+            result.update(schema_version="twiss_result_v2", revision=self.revision,
+                          timestamp=datetime.now().astimezone().isoformat(timespec="seconds"),
+                          machine_id=self.context.machine.id, backend=self.context.control_backend.name,
+                          source_element=self.request["source"] if result["reference_index"] is not None else None,
+                          plane=self.request["plane"], request=self.request,
+                          model_energy_source="Lattice RF", calculation_method="linear",
+                          transfer_matrix=_plane_transfer_matrix_summary(matrix, self.request["plane"]))
+            self.trigger.emit(result)
+        except Exception as exc:
+            self.trigger.emit(dict(revision=self.revision, error=str(exc), plane=self.request["plane"]))
+
+
 
 class scanThread(QThread):
 
@@ -6819,6 +7229,15 @@ class scanThread(QThread):
             except Exception as exc:
                 self.terminal_result.update(restored=False, restore_error=str(exc))
                 self.trigger.emit({"error": f"Quadrupole restoration failed: {exc}"})
+            if iniK1 is not None and self.scan_metadata_paths:
+                for path in self.scan_metadata_paths:
+                    try:
+                        data = json.loads(path.read_text())
+                        data["restore"] = dict(requested_k1=float(iniK1),
+                                               write_completed=self.terminal_result.get("restored", False))
+                        path.write_text(json.dumps(data, indent=2, sort_keys=True))
+                    except (ValueError, OSError) as exc:
+                        print(f"Cannot record restoration: {exc}")
             self.terminal_result["point_results"] = self.point_results
             self.terminal_result["archive"] = str(self.scan_results_path)
             if not self.is_running:

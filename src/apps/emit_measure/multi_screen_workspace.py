@@ -820,6 +820,8 @@ class MultiScreenWorkspace(QWidget):
                 lattice_overrides=lattice_overrides,
             )
             observability = assess_multi_screen_observability(optics)
+            from half_linac.src.apps.emit_measure.twiss_snapshot import capture_baseline
+            full_snapshot = capture_baseline(self.app_context, model_snapshot, (reference, *screens), backend.line_name)
             self.session = MultiScreenMeasurementSession.create(
                 machine=self.app_context.profile.machine.id,
                 backend=self.app_context.control_backend.name,
@@ -832,6 +834,7 @@ class MultiScreenWorkspace(QWidget):
             )
             self.session = replace(
                 self.session,
+                full_line_snapshot=full_snapshot,
                 beam_width_method=self.beam_width_method,
                 fit_vmin=self.beam_image_vmin if self.fit_uses_vmin else None,
                 image_settings_by_screen=self._prepare_image_settings(screens),

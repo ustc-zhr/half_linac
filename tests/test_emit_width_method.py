@@ -52,6 +52,114 @@ class WidthMethodTests(unittest.TestCase):
             w._auto_refresh_beam_image_fit()
             refresh.assert_not_called()
 
+    def test_quad_scan_views_keep_controls_and_pause_hidden_image(self):
+        w = self.window
+        self.assertEqual([w.tabWidget.tabText(i) for i in range(w.tabWidget.count())],
+                         ['Quad-Scan', 'Multi-Screen', 'Twiss', 'Matching'])
+        w._append_scan_point(1, .2, .3)
+        w.lineEdit_4.setText('0.001')
+        w.show()
+        self.app.processEvents()
+        self.assertTrue(w.beam_image_card.isVisible())
+        left = w.scan_left_column.geometry()
+        w.scan_view_group.button(1).click()
+        self.app.processEvents()
+        self.assertTrue(w.widget_2.isVisible() and w.widget_9.isVisible())
+        self.assertTrue(w.scan_points_table.isVisible())
+        self.assertEqual(w.scan_left_column.geometry(), left)
+        self.assertFalse(w.beam_image_card.isVisible())
+        w._beam_image_auto_refresh_ready = True
+        with patch.object(w, 'refresh_current_beam_image_fit') as refresh:
+            w._auto_refresh_beam_image_fit()
+            refresh.assert_not_called()
+            w.scan_view_group.button(0).click()
+            w._auto_refresh_beam_image_fit()
+            refresh.assert_called_once_with(show_warning=False)
+        self.assertEqual(w.lineEdit_4.text(), '0.001')
+        self.assertEqual(w._enabled_scan_points(), [(1, .2, .3)])
+
+    def test_quad_scan_switch_stays_in_tab_bar_and_cards_align(self):
+        w = self.window
+        w._append_scan_point(1, .2, .3)
+        w._fitted_rows = (0,)
+        w.show()
+        switch = w.tabWidget.cornerWidget(main.Qt.TopRightCorner)
+
+        def origin(widget):
+            return widget.mapTo(w, widget.rect().topLeft())
+
+        for width, height in ((1600, 1020), (1320, 880)):
+            w.resize(width, height)
+            self.app.processEvents()
+            scan_button = w.scan_view_group.button(0)
+            position = origin(scan_button)
+            self.assertTrue(switch.isVisible())
+            self.assertGreater(switch.x(), w.tabWidget.tabBar().geometry().right())
+            for index, checked in enumerate((main.Qt.Checked, main.Qt.Unchecked)):
+                w.scan_view_group.button(index).click()
+                w.scan_points_table.item(0, 0).setCheckState(checked)
+                self.app.processEvents()
+                right = w.beam_image_card if index == 0 else w._plot_wrappers[w.widget_2]
+                self.assertEqual(origin(right).y(), origin(w.widget_4).y())
+                self.assertEqual(origin(scan_button), position)
+                self.assertLess(position.y() + scan_button.height(), origin(right).y())
+                self.assertFalse(scan_button.geometry().intersects(w.scan_fit_notice.geometry()))
+        # Switching pages for a layout check should not launch a design calculation.
+        with patch.object(w.matching_workspace, 'preview_design'):
+            for page in (w.multi_screen_workspace, w.twiss_tab, w.matching_workspace):
+                w.tabWidget.setCurrentWidget(page)
+                self.assertFalse(switch.isVisible())
+        w.tabWidget.setCurrentWidget(w.X_Plane)
+        self.assertTrue(switch.isVisible())
+        self.assertIs(w.scan_views.currentWidget(), w.tab_2)
+
+    def test_scan_completion_respects_other_workspaces_and_stops(self):
+        w = self.window
+        with patch.object(w, '_read_scan_metadata', return_value={}):
+            for mode, page, expected in (
+                ('stopping', w.X_Plane, w.scan_view),
+                ('scan', w.multi_screen_workspace, w.scan_view),
+                ('scan', w.X_Plane, w.tab_2),
+            ):
+                w.tabWidget.setCurrentWidget(page)
+                w.scan_mode = mode
+                w._scan_result_ready = True
+                w._on_scan_finished()
+                self.app.processEvents()
+                self.assertIs(w.tabWidget.currentWidget(), page)
+                self.assertIs(w.scan_views.currentWidget(), expected)
+                self.assertEqual(w.scan_view_group.checkedId(), w.scan_views.currentIndex())
+
+    def test_open_archive_shows_saved_fit_without_reusing_previous_curves(self):
+        w = self.window
+        paras = w.get_setting()
+        paras.scan_strategy = 'grid'
+        paras.model_snapshot_metadata = {'fields': []}
+        metadata = w._scan_metadata_from_paras(paras)
+        plane = dict(status='valid', emittance=.002, normalized_emittance=7, beta=10, alpha=0, gamma=.1)
+        metadata['fit_summary'] = {'leastSquares': dict(method='leastSquares', status='valid',
+                                                       xplane=plane, yplane=plane)}
+        w.widget_2.axes.plot([1, 2], [3, 4])
+        w.lineEdit_11.setText('old')
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'scanResults.txt'
+            path.write_text('1 .2 .3\n2 .3 .4\n')
+            w._metadata_path_for_results(path).write_text(json.dumps(metadata))
+            with (patch.object(w, '_scan_archive_dir', return_value=path.parent),
+                  patch.object(main.QFileDialog, 'getOpenFileName', return_value=(str(path), '')),
+                  patch.object(main.scanThread, 'start') as start):
+                w._load_scan_archive()
+                start.assert_not_called()
+        self.assertIs(w.scan_views.currentWidget(), w.tab_2)
+        self.assertFalse(w.widget_2.axes.lines)
+        self.assertEqual(w.lineEdit_11.text(), '')
+        self.assertEqual(w.lineEdit_4.text(), '0.002')
+        self.assertEqual(w.lineEdit_41.text(), '0.002')
+        w.scan_points_table.item(0, 0).setCheckState(main.Qt.Unchecked)
+        self.assertIn('Recalculate', w.scan_fit_notice.text())
+        w._restore_all_scan_points()
+        self.assertEqual(w.scan_fit_notice.text(), '')
+
     def test_enabling_auto_refresh_reads_immediately(self):
         w = self.window
         w.tabWidget.setCurrentWidget(w.X_Plane)
@@ -143,9 +251,13 @@ class WidthMethodTests(unittest.TestCase):
             transfer.return_value.get_lattice_float.return_value = 1.0
             transfer.return_value.get_map.side_effect = transfer_map
             original = recalculate()
+            self.app.processEvents()
+            self.assertIs(w.scan_views.currentWidget(), w.tab_2)
             w.scan_points_table.selectRow(8)
             w._exclude_selected_scan_points()
+            self.assertIn('Recalculate', w.scan_fit_notice.text())
             updated = recalculate()
+            self.assertEqual(w.scan_fit_notice.text(), '')
             for before, after, scale in zip(original, updated, (1, 4)):
                 self.assertEqual(len(after), 5)
                 self.assertLess(np.ptp(after[2][:, 1]), np.ptp(before[2][:, 1]))
@@ -186,7 +298,9 @@ class WidthMethodTests(unittest.TestCase):
                 patch.object(w, '_warn') as warn,
                 patch.object(main.scanThread, 'start'),
             ):
+                w.scan_view_group.button(1).click()
                 w.startScan()
+                self.assertIs(w.scan_views.currentWidget(), w.scan_view)
                 worker = w.scan
                 worker.settle_time = 0
                 self.pv.side_effect = lambda pv, **kwargs: {

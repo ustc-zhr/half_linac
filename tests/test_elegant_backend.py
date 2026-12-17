@@ -579,7 +579,9 @@ class ElegantBackendTests(unittest.TestCase):
                 {"beta0": 4.0, "alpha0": 1.0, "gamma0": 0.5},
             )
 
-        self.assertIs(result, expected_profile)
+        self.assertIs(result.matrix, expected_profile.matrix)
+        self.assertIs(result.rows, expected_profile.rows)
+        self.assertEqual((result.entrance_energy_mev, result.entrance_element), (110.0, "START"))
         self.assertEqual(backend.energy_mev, 2200.0)
         self.assertEqual(get_map.call_args.kwargs["seq"], "ent2ent")
         upstream_twiss = get_profile.call_args.args[2]
@@ -1271,9 +1273,8 @@ class ElegantBackendTests(unittest.TestCase):
         background = np.arange(12, 24, dtype=float).reshape(3, 4)
         roi = ImageROI(x=1, y=1, width=2, height=2)
         expected = (np.zeros((2, 2)), object())
-        with patch.object(emit_main.epics, "caget", return_value=image.ravel()), patch.object(
-            emit_main,
-            "analyze_beam_image",
+        with patch.object(emit_main.epics, "caget", return_value=image.ravel()), patch(
+            "half_linac.src.apps.emit_measure.measurement_service.analyze_beam_image",
             return_value=expected,
         ) as analyze:
             result = emit_main._read_flag_image_fit(
@@ -1304,9 +1305,8 @@ class ElegantBackendTests(unittest.TestCase):
         image = np.arange(12, dtype=float).reshape(3, 4)
         roi = ImageROI(x=1, y=1, width=2, height=2)
         fit_result = object()
-        with patch.object(emit_main.epics, "caget", return_value=image.ravel()), patch.object(
-            emit_main,
-            "analyze_beam_image",
+        with patch.object(emit_main.epics, "caget", return_value=image.ravel()), patch(
+            "half_linac.src.apps.emit_measure.measurement_service.analyze_beam_image",
             return_value=(np.zeros((2, 2)), fit_result),
         ):
             display_image, result = emit_main._read_flag_image_fit(

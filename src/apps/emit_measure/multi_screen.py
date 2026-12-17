@@ -296,6 +296,7 @@ class MultiScreenMeasurementSession:
     beam_width_method: str = "Gaussian fit"
     fit_vmin: float | None = None
     model_snapshot: Mapping[str, object] | None = None
+    full_line_snapshot: Mapping[str, object] | None = None
     image_settings_by_screen: Mapping[str, Mapping[str, object]] = field(
         default_factory=dict
     )
@@ -365,6 +366,7 @@ def measurement_archive_payload(
         "model_line": session.model_line,
         "energy_mev": session.energy_mev,
         "model_snapshot": session.model_snapshot,
+        "full_line_snapshot": session.full_line_snapshot,
         "reference_element": session.optics.reference_element,
         "observation_elements": list(session.optics.observation_elements),
         "transport_matrices": [matrix_payload(matrix) for matrix in session.optics.transfer_matrices],
@@ -500,6 +502,7 @@ def load_multi_screen_archive(path: Path | str) -> MultiScreenMeasurementSession
         model_snapshot=(
             None if raw_model_snapshot is None else dict(raw_model_snapshot)
         ),
+        full_line_snapshot=payload.get("full_line_snapshot"),
         image_settings_by_screen=image_settings_by_screen,
     )
 

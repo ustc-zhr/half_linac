@@ -73,6 +73,8 @@ def collect_results(state, elegant_dir, *, newer_than=0):
         ('Orbit', 'cen', ('s', 'Cx', 'Cy'), 1000, 'mm'),
         ('Twiss', 'twi', ('s', 'betax', 'betay'), 1, 'm'),
         ('Tracked Twiss', 'sig', ('s', 'betaxBeam', 'betayBeam'), 1, 'm'),
+        ('Tracked Alpha (corrected)', 'sig', ('s', 'alphaxBeam', 'alphayBeam'), 1, '1'),
+        ('Position-slope covariance', 'sig', ('s', 's12', 's34'), 1, 'm'),
         ('Dispersion', 'twi', ('s', 'etax', 'etay'), 1, 'm'),
         ('Beam Size', 'sig', ('s', 'Sx', 'Sy'), 1000, 'mm'),
         ('Orbit Angle', 'cen', ('s', 'Cxp', 'Cyp'), 1000, 'mrad'),
