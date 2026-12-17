@@ -197,6 +197,49 @@ class WidthMethodTests(unittest.TestCase):
         self.assertAlmostEqual(observation.sigy, rms.sigy_mm)
         self.assertEqual(w._scan_metadata_from_paras(paras)['beam_width_method'], 'RMS moments')
 
+    def test_windowed_rms_preview_scan_and_restore(self):
+        w = self.window
+        method = 'Windowed RMS ±4σ'
+        w.beam_image_vmin = .02
+        w.fit_intensity_checkbox.setChecked(True)
+        w.beam_width_method_combo.setCurrentIndex(w.beam_width_method_combo.findData(method))
+        self.assertFalse(w.fit_intensity_checkbox.isEnabled())
+        self.assertFalse(w.fit_intensity_checkbox.isChecked())
+        paras = w.get_setting()
+        self.assertIsNone(paras.fit_vmin)
+        image = self.image(paras)
+        self.pv.side_effect = lambda pv, *args, **kwargs: image.ravel() if pv == paras.flagImagePV else None
+        self.assertTrue(w.refresh_current_beam_image_fit(paras))
+        fit = w.latest_beam_fit_result
+        self.assertTrue(fit.valid, fit.message)
+        self.assertIn('Span X', w.beam_fit_summary_label.text())
+        self.assertIn('±3 / 4 / 5 / 6', w.beam_fit_summary_label.toolTip())
+        paras.recal = False
+        paras.samples = 1
+        paras.settle_time = paras.sample_interval = 0
+        paras.scan_strategy = 'grid'
+        paras.model_snapshot_metadata = {'fields': []}
+        archive = TemporaryDirectory()
+        self.addCleanup(archive.cleanup)
+        paras.scan_archive_dir = Path(archive.name) / 'runs'
+        paras.scan_latest_dir = Path(archive.name) / 'latest'
+        paras.scan_metadata = w._scan_metadata_from_paras(paras)
+        worker = main.scanThread(paras)
+        worker.k1l, worker.sigxl, worker.sigyl = [], [], []
+        observation = worker._acquire_k1(0)
+        self.assertAlmostEqual(observation.sigx, fit.sigx_mm)
+        self.assertAlmostEqual(observation.sigy, fit.sigy_mm)
+        self.assertEqual(worker.point_quality[0]['y']['windowed_rms'], fit.y_projection.window_diagnostics)
+        worker._write_scan_results([[0, observation.sigx, observation.sigy]])
+        metadata = json.loads(worker.scan_metadata_paths[-1].read_text())
+        self.assertEqual(metadata['point_quality'], worker.point_quality)
+        w.beam_width_method_combo.setCurrentIndex(0)
+        self.assertTrue(w.fit_intensity_checkbox.isEnabled())
+        self.assertFalse(w.beam_fit_summary_label.toolTip())
+        w._apply_scan_metadata_to_controls(metadata, 'test archive')
+        self.assertEqual(w._beam_width_method(), method)
+        self.assertFalse(w.fit_intensity_checkbox.isEnabled())
+
     def test_archives_restore_method_and_old_archives_default_to_gaussian(self):
         w = self.window
         paras = w.get_setting()

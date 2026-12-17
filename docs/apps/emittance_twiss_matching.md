@@ -158,6 +158,42 @@ python3 scripts/validate_half_matching_loop.py --beam gaussian --method rms --re
 python3 scripts/validate_half_matching_loop.py --beam injector --method gaussian --output "$(mktemp -d)"
 ```
 
-需安装 Elegant 和支持 SDDS 类的 Python 绑定。`--beam` 可选 `gaussian`、`injector`，`--method` 可选 `gaussian`、`rms`、`particle`。每次使用独立空目录，`--jobs` 控制并发跟踪数。默认完成实验后分别报告扫描判定和粒子判定，加 `--require-convergence` 时任一判定未通过均返回非零退出码。
+需安装 Elegant 和支持 SDDS 类的 Python 绑定。`--beam` 可选 `gaussian`、`injector`，`--method` 可选 `gaussian`、`rms`、`particle`、`window3` 至 `window6`。每次使用独立空目录，`--jobs` 控制并发跟踪数。默认完成实验后分别报告扫描判定和粒子判定，加 `--require-convergence` 时任一判定未通过均返回非零退出码。
 
 `report.json` 保存每轮快照、QT02 入口重建与参考、QT06 目标估计与参考以及建议改变量。`step_0`、`step_1`、`step_2` 分别对应调节前和两次复测。每个目录包含两侧 `x/`、`y/` 的逐点跟踪结果、`sizes.json`、`fits.json` 和可导入 Combine X/Y 的 `metadata.json`，以及双平面 `combined.json`。前两轮的 `matching.json` 还保存了下一次复测比较。
+
+## 高噪声 PRF 图像的 Windowed RMS
+
+在 Quad-Scan 的 Local fit 或 Multi-Screen 的 Fit 下拉框选择 `Windowed RMS ±4σ` 作初步对照。默认仍为 Gaussian fit。每帧同时计算 ±3、4、5、6σ，鼠标悬停在 **Span** 可看各窗口的束宽。Span 为四个束宽的极差除以选中窗口的束宽，缺少窗口时标为 incomplete。Span 大说明结果依赖积分范围，不能单凭它区分真实束尾与残余背景。切换方法不会重算已存的束宽。
+
+- 有匹配的暗场时先扣暗场，保留负残差。显示可裁零，测宽禁用 Use vmin for fit。每个平面用高斯拟合定位中心和窗口尺度，再用最宽完整窗口以外的两端中位数估计线性本底。按像素中心计算带符号的二阶中心矩，边界像素按覆盖比例计权。
+- 两端各需至少 5 个本底像素。高斯拟合峰高和中心附近实测峰高均需超过 5 倍背景噪声估计值。所选窗口放不下、信号不足或二阶矩无效时报告失败，不自动切换方法。现有采集流程仍要求同一帧两条投影都拟合成功。离线回放可以单独评估某一平面。
+- Quad-Scan 的 `point_quality` 和 Multi-Screen 的样本质量记录保存窗口束宽及本底估计。固定网格仍使用原来的选点规则。Adaptive Quality 才按平面质量筛选。
+
+### QT02 → PRF09 归档回放
+
+2026-12-14 的 `scan_20261214_160541_298358_QT02_PRF09` 共有 31 个 K1，每点 3 帧。归档未启用暗场或 vmin。下表用相同的 93 帧重算 Y 投影及 QT02 入口几何发射度与 Twiss，最后一列单独列出通过图像质量检查的帧数。
+
+| 方法 | σy 中位数 (mm) | εy (mm·mrad) | βy (m) | αy | 合格帧 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gaussian fit | 0.1345 | 0.00372 | 38.44 | 8.41 | 93 |
+| 全 ROI RMS | 4.4188 | 0.06031 | 0.35 | 0.39 | 0 |
+| ±3σ | 0.1473 | 0.00433 | 37.74 | 8.28 | 93 |
+| ±4σ | 0.1599 | 0.00511 | 36.01 | 7.88 | 93 |
+| ±5σ | 0.1698 | 0.00561 | 35.28 | 7.71 | 93 |
+| ±6σ | 0.1755 | 0.00600 | 34.99 | 7.64 | 93 |
+
+全 ROI RMS 一行只展示未经筛选的偏差。±4σ 时逐帧 Span 中位数为 X 15.6%、Y 17.2%。从 ±3σ 扩到 ±6σ，εy 增加约 38%，尚未证明积分结果稳定。归档没有独立粒子参考，也无法验证真机暗场扣除效果。
+
+### ±4σ 闭环对照
+
+沿用上节双状态流程。高斯束最终 QT06 粒子 Bmag 为 X 1.00030、Y 1.00574，通过 1.01 标准。注入器样本的最终扫描估计为 X 1.00001、Y 1.00153，粒子参考却为 X 1.03268、Y 1.35771。其 Y 粒子 Bmag 从调节前的 1.08267 增到 1.35771。即使扫描显示达标，窗口截掉束尾等因素仍可能使匹配方向出错。建议保留原始帧和相同相机设置的暗场，先对比各窗口的 ε、α、β，再评估用于匹配的测宽方法。
+
+以下命令在有本地原始归档的环境中运行。回放脚本支持未应用暗场和 vmin 的 HALF 扫描。可单独提供 `--scan-dir` 或重复提供 `--simulation`。输出 JSON 中 `fits` 使用各方法共同可测的帧，`quality_fits` 使用每种方法各自通过质量筛选的帧，`rows` 保留逐帧诊断。
+
+```sh
+out=$(mktemp -d)
+python3 scripts/validate_half_matching_loop.py --beam injector --method window4 --output "$out"
+python3 scripts/validate_windowed_rms.py --scan-dir runs/emit_mea/789compare-y/*PRF09 \
+    --simulation "$out/step_0" --output "$out/windows.json"
+```

@@ -1340,6 +1340,7 @@ class ElegantBackendTests(unittest.TestCase):
             _palette=lambda: {"muted_fg": "gray"},
             _style_axes=lambda *_args: None,
         )
+        window._display_parabolic_fields = myWindow._display_parabolic_fields.__get__(window)
 
         myWindow._display_parabolic_plane(
             window,

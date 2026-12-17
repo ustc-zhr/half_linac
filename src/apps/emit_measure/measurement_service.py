@@ -16,7 +16,10 @@ import math
 import time
 import numpy as np
 
-from half_linac.src.shared.beam_diagnostics.image_fit import analyze_raw_beam_image, analyze_beam_image, assess_projection_quality, fit_beam_image, reshape_beam_image
+from half_linac.src.shared.beam_diagnostics.image_fit import (
+    WINDOWED_RMS, analyze_raw_beam_image, analyze_beam_image, assess_projection_quality,
+    fit_beam_image, reshape_beam_image,
+)
 from half_linac.src.shared.beam_diagnostics.background_store import subtract_background
 from half_linac.src.shared.machine_profile import MachineProfileError
 from .adaptive_scan import AdaptiveObservation
@@ -24,6 +27,28 @@ from .adaptive_scan import AdaptiveObservation
 
 LOCAL_FIT = "local_fit"
 PUBLISHED_SIZE = "published_size"
+
+
+def window_summary(fit):
+    """Width range across complete windows, with details for the operator."""
+    if getattr(fit, "method", None) not in WINDOWED_RMS:
+        return "", ""
+    spans = []
+    details = ["RMS [mm] within ±3 / 4 / 5 / 6 Gaussian σ. Span = (max − min) / selected width."]
+    for label, projection in (("X", fit.x_projection), ("Y", fit.y_projection)):
+        info = projection.window_diagnostics
+        if info:
+            widths = info["widths_mm"]
+            values = [f"{widths[k]:.4g}" if k in widths else "—" for k in ("3", "4", "5", "6")]
+            details.append(f"{label}  " + " / ".join(values))
+            if len(widths) == 4 and projection.valid:
+                span = (max(widths.values()) - min(widths.values())) / projection.sigma_abs
+                spans.append(f"{label} {span:.0%}")
+            else:
+                spans.append(f"{label} incomplete")
+        if projection.error:
+            details.append(f"{label}  {projection.error}")
+    return ("Span " + " / ".join(spans) if spans else ""), "\n".join(details)
 
 
 def fingerprint(value):
@@ -426,7 +451,7 @@ def acquire_scan_point(self, k1, *, adaptive=False, read_image_fit, read_sizes, 
             sigx, sigy = point["size_pv"]
         else:
             sigx, sigy = float(fit_result.sigx_mm), float(fit_result.sigy_mm)
-        if check_image_quality:
+        if check_image_quality or (not published and self.beam_width_method in WINDOWED_RMS):
             x_quality = quality(fit_result.x_projection)
             y_quality = quality(fit_result.y_projection)
         else:

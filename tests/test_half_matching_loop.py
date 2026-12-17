@@ -7,9 +7,27 @@ import unittest
 from unittest.mock import patch
 
 from scripts import validate_half_matching_loop as loop
+from scripts import validate_windowed_rms as replay
 
 
 class HalfMatchingLoopTests(unittest.TestCase):
+    def test_window_replay_keeps_common_and_quality_selections_separate(self):
+        rows = []
+        for k in range(-2, 5):
+            row = dict(k1=k, design=[1., 2*k, k*k])
+            for method in replay.METHODS:
+                row[method] = (4 - 2*k + .5*k*k)**.5
+                row[method+"_quality"] = {"usable": method != "RMS moments"}
+            rows.append(row)
+        rows[0]["Windowed RMS ±6σ"] = None
+        rows[0]["Windowed RMS ±6σ_quality"]["usable"] = False
+        report = replay.compare(rows, 2200)
+        self.assertEqual(report["common"], 6)
+        self.assertAlmostEqual(report["fits"]["RMS moments"]["epsilon_mm_mrad"], 1.)
+        self.assertEqual(report["quality_fits"]["RMS moments"]["status"], "insufficient_points")
+        self.assertEqual(report["quality_fits"]["Windowed RMS ±4σ"]["used"], 7)
+        self.assertFalse(rows[1]["RMS moments_quality"]["usable"])
+
     def test_fit_uses_only_qualified_image_points_and_keeps_particle_control_separate(self):
         # Covariance [[4, -1], [-1, 0.5]] in mm/mrad gives beta=4, alpha=1.
         rows = []

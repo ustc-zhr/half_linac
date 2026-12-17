@@ -23,7 +23,7 @@ from half_linac.src.apps.emit_measure.matching import (
 from half_linac.src.apps.emit_measure.matching_combine import combine_measurements, import_plane
 from half_linac.src.apps.emit_measure.matching_model import MASS_MEV
 from half_linac.src.apps.emit_measure.measurement_service import solve_beam_matrix
-from half_linac.src.shared.beam_diagnostics.image_fit import analyze_beam_image, assess_projection_quality
+from half_linac.src.shared.beam_diagnostics.image_fit import WINDOWED_RMS, analyze_beam_image, assess_projection_quality
 from half_linac.src.shared.elegant_backend.parser import ElegantParser
 from half_linac.src.shared.elegant_runtime import run_elegant_input
 from half_linac.src.shared.machine_profile import resolve_element_image_geometry
@@ -36,6 +36,7 @@ SCREEN = "PRF09"
 MAGNETS = tuple(f"QT{i:02d}" for i in range(1, 7))
 GRIDS = {"x": np.linspace(1.15, 2.15, 11), "y": np.linspace(.6, 1.6, 11)}
 METHODS = {"gaussian": "Gaussian fit", "rms": "RMS moments", "particle": "Particle RMS"}
+METHODS.update({f"window{n}": name for name, n in WINDOWED_RMS.items()})
 
 
 def save(path, data):

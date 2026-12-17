@@ -58,6 +58,7 @@ from half_linac.src.shared.beam_diagnostics import (
     resolve_beam_background_paths,
 )
 from half_linac.src.apps.emit_measure.mplwidget import MplWidget
+from half_linac.src.apps.emit_measure.measurement_service import WINDOWED_RMS, window_summary
 from half_linac.src.apps.emit_measure.sample_selection import configure_sample_selection
 from half_linac.src.shared.machine_profile import (
     build_model_backend,
@@ -355,9 +356,12 @@ class MultiScreenWorkspace(QWidget):
         self.width_method_combo.addItem(
             "Robust Projection RMS", "Robust RMS moments"
         )
+        for name in WINDOWED_RMS:
+            self.width_method_combo.addItem(name, name)
         self.width_method_combo.setToolTip(
             "Robust Projection RMS replaces only narrow positive projection spikes before "
-            "calculating intensity-weighted second moments."
+            "calculating intensity-weighted second moments. Windowed RMS integrates signed "
+            "moments around a Gaussian guide. Hover over the fit summary to compare windows."
         )
         self.width_method_combo.currentIndexChanged.connect(
             lambda _index: self._set_beam_width_method(self.width_method_combo.currentData())
@@ -597,7 +601,7 @@ class MultiScreenWorkspace(QWidget):
         settings = settings or {}
         self.beam_image_vmin = settings.get("vmin")
         self.beam_image_vmax = settings.get("vmax")
-        self.fit_uses_vmin = bool(settings.get("use_vmin_for_fit", False))
+        self.fit_uses_vmin = self.beam_width_method not in WINDOWED_RMS and bool(settings.get("use_vmin_for_fit", False))
         self.fit_intensity_checkbox.blockSignals(True)
         self.fit_intensity_checkbox.setChecked(self.fit_uses_vmin)
         self.fit_intensity_checkbox.blockSignals(False)
@@ -754,8 +758,8 @@ class MultiScreenWorkspace(QWidget):
         can_change_fit = not self._archive_review and not self._screen_has_samples(
             self._current_screen()
         )
-        self.width_method_combo.setEnabled(can_change_fit)
-        self.fit_intensity_checkbox.setEnabled(can_change_fit)
+        self.width_method_combo.setEnabled(can_change_fit and not (self.session and self.session.acquisition.samples))
+        self.fit_intensity_checkbox.setEnabled(can_change_fit and self.beam_width_method not in WINDOWED_RMS)
         self.beam_image_background_checkbox.setEnabled(can_change_fit)
         self._update_auto_refresh()
 
@@ -1103,10 +1107,15 @@ class MultiScreenWorkspace(QWidget):
         )
         quality = self._fit_quality(fit, pv_sigx, pv_sigy)
         quality_text = f"X: {quality['x_status']} · Y: {quality['y_status']}"
-        self.beam_fit_summary_label.setText(
-            f"{screen} · {getattr(fit, 'method', self.beam_width_method)} · "
-            + (quality_text if fit.valid else fit.status)
-        )
+        span, details = window_summary(fit)
+        self.beam_fit_summary_label.setToolTip(details)
+        status = quality_text if fit.valid else fit.status
+        if details:
+            self.beam_fit_summary_label.setText(f"{status}\n{span}" if span else status)
+        else:
+            self.beam_fit_summary_label.setText(
+                f"{screen} · {getattr(fit, 'method', self.beam_width_method)} · {status}"
+            )
         self.roi_status_label.setText(f"ROI: {self.roi_status}")
         self.beam_background_status_label.setText(self.background_status)
         self.image_status_label.setText(
@@ -1115,7 +1124,7 @@ class MultiScreenWorkspace(QWidget):
         owner = self.window()
         if hasattr(owner, "_refresh_status"):
             owner._refresh_status()
-        self.image_title_label.setText(f"Current Screen Image · {screen}")
+        self.image_title_label.setText(f"Screen · {screen}" if details else f"Current Screen Image · {screen}")
         self._update_selected_optics(screen)
         if self.beam_image_colorbar is not None:
             self.beam_image_colorbar.remove()
@@ -1235,6 +1244,7 @@ class MultiScreenWorkspace(QWidget):
         self.image_status_label.setText(message)
         self.image_title_label.setText("Current Screen Image")
         self.beam_fit_summary_label.setText(f"Fit: {self.beam_width_method} · No image")
+        self.beam_fit_summary_label.setToolTip("")
         self.image_widget.canvas.draw_idle()
         self.image_fit_label.setText("--")
         self.pv_cross_check_label.setText("--")
@@ -1542,18 +1552,28 @@ class MultiScreenWorkspace(QWidget):
             self.preview_sample()
 
     def _set_beam_width_method(self, value: str) -> None:
-        if value not in {"Gaussian fit", "RMS moments", "Robust RMS moments"}:
+        if self.width_method_combo.findData(value) < 0:
             raise ValueError(f"Unsupported beam width method: {value}")
         if self._archive_review or (self.session is not None and self.session.acquisition.samples):
             return
         self.beam_width_method = value
+        if value in WINDOWED_RMS:
+            self.fit_uses_vmin = False
+            self.fit_intensity_checkbox.blockSignals(True)
+            self.fit_intensity_checkbox.setChecked(False)
+            self.fit_intensity_checkbox.blockSignals(False)
+            for settings in self._image_settings_by_screen.values():
+                settings["use_vmin_for_fit"] = False
+            self._save_image_settings_for_screen()
+        self.fit_intensity_checkbox.setEnabled(value not in WINDOWED_RMS)
         self.width_method_combo.blockSignals(True)
         self.width_method_combo.setCurrentIndex(
             max(0, self.width_method_combo.findData(value))
         )
         self.width_method_combo.blockSignals(False)
         if self.session is not None:
-            self.session = replace(self.session, beam_width_method=value)
+            self.session = replace(self.session, beam_width_method=value,
+                                   fit_vmin=self.beam_image_vmin if self.fit_uses_vmin else None)
             self.preview_sample()
         else:
             self._clear_image_display()
@@ -1617,6 +1637,8 @@ class MultiScreenWorkspace(QWidget):
             "y_edge_ratio": y_quality["edge_ratio"],
             "x_residual_rms": fit.x_projection.residual_rms,
             "y_residual_rms": fit.y_projection.residual_rms,
+            **{f"{p}_windowed_rms": q["windowed_rms"] for p, q in (("x", x_quality), ("y", y_quality))
+               if "windowed_rms" in q},
             "pv_sigx_mm": pv_sigx,
             "pv_sigy_mm": pv_sigy,
         }

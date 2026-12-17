@@ -177,6 +177,26 @@ class MultiScreenWorkspaceTests(unittest.TestCase):
             path.write_text(json.dumps(payload))
             self.assertEqual(load_multi_screen_archive(path).beam_width_method, "Gaussian fit")
 
+    def test_windowed_rms_preserves_multi_screen_diagnostics(self):
+        axis = np.linspace(-3, 3, 201)
+        image = np.outer(np.exp(-axis**2 / .08), np.exp(-axis**2 / .12))
+        workspace = self._workspace(image)
+        workspace.image_reader = lambda _screen: {"image": image, "extent": (-3., 3., -3., 3.)}
+        workspace.beam_image_vmin = .01
+        workspace._set_fit_uses_vmin(True)
+        workspace._set_beam_width_method("Windowed RMS ±5σ")
+        self.assertIsNone(workspace.session.fit_vmin)
+        self.assertFalse(workspace.fit_intensity_checkbox.isEnabled())
+        self.assertIn("Span X", workspace.beam_fit_summary_label.text())
+        workspace.acquire_sample()
+        with TemporaryDirectory() as directory:
+            path = save_multi_screen_archive(Path(directory) / "window.json", workspace.session)
+            restored = load_multi_screen_archive(path)
+        self.assertEqual(restored.beam_width_method, "Windowed RMS ±5σ")
+        sample = restored.acquisition.samples[0]
+        self.assertTrue(sample.enabled)
+        self.assertAlmostEqual(sample.quality["y_windowed_rms"]["widths_mm"]["5"], sample.sigma_y_m * 1000)
+
     def test_robust_rms_is_available_for_multi_screen(self):
         axis = np.linspace(-3, 3, 201)
         image = np.outer(np.exp(-axis**2 / .08), np.exp(-axis**2 / .08))

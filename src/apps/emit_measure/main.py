@@ -119,8 +119,10 @@ from half_linac.src.apps.emit_measure.matching_workspace import MatchingWorkspac
 from half_linac.src.apps.emit_measure.measurement_service import (
     LOCAL_FIT,
     PUBLISHED_SIZE,
+    WINDOWED_RMS,
     read_scan_sample,
     scan_sample_error,
+    window_summary,
 )
 
 from half_linac.src.apps.emit_measure import twiss_snapshot, twiss_transport, twiss_tracking
@@ -1523,11 +1525,14 @@ class myWindow(QWidget,Ui_Form):
         self.beam_width_method_combo.addItem(
             "Robust Projection RMS", "Robust RMS moments"
         )
+        for name in WINDOWED_RMS:
+            self.beam_width_method_combo.addItem(name, name)
         self.beam_width_method_combo.setToolTip(
             "Width method for the local fit. Projection RMS uses intensity-weighted "
             "second moments and is sensitive to background and ROI clipping. Robust Projection "
             "RMS replaces only narrow positive projection spikes before calculating the moments. "
-            "Changing this does not reprocess archived beam widths."
+            "Windowed RMS uses signed moments around a Gaussian guide. Hover over Span "
+            "to compare windows. Changing this does not reprocess archived beam widths."
         )
         self.beam_width_method_combo.currentIndexChanged.connect(self._beam_width_method_changed)
         self.fit_intensity_checkbox = QCheckBox("Use vmin for fit", card)
@@ -2813,6 +2818,7 @@ class myWindow(QWidget,Ui_Form):
         if hasattr(self, "beam_fit_flag_label"):
             self._set_beam_size_source_labels(self._beam_size_source())
             self.beam_fit_summary_label.setText(f"Width: {self._beam_width_method()} · No image")
+            self.beam_fit_summary_label.setToolTip("")
             self.beam_fit_sigx_label.setText("--")
             self.beam_fit_sigy_label.setText("--")
             self.beam_fit_status_label.setText("No image")
@@ -2928,8 +2934,10 @@ class myWindow(QWidget,Ui_Form):
         self.beam_image_title_label.setText(f"Current PRF Image · {flag_name}")
         fit_status = "valid" if fit_result.valid else fit_result.status
         display_fit_status = _display_fit_status(fit_status)
+        span, details = window_summary(fit_result)
+        self.beam_fit_summary_label.setToolTip(details)
         self.beam_fit_summary_label.setText(
-            f"Width: {fit_result.method} · {display_fit_status}"
+            f"{display_fit_status} · {span}" if span else f"Width: {fit_result.method} · {display_fit_status}"
         )
         self.beam_fit_sigx_label.setText(f"{fit_result.sigx_mm:.3f}" if fit_result.sigx_mm is not None else "--")
         self.beam_fit_sigy_label.setText(f"{fit_result.sigy_mm:.3f}" if fit_result.sigy_mm is not None else "--")
@@ -3683,6 +3691,8 @@ class myWindow(QWidget,Ui_Form):
             raise RuntimeError(f"{source_label} has invalid fit vmin: {fit_vmin!r}.")
         if self.beam_width_method_combo.findData(width_method) < 0:
             raise RuntimeError(f"{source_label} has unsupported beam width method: {width_method!r}.")
+        if width_method in WINDOWED_RMS and fit_vmin is not None:
+            raise RuntimeError(f"{source_label} has an incompatible Windowed RMS threshold.")
         if metadata.get("schema_version") != SCAN_DATA_SCHEMA_VERSION:
             raise RuntimeError(
                 f"{source_label} has unsupported metadata schema: "
@@ -3790,6 +3800,7 @@ class myWindow(QWidget,Ui_Form):
             blocked = self.fit_intensity_checkbox.blockSignals(True)
             self.fit_intensity_checkbox.setChecked(fit_vmin is not None)
             self.fit_intensity_checkbox.blockSignals(blocked)
+            self.fit_intensity_checkbox.setEnabled(width_method not in WINDOWED_RMS)
             if self.beam_image_display_dialog is not None:
                 blocked = self.beam_image_vmin_edit.blockSignals(True)
                 self.beam_image_vmin_edit.setText("" if fit_vmin is None else f"{fit_vmin:g}")
@@ -4074,7 +4085,7 @@ class myWindow(QWidget,Ui_Form):
         self.beam_size_source_combo.setEnabled(can_select_source)
         self.save_raw_frames_checkbox.setEnabled(can_select_source)
         self.beam_width_method_combo.setEnabled(not running)
-        self.fit_intensity_checkbox.setEnabled(not running)
+        self.fit_intensity_checkbox.setEnabled(not running and self._beam_width_method() not in WINDOWED_RMS)
         self.beam_image_background_checkbox.setEnabled(not running)
         if self.beam_image_display_dialog is not None:
             self.beam_image_vmin_edit.setEnabled(not running or not self.fit_intensity_checkbox.isChecked())
@@ -5112,6 +5123,10 @@ class myWindow(QWidget,Ui_Form):
         return self.beam_width_method_combo.currentData() or "Gaussian fit"
 
     def _beam_width_method_changed(self, _index):
+        windowed = self._beam_width_method() in WINDOWED_RMS
+        if windowed:
+            self.fit_intensity_checkbox.setChecked(False)
+        self.fit_intensity_checkbox.setEnabled(not windowed and not self._scan_is_running())
         self._draw_beam_image_placeholder()
         if self._beam_image_auto_refresh_ready:
             self._schedule_beam_image_refresh()
@@ -7327,6 +7342,8 @@ class scanThread(QThread):
     def _write_scan_results(self, data):
         data = np.asarray(data, dtype=float)
         metadata = dict(self.scan_metadata or {})
+        if self.beam_width_method in WINDOWED_RMS and self.beam_size_source == LOCAL_FIT:
+            metadata["point_quality"] = list(self.point_quality)
         metadata.update(
             {
                 "schema_version": SCAN_DATA_SCHEMA_VERSION,
