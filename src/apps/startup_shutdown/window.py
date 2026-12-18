@@ -68,7 +68,8 @@ class SignalMonitor(QThread):
         io = None
         try:
             io = self.simulator if self.runtime.simulated else EpicsMachineIO()
-            name = getattr(self.runtime, self.key)
+            name = (self.runtime.modulator_voltages[self.key] if self.key in self.runtime.modulator_voltages
+                    else getattr(self.runtime, self.key))
             while not self.stop.is_set():
                 try:
                     if self.key == "fct":
@@ -77,7 +78,7 @@ class SignalMonitor(QThread):
                         value = io.sample(name).value
                         if self.key == "timing" and value not in (0, 1):
                             raise ValueError(f"Unexpected timing command: {value}")
-                        payload = {"value": value}
+                        payload = {"value": value, "received": time.monotonic()}
                 except Exception as exc:
                     payload = {"error": str(exc) or type(exc).__name__}
                 self.observation.emit(payload)
@@ -167,6 +168,7 @@ class StartupShutdownWindow(QDialog):
         self.fct_expiry_timer = QTimer(self)
         self.fct_expiry_timer.setInterval(500)
         self.fct_expiry_timer.timeout.connect(self._refresh_fct_label)
+        self.fct_expiry_timer.timeout.connect(self._refresh_hv_progress)
         self.fct_expiry_timer.start()
         self.ensurePolished()
         self.apply_theme(palette)
@@ -251,6 +253,11 @@ class StartupShutdownWindow(QDialog):
                     self.fct_label.setTextFormat(Qt.PlainText)
                     grid.addWidget(self.fct_label, 0, 2)
                 elif key in ("hv_off", "zero"):
+                    if key == "hv_off":
+                        self.hv_progress = QLabel("HV: Awaiting data", row)
+                        self.hv_progress.setTextFormat(Qt.PlainText)
+                        self.hv_progress.setWordWrap(True)
+                        grid.addWidget(self.hv_progress, 2, 1, 1, 3)
                     app, text = (("hv_control", "Open HV") if key == "hv_off"
                                  else ("magnet_cycle", "Open Magnets"))
                     button = QToolButton(row)
@@ -428,9 +435,9 @@ class StartupShutdownWindow(QDialog):
             return
         keys = ["voltage_set", "voltage_readback", "timing"]
         if self.action == SHUTDOWN:
-            keys.append("fct")
+            keys.extend(("fct", *self.runtime.modulator_voltages))
         else:
-            self._stop_monitors(["fct"])
+            self._stop_monitors(["fct", *self.runtime.modulator_voltages])
         for key in keys:
             if key in self.monitors:
                 continue
@@ -445,6 +452,7 @@ class StartupShutdownWindow(QDialog):
                 lambda payload, source=monitor: self._on_observation(source, payload))
             self.monitors[key] = monitor
             monitor.start()
+        self._refresh_hv_progress()
 
     def _stop_monitors(self, keys):
         monitors = [self.monitors.pop(key) for key in list(keys) if key in self.monitors]
@@ -462,7 +470,33 @@ class StartupShutdownWindow(QDialog):
             self._refresh_fct_label()
         else:
             self.gun_values[monitor.key] = payload
-            self._refresh_gun_labels()
+            if monitor.key not in self.runtime.modulator_voltages:
+                self._refresh_gun_labels()
+
+    def _refresh_hv_progress(self):
+        if self.action != SHUTDOWN or not self.isVisible():
+            return
+        now = time.monotonic()
+        pending, unknown = [], []
+        keys = (*self.runtime.modulator_voltages, "voltage_readback")
+        for key in keys:
+            name = "Gun" if key == "voltage_readback" else key
+            sample = self.gun_values.get(key, {})
+            if "value" not in sample or now - sample["received"] > 5:
+                unknown.append(name)
+            elif not abs(sample["value"]) < 5:
+                pending.append(f"{name} ({sample['value']:g})")
+        count = len(keys) - len(pending) - len(unknown)
+        text = f"HV · {count}/{len(keys)} below 5"
+        if pending:
+            text += " · ≥ 5: " + ", ".join(pending[:3])
+            if len(pending) > 3:
+                text += f" +{len(pending) - 3}"
+        if unknown:
+            text += f" · Unavailable: {len(unknown)}"
+        self.hv_progress.setText(text)
+        self.hv_progress.setToolTip("\n".join(pending + [f"{name}: Unavailable" for name in unknown]))
+        self._set_tone(self.hv_progress, "warning" if pending or unknown else "success")
 
     def _refresh_gun_labels(self):
         def display(key):
@@ -538,7 +572,7 @@ class StartupShutdownWindow(QDialog):
             modulator_count = len(self.runtime.modulators)
             hv_summary = (f"Turn on HV for {modulator_count} modulators and the electron gun."
                           if action == STARTUP else
-                          f"Turn off modulator and gun HV, then turn off all {modulator_count} modulators.")
+                          f"Send OFF to gun HV, modulator HV and all {modulator_count} modulators together.")
             answer = QMessageBox.question(
                 self, title,
                 f"Start the {title.lower()} workflow on the real HALF machine?\n\n"
@@ -592,6 +626,8 @@ class StartupShutdownWindow(QDialog):
             "Failed": "danger",
             "Cancelled": "warning",
         }.get(state, "neutral")
+        if step == "hv_off" and state == "Complete":
+            state, detail, tone = "Commands sent", "", "neutral"
         state_label.setText(state)
         detail_label.setText(detail)
         detail_label.setVisible(bool(detail))

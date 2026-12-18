@@ -64,7 +64,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(all(value == 0 for value in self.io.values.values()))
         self.assertEqual(self.io.signals[self.runtime.timing], 0)
         self.assertEqual(self.io.signals[self.runtime.voltage_set], 50)
-        allowed = {self.runtime.timing, *(switch.command for switch in shutdown.switches)}
+        allowed = {self.runtime.timing, *(switch.command for switch in shutdown.switches),
+                   *(switch.command for switch in self.runtime.modulator_enables)}
         writes = {e["pv"] for e in self.events if e["event"] == "command_acknowledged"}
         self.assertEqual(writes, allowed)
         gates = [e["gate"] for e in self.events if e["event"] == "operator_confirmed"]
@@ -265,78 +266,34 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(MachineProfileError, "explicit real write"):
             runtime.plan(SHUTDOWN)
 
-    def test_shutdown_sends_all_off_commands_before_waiting_and_uses_one_deadline(self):
+    def test_shutdown_dispatches_all_commands_without_waiting_for_hv_decay(self):
         plan = self.runtime.plan(SHUTDOWN)
-        for main in self.runtime.modulator_enables:
-            self.io.signals[main.readback] = 1
-        first, skipped, *others = plan.switches
-        gun = others[-1]
-        for switch in (first, *others):
+        switches = (*plan.switches, *self.runtime.modulator_enables)
+        for switch in switches:
             self.io.signals[switch.readback] = 1
+        self.io.signals[self.runtime.voltage_readback] = 50
+        for pv in self.runtime.modulator_voltages.values():
+            self.io.signals[pv] = 50
+        with patch.object(self.io, "put") as writes, patch.object(
+                self.io, "sample", side_effect=AssertionError("Unexpected blocking read")):
+            self.run_workflow(plan)
+        self.assertEqual([c.args for c in writes.call_args_list],
+                         [(self.runtime.timing, 0)] + [(s.command, 0) for s in switches])
+        self.assertTrue(any(e.get("step") == "zero" and e["event"] == "step_completed"
+                            for e in self.events))
+
+    def test_shutdown_failed_modulator_write_prevents_zero(self):
+        last = self.runtime.modulator_enables[-1]
         original = self.io.put
-        progress = []
-        clock = Mock()
-        elapsed = 0
-        clock.monotonic.side_effect = lambda: elapsed
 
         def put(name, value):
+            if name == last.command:
+                raise RuntimeError("Modulator write failed")
             original(name, value)
-            if name in (first.command, gun.command):
-                self.io.signals[self.io.switches[name].readback] = 1
 
-        def advance(seconds):
-            nonlocal elapsed
-            elapsed += seconds
-            if elapsed >= 0.4:
-                self.io.signals[first.readback] = 0
-
-        def observe(kind, key, payload):
-            if kind == "detail" and key == "hv_off":
-                progress.append(payload)
-
-        with patch("half_linac.src.apps.startup_shutdown.workflow.time", clock), \
-                patch.object(self.control.stop, "wait", side_effect=advance), \
-                patch.object(self.io, "put", side_effect=put) as writes:
-            with self.assertRaisesRegex(TimeoutError, "Electron gun"):
-                self.run_workflow(plan, observe)
-        self.assertEqual([c.args for c in writes.call_args_list],
-                         [(self.runtime.timing, 0)] + [(s.command, 0) for s in plan.switches if s != skipped])
-        self.assertAlmostEqual(elapsed, plan.hv_timeout)
-        self.assertTrue(any(f"19/21 OFF · Waiting for {first.name}, Electron gun" in d for d in progress))
-        self.assertIn("20/21 OFF · Waiting for Electron gun", progress[-1])
-        self.assertFalse(any(e.get("step") == "zero" for e in self.events))
-
-    def test_shutdown_waits_for_hv_then_verifies_modulator_main_switches(self):
-        plan = replace(self.runtime.plan(SHUTDOWN), hv_timeout=0.6)
-        mains = self.runtime.modulator_enables
-        hv = plan.switches[0]
-        for switch in (hv, *mains[1:]):
-            self.io.signals[switch.readback] = 1
-        original = self.io.put
-        clock = Mock()
-        elapsed = 0
-        clock.monotonic.side_effect = lambda: elapsed
-
-        def put(name, value):
-            if name != self.runtime.timing and name != hv.command:
-                self.assertEqual(self.io.signals[hv.readback], 0)
-            original(name, value)
-            if name in (hv.command, mains[1].command):
-                self.io.signals[self.io.switches[name].readback] = 1
-
-        def advance(seconds):
-            nonlocal elapsed
-            elapsed += seconds
-            self.io.signals[hv.readback] = 0
-
-        with patch("half_linac.src.apps.startup_shutdown.workflow.time", clock), \
-                patch.object(self.control.stop, "wait", side_effect=advance), \
-                patch.object(self.io, "put", side_effect=put) as writes:
-            with self.assertRaisesRegex(TimeoutError, "Modulators.*19/20 OFF.*KLY02"):
-                self.run_workflow(plan)
-        self.assertAlmostEqual(elapsed, plan.hv_timeout)
-        self.assertEqual([c.args for c in writes.call_args_list],
-                         [(self.runtime.timing, 0), (hv.command, 0)] + [(s.command, 0) for s in mains[1:]])
+        with patch.object(self.io, "put", side_effect=put):
+            with self.assertRaisesRegex(RuntimeError, "Modulator write failed"):
+                self.run_workflow(self.runtime.plan(SHUTDOWN))
         self.assertFalse(any(e.get("step") == "zero" for e in self.events))
 
     def test_shutdown_cancel_during_hv_dispatch_stops_subsequent_commands(self):
@@ -386,7 +343,8 @@ class WorkflowTests(unittest.TestCase):
             labels[self.runtime.timing] = (" Enabled ", "Disabled")
             self.run_workflow(plan)
             self.assertEqual([c.args for c in writes.call_args_list],
-                             [(self.runtime.timing, 1), (gun.command, 1)])
+                             [(self.runtime.timing, 1), (gun.command, 1)] +
+                             [(s.command, 0) for s in self.runtime.modulator_enables])
 
     def test_startup_uses_the_commissioned_cycle_group_and_explicit_polarity(self):
         runtime = load_runtime("half", "real")

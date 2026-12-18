@@ -50,6 +50,7 @@ class Runtime:
     context: AppContext
     modulators: tuple[HvSwitch, ...]
     modulator_enables: tuple[HvSwitch, ...]
+    modulator_voltages: dict[str, str]
     gun_hv: HvSwitch
     voltage_set: str
     voltage_readback: str
@@ -136,6 +137,8 @@ def load_runtime(machine_id: str, backend: str) -> Runtime:
 
     return Runtime(
         context, modulators, modulator_enables,
+        {mod.name: f"sim:{mod.name}:voltage" if simulated else mod.voltage_readback
+         for mod in hv.modulators},
         HvSwitch("Electron gun", channel("EGUN_HV", "hv_enable_set"),
                  channel("EGUN_HV", "hv_enable_readback")),
         channel("EGUN_HV", "voltage_set"), channel("EGUN_HV", "voltage_readback"),

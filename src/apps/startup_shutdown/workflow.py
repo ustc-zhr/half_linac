@@ -66,6 +66,7 @@ class SimulatedMachineIO(Simulator):
         self.signals = {
             name: 0 for switch in self.switches.values() for name in (switch.command, switch.readback)
         }
+        self.signals.update(dict.fromkeys(runtime.modulator_voltages.values(), 0))
         self.signals.update({runtime.timing: 0, runtime.voltage_set: 50, runtime.voltage_readback: 0, runtime.fct: 0})
 
     def check_write(self, name):
@@ -83,6 +84,8 @@ class SimulatedMachineIO(Simulator):
             self.signals[switch.readback] = value
             if switch == self.runtime.gun_hv:
                 self.signals[self.runtime.voltage_readback] = self.signals[self.runtime.voltage_set] if value else 0
+            elif switch in self.runtime.modulators:
+                self.signals[self.runtime.modulator_voltages[switch.name]] = 50 if value else 0
         elif name == self.runtime.timing:
             self.signals[self.runtime.fct] = float(value)
 
@@ -165,7 +168,7 @@ class Workflow:
             return index
 
         switches = tuple(replace(s, on_command=resolve(s.command, s.on_command),
-                                 on_readback=resolve(s.readback, s.on_readback))
+                                 on_readback=resolve(s.readback, s.on_readback) if self.plan.action == STARTUP else s.on_readback)
                          for s in self.plan.switches)
         self.plan = replace(self.plan, switches=switches,
                             timing_on=resolve(self.runtime.timing, self.plan.timing_on))
@@ -200,12 +203,14 @@ class Workflow:
         self._complete("OFF command sent. Timing has no independent readback.")
 
         self._begin("hv_off")
-        deadline = time.monotonic() + self.plan.hv_timeout
-        self._sample_voltage()
-        self._switch_off_group(self.plan.switches, "HV", deadline)
-        self._switch_off_group(self.runtime.modulator_enables, "Modulators", deadline)
-        self._sample_voltage()
-        self._complete("All HV and modulator readbacks are OFF.")
+        switches = (*self.plan.switches, *self.runtime.modulator_enables)
+        for switch in switches:
+            self.control.check()
+            self.io.check_write(switch.command)
+        for index, switch in enumerate(switches, 1):
+            self.update("detail", self.step, f"Sending OFF · {index}/{len(switches)} · {switch.name}")
+            self._put(switch.command, 1 - switch.on_command, switch.name)
+        self._complete("OFF commands sent.")
 
         self._begin("zero")
         self._zero_magnets()
@@ -258,60 +263,6 @@ class Workflow:
             self.control.check()
             if self._binary_value(switch.readback) != switch.on_readback:
                 raise RuntimeError(f"{switch.name}: HV readback is not ON. Check the HV system.")
-
-    def _switch_off_group(self, switches, label, deadline):
-        pending = []
-
-        def check_deadline():
-            self.control.check()
-            if time.monotonic() >= deadline:
-                raise TimeoutError(f"{label} OFF timed out after {self.plan.hv_timeout:g} s. {detail}")
-
-        detail = f"Checking {label} readbacks"
-        self.update("detail", self.step, detail)
-        for switch in switches:
-            detail = f"{label} · Checking {switch.name}"
-            self.update("detail", self.step, detail)
-            check_deadline()
-            observed = self._binary_value(switch.readback)
-            self.record({"event": "switch_readback", "group": label, "step": self.step, "device": switch.name,
-                         "pv": switch.readback, "value": observed})
-            if observed == switch.on_readback:
-                self.io.check_write(switch.command)
-                pending.append(switch)
-
-        for switch in pending:
-            detail = f"{label} · Sending OFF to {switch.name}"
-            self.update("detail", self.step, detail)
-            check_deadline()
-            self._put(switch.command, 1 - switch.on_command, switch.name)
-
-        # Recheck every supply, including those already OFF at preflight.
-        previous = None
-        detail = f"Checking all {label} OFF readbacks"
-        self.update("detail", self.step, detail)
-        while True:
-            waiting = []
-            for switch in switches:
-                check_deadline()
-                observed = self._binary_value(switch.readback)
-                if observed == switch.on_readback:
-                    waiting.append(switch.name)
-                elif previous is None or switch.name in previous:
-                    self.record({"event": "switch_readback", "group": label, "step": self.step, "device": switch.name,
-                                 "pv": switch.readback, "value": observed})
-            detail = f"{label} · {len(switches) - len(waiting)}/{len(switches)} OFF"
-            if waiting:
-                detail += " · Waiting for " + ", ".join(waiting)
-            if waiting != previous:
-                self.record({"event": "switch_off_progress", "group": label, "step": self.step, "pending": waiting})
-                previous = waiting
-            remaining = deadline - time.monotonic()
-            self.update("detail", self.step, f"{detail} · {max(0, math.ceil(remaining))} s left")
-            check_deadline()
-            if not waiting:
-                break
-            self.control.stop.wait(min(0.2, remaining))
 
     def _turn_hv_on(self):
         self._sample_voltage()

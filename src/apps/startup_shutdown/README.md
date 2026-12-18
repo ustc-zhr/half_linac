@@ -18,12 +18,13 @@ record under `runtime/half/<backend>/runs/<run>/events.jsonl`.
    the same step row for observation only, without a threshold or confirmation
    gate. Missing or older-than-five-second data is shown as unavailable. The
    command has no independent timing readback and does not prove absence of beam.
-2. Check HV readbacks and write access, then send OFF to each active modulator
-   HV enable and the electron gun HV without waiting for individual state changes.
-   Poll all switches together and show the OFF count, pending devices and time
-   remaining. Once all HV readbacks are OFF, switch off the modulator main
-   enables and verify their independent status readbacks before zeroing magnets.
-   Voltage setpoints are unchanged.
+2. Check write access and send OFF to all modulator HV enables, gun HV and
+   modulator main enables in one batch. After write acknowledgements, continue
+   immediately to magnet zeroing. A failed write stops the workflow. The
+   Shutdown tab independently counts the 20 modulator voltage readbacks and
+   gun voltage readback with magnitude strictly below 5 in each PV's native
+   units. Unavailable readings do not count. Hover for the full list.
+   The count remains live while this tab is visible and never gates later steps.
 3. Write **0 A directly** to every magnet current setpoint derived from the machine
    profile, once per shared supply. The power supplies control the slew rate;
    there are no software ramp steps or speed settings. Wait for zero setpoints
@@ -41,10 +42,9 @@ The HALF `apps/startup_shutdown.json` profile allows real shutdown and keeps
 startup disabled. The operator must confirm before execution.
 
 - The gun HV command and readback use `on` / `off` and the maintained gun
-  timing command uses `Enabled` / `Disabled`. Before any write the workflow
-  checks each PV's enum labels independently, ignoring case and whitespace.
-  Missing or unexpected labels stop the run. Shutdown uses one 120 s deadline
-  for both HV and modulator shutdown, including checks and readbacks. Startup waits per switch.
+  timing command uses `Enabled` / `Disabled`. Shutdown resolves only command
+  polarities before writing. Startup also resolves the gun switch readback
+  and uses the 120 s timeout per HV switch.
 - For startup, populate `real.cycle_groups` in execution order. Each group
   selects machine-native `kinds` and can also name individual `elements`
   where needed. Assign each supply to one group. Use `endpoints_a` with

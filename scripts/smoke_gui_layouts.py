@@ -303,6 +303,9 @@ def _check_startup_shutdown(window) -> None:
         readings = {runtime.voltage_set: 50, runtime.voltage_readback: 49.5,
                     runtime.timing: 1, runtime.fct: 0}
 
+        readings.update(dict.fromkeys(runtime.modulator_voltages.values(), 0))
+        readings[runtime.modulator_voltages["KLY01"]] = 5
+
         def sample(name):
             if readings[name] is None:
                 raise RuntimeError("Disconnected")
@@ -327,12 +330,18 @@ def _check_startup_shutdown(window) -> None:
             confirmation.assert_called_once()
             if real_dialog.busy:
                 raise AssertionError("Declining shutdown must not start a worker.")
+        wait_until(lambda: "19/21 below 5" in real_dialog.hv_progress.text()
+                   and "KLY01" in real_dialog.hv_progress.text(), "HV threshold including gun")
+        readings[runtime.modulator_voltages["KLY01"]] = 4.99
         readings[runtime.voltage_readback] = None
         readings[runtime.timing] = 0
         wait_until(lambda: real_dialog.gun_label.text() == "Set 50 · Readback Unavailable"
                    and real_dialog.timing_label.text() == "0", "independent signal updates")
+        wait_until(lambda: "20/21 below 5" in real_dialog.hv_progress.text()
+                   and "Unavailable: 1" in real_dialog.hv_progress.text(), "missing gun HV")
         readings[runtime.voltage_readback] = 0
         wait_until(lambda: real_dialog.gun_label.text() == "Set 50 · Readback 0", "readback recovery")
+        wait_until(lambda: "21/21 below 5" in real_dialog.hv_progress.text(), "all HV below 5")
         real_dialog.close()
         epics_io.return_value.put.assert_not_called()
         epics_io.return_value.write.assert_not_called()
