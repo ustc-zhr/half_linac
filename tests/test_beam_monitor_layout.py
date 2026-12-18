@@ -4,7 +4,10 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
+
+import numpy as np
 
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -164,6 +167,63 @@ class BeamMonitorLayoutTests(unittest.TestCase):
             self.assertEqual(analyze.call_args.kwargs["fit_vmin"], 2.5)
         finally:
             window.close()
+
+    def test_save_raw_frame_uses_displayed_pixels_even_during_refresh(self):
+        with patch.dict(
+            os.environ,
+            {"HALF_LINAC_MACHINE_ID": "half", "HALF_LINAC_CONTROL_BACKEND": "vm"},
+        ), patch.object(beam_monitor_main, "PV", _FakePV), patch.object(
+            beam_monitor_main, "caget", return_value=None
+        ), TemporaryDirectory() as directory:
+            window = beam_monitor_main.myWindow()
+            self.addCleanup(window.close)
+            window.stop1_btn()
+            button = window.save_raw_frame_button
+            self.assertFalse(button.isEnabled())
+
+            pixels = np.arange(48, dtype=np.uint16).reshape(6, 8)
+            window.pixel = (8, 6)
+            window.image_flip_y = True
+            window.background_image = np.full(pixels.shape, 10.0)
+            window.background_metadata = {}
+            window.subtract_background_enabled = True
+            window.profile_method_combo.setCurrentText("RMS moments")
+            window._cache_image_frame(value=pixels.ravel())
+            window.plot_beamprofile()
+            self.assertTrue(button.isEnabled())
+            self.assertFalse(np.array_equal(window.h.get_array(), pixels))
+
+            # A paused monitor can already have a newer frame in the PV cache.
+            window._cache_image_frame(value=np.zeros_like(pixels).ravel())
+            path = Path(directory) / "frame.npy"
+
+            def refresh_during_dialog(*, save_as):
+                self.assertEqual(save_as, "raw")
+                window.plot_beamprofile()
+                return path
+
+            with patch.object(window, "_choose_image_file", refresh_during_dialog):
+                button.click()
+            saved = np.load(path, allow_pickle=False)
+            self.assertEqual(saved.dtype, pixels.dtype)
+            np.testing.assert_array_equal(saved, pixels)
+            self.assertTrue(button.isEnabled())  # Low signal is still a valid frame.
+
+            with patch.object(window, "_choose_image_file", return_value=None), patch.object(
+                beam_monitor_main.np, "save"
+            ) as save:
+                button.click()
+                save.assert_not_called()
+            with patch.object(window, "_choose_image_file", return_value=path), patch.object(
+                beam_monitor_main.np, "save", side_effect=OSError("disk full")
+            ), patch.object(beam_monitor_main.QMessageBox, "warning") as warning:
+                button.click()
+                self.assertIn("disk full", warning.call_args.args[2])
+            np.testing.assert_array_equal(np.load(path, allow_pickle=False), pixels)
+
+            flags = window.flag_selec
+            flags.setCurrentIndex((flags.currentIndex() + 1) % flags.count())
+            self.assertFalse(button.isEnabled())
 
 
 if __name__ == "__main__":

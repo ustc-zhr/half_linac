@@ -4,6 +4,7 @@ import math
 import threading
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 _REPO_BOOTSTRAP_ROOT = next(
     parent for parent in Path(__file__).resolve().parents if (parent / "repo_bootstrap.py").is_file()
@@ -37,6 +38,7 @@ from PyQt5.QtWidgets import (
     QStyle,
     QTextEdit,
     QToolButton,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -275,7 +277,7 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
 
 QFrame#plotCard QComboBox, QFrame#controlCard QLineEdit, QFrame#controlCard QComboBox,
 QFrame#controlCard QPushButton, QPushButton#fullImageButton,
-QPushButton#monitorToggleButton {{
+QPushButton#monitorToggleButton, QPushButton#saveRawFrameButton {{
     padding: 0px 10px;
     min-height: 30px;
     max-height: 30px;
@@ -297,6 +299,28 @@ QComboBox QAbstractItemView {{
     color: {input_fg};
     border: 1px solid {input_border};
     selection-background-color: {button_hover_bg};
+}}
+
+QFileDialog, QMessageBox {{
+    background-color: {window_bg};
+    color: {window_fg};
+}}
+
+QFileDialog QLabel, QMessageBox QLabel {{
+    background: transparent;
+    color: {window_fg};
+}}
+
+QFileDialog QAbstractItemView, QFileDialog QLineEdit, QFileDialog QComboBox {{
+    background-color: {input_bg};
+    alternate-background-color: {panel_bg};
+    color: {input_fg};
+    selection-background-color: {input_border};
+    selection-color: {input_fg};
+}}
+
+QFileDialog QToolButton:hover, QFileDialog QToolButton:checked {{
+    background-color: {button_hover_bg};
 }}
 
 QCheckBox {{
@@ -537,6 +561,7 @@ class myWindow(QWidget, Ui_Form):
         self._image_cache_value = None
         self._image_cache_time = None
         self._image_cache_pv_name = None
+        self._displayed_raw_frame = None
         self._size_pvs = (None, None)
         self._size_pv_names = (None, None)
         self.size_pv_sigx = None
@@ -849,10 +874,17 @@ class myWindow(QWidget, Ui_Form):
         self.reset_view_button = button("Full image", self.settings_content)
         self.reset_view_button.setObjectName("fullImageButton")
         self.reset_view_button.setToolTip("Restore the full physical image extent for the selected flag.")
+        self.save_raw_frame_button = button("Save raw frame…", self.settings_content)
+        self.save_raw_frame_button.setObjectName("saveRawFrameButton")
+        self.save_raw_frame_button.setToolTip(
+            "Save the displayed frame as a full NumPy array (.npy) before flipping, "
+            "background subtraction or ROI cropping."
+        )
         toolbar = self.widget.layout().itemAt(0).widget()
         toolbar.addSeparator()
         toolbar.addWidget(self.monitor_toggle_button)
         toolbar.addWidget(self.reset_view_button)
+        toolbar.addWidget(self.save_raw_frame_button)
 
         self.comboBox_2.clear()
         self.comboBox_2.addItems(BEAM_IMAGE_COLORMAPS)
@@ -1063,6 +1095,7 @@ class myWindow(QWidget, Ui_Form):
     def _connect_signals(self):
         self.monitor_toggle_button.clicked.connect(self._toggle_monitor)
         self.reset_view_button.clicked.connect(self.reset_view)
+        self.save_raw_frame_button.clicked.connect(self._save_raw_frame)
         self.display_settings_button.clicked.connect(self._show_display_settings_dialog)
         self.log_intensity_checkbox.toggled.connect(
             self._set_log_intensity_enabled
@@ -1510,31 +1543,55 @@ class myWindow(QWidget, Ui_Form):
         self._refresh_status()
         print(f"Background sampled for {self.tmppv} and saved to {image_path}")
 
-    def _choose_background_file(self, *, save):
-        paths = self._background_paths()
-        dialog = QFileDialog(self.background_dialog or self)
+    def _choose_image_file(self, *, save_as=None):
+        raw = save_as == "raw"
+        parent = self if raw else (self.background_dialog or self)
+        dialog = QFileDialog(parent)
         dialog.setOption(QFileDialog.DontUseNativeDialog, True)
         dialog.setNameFilter("NumPy files (*.npy)")
-        if save:
-            paths["runs_dir"].mkdir(parents=True, exist_ok=True)
+        if save_as:
+            runs_dir = resolve_app_runtime_paths(APP_DIR, self.app_context)["runs_dir"]
+            runs_dir.mkdir(parents=True, exist_ok=True)
             timestamp = datetime.now().astimezone().strftime("%Y%m%d_%H%M%S")
-            dialog.setWindowTitle("Save Beam Monitor Background")
+            dialog.setWindowTitle("Save Raw Frame" if raw else "Save Beam Monitor Background")
             dialog.setAcceptMode(QFileDialog.AcceptSave)
             dialog.setDefaultSuffix("npy")
-            dialog.setDirectory(str(paths["runs_dir"]))
-            dialog.selectFile(f"{self.tmppv}_background_{timestamp}.npy")
+            dialog.setDirectory(str(runs_dir))
+            dialog.selectFile(f"{self.tmppv}_{save_as}_{timestamp}.npy")
         else:
+            paths = self._background_paths()
             dialog.setWindowTitle("Load Beam Monitor Background")
             dialog.setFileMode(QFileDialog.ExistingFile)
             initial = paths["background_image_path"]
             dialog.setDirectory(str(initial.parent if initial.parent.is_dir() else paths["latest_dir"]))
-        if dialog.exec_() != QDialog.Accepted:
-            return None
-        selected = dialog.selectedFiles()
+        selected = dialog.selectedFiles() if dialog.exec_() == QDialog.Accepted else []
+        dialog.deleteLater()
         return Path(selected[0]) if selected else None
 
+    def _save_raw_frame(self):
+        # The refresh timer can replace the displayed frame while the dialog is open.
+        frame = self._displayed_raw_frame
+        if frame is None:
+            return
+        try:
+            path = self._choose_image_file(save_as="raw")
+            if path is None:
+                return
+            if path.suffix.lower() != ".npy":
+                raise ValueError("Choose a filename ending in .npy.")
+            # Replace an existing file only after the entire frame is on disk.
+            with TemporaryDirectory(dir=path.parent) as directory:
+                staged = Path(directory) / "frame.npy"
+                np.save(staged, frame, allow_pickle=False)
+                staged.replace(path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Save Raw Frame", f"Could not save raw frame: {exc}")
+            return
+        button = self.save_raw_frame_button
+        QToolTip.showText(button.mapToGlobal(button.rect().bottomLeft()), f"Saved {path}", button)
+
     def _load_background_file(self):
-        image_path = self._choose_background_file(save=False)
+        image_path = self._choose_image_file()
         if image_path is None:
             return
         try:
@@ -1553,7 +1610,7 @@ class myWindow(QWidget, Ui_Form):
         if self.background_image is None:
             self._notify("No background is available to save.")
             return
-        image_path = self._choose_background_file(save=True)
+        image_path = self._choose_image_file(save_as="background")
         if image_path is None:
             return
         metadata = dict(self.background_metadata)
@@ -1727,6 +1784,8 @@ class myWindow(QWidget, Ui_Form):
         self.lineEdit.setToolTip("Press Enter to write exposure time to the selected flag camera.")
 
     def _draw_placeholder_plot(self, title):
+        self._displayed_raw_frame = None
+        self.save_raw_frame_button.setEnabled(False)
         palette = self._palette()
         self._clear_image_plot_state()
         self._clear_profile_stats()
@@ -2083,7 +2142,9 @@ class myWindow(QWidget, Ui_Form):
             return
 
         try:
-            data_ini = list(map(float, tmp))
+            pixels = np.asarray(tmp).ravel()
+            if pixels.dtype.kind not in "iuf":
+                raise ValueError(f"unexpected pixel type {pixels.dtype}")
         except (TypeError, ValueError) as exc:
             self._show_profile_placeholder(
                 f"{self.tmppv} / Invalid Data",
@@ -2093,8 +2154,8 @@ class myWindow(QWidget, Ui_Form):
             return
 
         expected_size = self.pixel[0] * self.pixel[1]
-        if len(data_ini) != expected_size:
-            if len(data_ini) == 0:
+        if pixels.size != expected_size:
+            if pixels.size == 0:
                 title = f"{self.tmppv} / Not In Active Usedline"
                 warning = (
                     f"Warning: {self.tmppv} has no VM image data in the active usedline. "
@@ -2104,15 +2165,14 @@ class myWindow(QWidget, Ui_Form):
                 title = f"{self.tmppv} / Invalid Data"
                 warning = (
                     f"Warning: beam profile data length mismatch for {self.tmppv}: "
-                    f"got {len(data_ini)}, expected {expected_size}."
+                    f"got {pixels.size}, expected {expected_size}."
                 )
-            status_text = "No VM data" if len(data_ini) == 0 else "Invalid shape"
+            status_text = "No VM data" if pixels.size == 0 else "Invalid shape"
             self._show_profile_placeholder(title, warning=warning, status_text=status_text)
             return
 
-        raw_data = self._apply_image_orientation(
-            np.reshape(data_ini, (self.pixel[1], self.pixel[0]))
-        )
+        frame = pixels.reshape(self.pixel[1], self.pixel[0])
+        raw_data = self._apply_image_orientation(frame.astype(float))
         self._profile_warning = None
         self._clear_profile_stats()
 
@@ -2201,6 +2261,8 @@ class myWindow(QWidget, Ui_Form):
             extent=display_extent,
             aspect="auto",
         )
+        self._displayed_raw_frame = frame
+        self.save_raw_frame_button.setEnabled(True)
         if self.show_colorbar_enabled:
             self.colorbar = self.widget.fig.colorbar(self.h)
             self.colorbar.ax.yaxis.set_tick_params(color=self._palette()["plot_text"])
