@@ -24,7 +24,7 @@ class RestoreFailure(RuntimeError):
 
 def reference_scan_counts(algorithm):
     """Return the baseline and independent verification scan counts."""
-    return (1, 1) if algorithm == 'cbo' else (2, 2)
+    return (1, 1) if algorithm in ('bo', 'cbo') else (2, 2)
 
 
 @dataclass(frozen=True)
@@ -106,6 +106,14 @@ class OptimizationConfig:
         primary = () if self.charge_constraint is None else (self.charge_constraint,)
         return primary + self.additional_charge_constraints
 
+    @property
+    def is_bo(self):
+        return self.algorithm in ('bo', 'cbo')
+
+    @property
+    def constrained_bo(self):
+        return self.is_bo and (self.other_limit is not None or bool(self.charge_constraints))
+
     def validate(self):
         if not self.variables or self.plane not in ('x', 'y'):
             raise ValueError('Select at least one solenoid and a target plane.')
@@ -126,17 +134,19 @@ class OptimizationConfig:
             raise ValueError('Allow at least five measurements and a positive time budget.')
         if self.readback_tolerance <= 0 or self.motion_timeout <= 0 or self.settle_time < 0:
             raise ValueError('Invalid motion settings.')
-        if self.algorithm not in ('rcds', 'bo', 'cbo'):
-            raise ValueError('Optimization algorithm must be RCDS or BO (including Constrained BO).')
-        if self.algorithm == 'cbo':
+        if self.algorithm != 'rcds' and not self.is_bo:
+            raise ValueError('Optimization algorithm must be RCDS or BO.')
+        if self.algorithm == 'cbo' and self.charge_constraint is None:
+            raise ValueError('Legacy Constrained BO requires a charge constraint.')
+        if self.charge_constraints:
+            if not self.is_bo:
+                raise ValueError('Charge constraints are only available with BO.')
             if self.charge_constraint is None:
-                raise ValueError('Constrained BO requires a charge constraint.')
+                raise ValueError('Select a primary charge monitor before adding another.')
             for constraint in self.charge_constraints:
                 constraint.validate()
             if len({c.element_id for c in self.charge_constraints}) != len(self.charge_constraints):
                 raise ValueError('Charge monitors must be unique.')
-        elif self.charge_constraints:
-            raise ValueError('Charge constraints are only available with Constrained BO.')
         if self.bo_acquisition not in ('ei', 'lcb'):
             raise ValueError('BO acquisition must be EI or LCB.')
         if self.bo_kappa < 0:
@@ -153,10 +163,10 @@ class OptimizationConfig:
             raise ValueError('BO initial samples must be an integer.')
         if int(self.bo_random_seed) != self.bo_random_seed or self.bo_random_seed < 0:
             raise ValueError('BO random seed must be a non-negative integer.')
-        if self.algorithm in ('bo', 'cbo'):
+        if self.is_bo:
             initial_samples = self.effective_bo_initial_samples()
             search_budget = self.max_measurements - sum(reference_scan_counts(self.algorithm))
-            maximum = search_budget + (1 if self.algorithm == 'cbo' else 0)
+            maximum = search_budget + 1  # The baseline seeds the initial design.
             if initial_samples < 3 or initial_samples > maximum:
                 raise ValueError(
                     f'BO initial samples must be between 3 and the search budget design size ({maximum}).'
@@ -167,8 +177,8 @@ class OptimizationConfig:
                 if self.bo_initial_samples is None else int(self.bo_initial_samples))
 
     def optimizer_settings(self):
-        if self.algorithm in ('bo', 'cbo'):
-            acquisition = ('constrained expected improvement' if self.algorithm == 'cbo'
+        if self.is_bo:
+            acquisition = ('constrained expected improvement' if self.constrained_bo
                            else ('lower confidence bound'
                                  if self.bo_acquisition == 'lcb' else 'expected improvement'))
             settings = {
@@ -178,7 +188,7 @@ class OptimizationConfig:
                 'initial_samples': self.effective_bo_initial_samples(),
                 'random_seed': int(self.bo_random_seed),
             }
-            if self.algorithm == 'cbo' or self.bo_acquisition == 'ei':
+            if self.constrained_bo or self.bo_acquisition == 'ei':
                 settings['exploration'] = self.bo_exploration
             else:
                 settings['kappa'] = self.bo_kappa
@@ -252,7 +262,10 @@ def charge_measurement(result, element_id='ICT01', *, primary=True):
         raise ValueError(f'{element_id} charge is not finite and positive.') from exc
     if not math.isfinite(value) or value <= 0:
         raise ValueError(f'{element_id} charge is not finite and positive.')
+    if summary.get('element_id', element_id) != element_id:
+        raise ValueError(f'{element_id} charge summary belongs to another monitor.')
     summary = deepcopy(summary)
+    summary['element_id'] = element_id
     summary['value'] = value
     return value, summary
 
@@ -293,18 +306,8 @@ class OptimizationSession:
                     initial_step=config.rcds_initial_step,
                     noise=config.rcds_noise,
                 )
-            elif config.algorithm == 'bo':
-                from half_linac.src.apps.emit_measure.algorithms.emittance_bo import optimize_currents
-                optimizer = lambda evaluate, low, high, initial, budget: optimize_currents(
-                    evaluate, low, high, initial, budget,
-                    initial_samples=config.effective_bo_initial_samples(),
-                    exploration=config.bo_exploration,
-                    random_seed=int(config.bo_random_seed),
-                    acquisition=config.bo_acquisition,
-                    kappa=config.bo_kappa,
-                )
             else:
-                from half_linac.src.apps.emit_measure.algorithms.emittance_constrained_bo import optimize_currents
+                from half_linac.src.apps.emit_measure.algorithms.emittance_bo import optimize_currents
 
                 def optimizer(evaluate, low, high, initial, budget, **kwargs):
                     # A baseline retry uses one scan. The valid baseline still seeds the design.
@@ -313,6 +316,8 @@ class OptimizationSession:
                     return optimize_currents(
                         evaluate, low, high, initial, budget,
                         initial_samples=initial_samples,
+                        acquisition='ei' if config.constrained_bo else config.bo_acquisition,
+                        kappa=config.bo_kappa,
                         exploration=config.bo_exploration,
                         random_seed=int(config.bo_random_seed),
                         **kwargs,
@@ -419,7 +424,7 @@ class OptimizationSession:
                     required_planes=required_planes,
                 )
                 charges = {}
-                if self.config.algorithm == 'cbo':
+                if self.config.charge_constraint is not None:
                     charge, summary = charge_measurement(result, self.config.charge_constraint.element_id)
                     charges.update(charge=charge, charge_summary=summary)
                     if self.config.additional_charge_constraints:
@@ -514,7 +519,7 @@ class OptimizationSession:
             baseline_count, verify_count = reference_scan_counts(self.config.algorithm)
             baseline = [self.acquire(self.initial, 'Baseline', reserve=verify_count)
                         for _ in range(baseline_count)]
-            if self.config.algorithm == 'cbo':
+            if self.config.charge_constraint is not None:
                 self._set_charge_limits(baseline[0])
             if not all(r['feasible'] for r in baseline):
                 details = [
@@ -536,6 +541,14 @@ class OptimizationSession:
                     for plane in self.baseline
                 }
 
+            def constraint_values(record):
+                values = []
+                if self.config.other_limit is not None:
+                    other_plane = 'y' if self.config.plane == 'x' else 'x'
+                    values.append(record['values'][other_plane])
+                values.extend(self._charge_summary(record, name)['value'] for name in self.charge_limits)
+                return tuple(values)
+
             def evaluate(current):
                 current = self.config.point(current)
                 r = self.acquire(current, 'Search', reserve=verify_count)
@@ -544,13 +557,8 @@ class OptimizationSession:
                     self.best = r
                 self.save()
                 normalized = value / (value + self.baseline[self.config.plane])
-                if self.config.algorithm == 'cbo':
-                    other_plane = 'y' if self.config.plane == 'x' else 'x'
-                    constraints = (() if self.config.other_limit is None
-                                   else (r['values'][other_plane],))
-                    return normalized, constraints + tuple(
-                        self._charge_summary(r, element_id)['value'] for element_id in self.charge_limits
-                    )
+                if self.config.constrained_bo:
+                    return normalized, constraint_values(r)
                 return normalized if r['feasible'] else 2.0
 
             try:
@@ -559,21 +567,15 @@ class OptimizationSession:
                     tuple(v.high for v in self.config.variables), self.initial,
                     self.config.max_measurements - len(self.records) - verify_count,
                 )
-                if self.config.algorithm == 'cbo':
-                    other_plane = 'y' if self.config.plane == 'x' else 'x'
-                    constraint_bounds = (() if self.config.other_limit is None
-                                         else ((None, self.config.other_limit),))
-                    seed_constraints = (() if self.config.other_limit is None
-                                        else (self.baseline[other_plane],))
+                if self.config.is_bo:
+                    bounds = []
+                    if self.config.other_limit is not None:
+                        bounds.append((None, self.config.other_limit))
+                    bounds.extend((limit['minimum'], None) for limit in self.charge_limits.values())
                     self.optimizer(
                         *optimizer_args,
-                        constraint_bounds=constraint_bounds + tuple(
-                            (limit['minimum'], None) for limit in self.charge_limits.values()
-                        ),
-                        seed_observations=((self.initial, 0.5,
-                                            seed_constraints + tuple(
-                                                limit['baseline'] for limit in self.charge_limits.values()
-                                            )),),
+                        constraint_bounds=tuple(bounds),
+                        seed_observations=((self.initial, 0.5, constraint_values(baseline[0])),),
                     )
                 else:
                     self.optimizer(*optimizer_args)

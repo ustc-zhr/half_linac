@@ -148,7 +148,8 @@ def main():
              for case in args.cases for noise in args.noise_levels
              for seed in range(args.seed_start,args.seed_start+seeds) for method in args.methods]
     source_dir = ROOT/'src/apps/emit_measure/algorithms/multipoint_bax'
-    sources = [Path(__file__),*source_dir.glob('*.py'),source_dir.parent/'emittance_bo.py',ROOT/'src/shared/beam_matrix.py']
+    sources = [Path(__file__),*source_dir.glob('*.py'),source_dir.parent/'emittance_bo.py',
+               source_dir.parent/'emittance_constrained_bo.py',ROOT/'src/shared/beam_matrix.py']
     import numpy,scipy
     metadata = dict(profile=args.profile,config=config,seeds=seeds,cases=args.cases,methods=args.methods,target=args.target,
         noise_levels=args.noise_levels,jobs=args.jobs,seed_start=args.seed_start,

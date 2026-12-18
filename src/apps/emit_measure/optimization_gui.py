@@ -618,10 +618,8 @@ class OptimizationDialog(QDialog):
         self.algorithm = QComboBox(self.settings)
         self.algorithm.addItem('RCDS', 'rcds')
         self.algorithm.addItem('BO', 'bo')
-        self.algorithm.addItem('Constrained BO', 'cbo')
         self.algorithm.setToolTip(
-            'RCDS is the default local search. BO uses expected improvement. '
-            'Constrained BO models ICT01 charge, with optional ICT2 and other-plane limits.')
+            'RCDS performs a local search. BO uses constrained EI when any limit is enabled.')
         self.other_limit_enabled = QCheckBox('Limit other plane', self.settings)
         self.other_limit_enabled.setChecked(True)
         self.other_limit_enabled.setToolTip(
@@ -751,6 +749,9 @@ class OptimizationDialog(QDialog):
             bo_layout.addWidget(control, 1, column)
             bo_layout.setColumnStretch(column, 1)
 
+        self.constrained_ei = QLabel('Constrained EI', self.bo_settings)
+        self.constrained_ei.setToolTip('EI weighted by the probability of satisfying all enabled limits.')
+        bo_layout.addWidget(self.constrained_ei, 1, 1)
         bo_layout.addWidget(self.bo_exploration_label, 2, 0, 1, 2)
         bo_layout.addWidget(self.bo_exploration, 3, 0, 1, 2)
         bo_layout.addWidget(self.bo_kappa_label, 2, 0, 1, 2)
@@ -782,18 +783,16 @@ class OptimizationDialog(QDialog):
         charge_layout.setHorizontalSpacing(14)
         charge_monitor_label = QLabel('Charge monitor', self.charge_settings)
         charge_monitor_label.setProperty('role', 'caption')
-        self.charge_monitor = QLabel('ICT01', self.charge_settings)
-        self.charge_monitor.setFixedHeight(32)
+        self.ict1_enabled = QCheckBox('ICT1', self.charge_settings)
+        self.ict1_enabled.setFixedHeight(32)
         self.ict2_enabled = QCheckBox('ICT2', self.charge_settings)
         self.ict2_enabled.setFixedHeight(32)
-        self.ict2_enabled.setToolTip('Also require ICT2 to meet its charge limit.')
         self.ict1_limit = ChargeLimitControl(parent=self.charge_settings)
         self.ict2_limit = ChargeLimitControl(ICT2_ELEMENT_ID, self.charge_settings)
-        self.ict2_limit.setEnabled(False)
         limit_label = QLabel('Charge limit', self.charge_settings)
         limit_label.setProperty('role', 'caption')
         charge_layout.addWidget(charge_monitor_label, 0, 0)
-        charge_layout.addWidget(self.charge_monitor, 1, 0)
+        charge_layout.addWidget(self.ict1_enabled, 1, 0)
         charge_layout.addWidget(limit_label, 0, 1)
         charge_layout.addWidget(self.ict1_limit, 1, 1)
         charge_layout.addWidget(self.ict2_enabled, 2, 0)
@@ -949,10 +948,11 @@ class OptimizationDialog(QDialog):
         self.bo_exploration.valueChanged.connect(self.settings_changed)
         self.bo_seed.valueChanged.connect(self.settings_changed)
         self.bo_acquisition.currentIndexChanged.connect(self.bo_acquisition_changed)
-        self.ict1_limit.changed.connect(self.settings_changed)
-        self.ict2_enabled.toggled.connect(self.ict2_limit.setEnabled)
-        self.ict2_enabled.toggled.connect(self.ict2_settings_changed)
-        self.ict2_limit.changed.connect(self.ict2_settings_changed)
+        for enabled, limit in ((self.ict1_enabled, self.ict1_limit), (self.ict2_enabled, self.ict2_limit)):
+            limit.setEnabled(enabled.isChecked())
+            enabled.toggled.connect(limit.setEnabled)
+            enabled.toggled.connect(self.charge_settings_changed)
+            limit.changed.connect(self.charge_settings_changed)
         self.bo_kappa.valueChanged.connect(self.settings_changed)
         self.advanced_button.toggled.connect(self.advanced_changed)
         self._bo_initial_samples_custom = False
@@ -968,7 +968,7 @@ class OptimizationDialog(QDialog):
         from .infobax_page import InfoBAXPage
         from .multipoint_page import MultipointPage
         self.tabs.addTab(conventional, "Conventional")
-        self.tabs.setTabToolTip(0, "RCDS, BO and Constrained BO")
+        self.tabs.setTabToolTip(0, "RCDS and BO with optional constraints")
         self.infobax_page = InfoBAXPage(self)
         self.tabs.addTab(self.infobax_page, "InfoBAX")
         self.multipoint_page = MultipointPage(self)
@@ -1259,7 +1259,8 @@ class OptimizationDialog(QDialog):
             self.session.confirmed = False
             self.status.setText('Settings changed. Run optimization again before applying a best point. Restore Initial remains available.')
 
-    def ict2_settings_changed(self, *_args):
+    def charge_settings_changed(self, *_args):
+        self.update_bo_acquisition_settings()
         self.invalidate_conventional_result()
         self.update_buttons()
 
@@ -1271,11 +1272,12 @@ class OptimizationDialog(QDialog):
         self.other_limit.setEnabled(enabled)
         self.other_limit.setPlaceholderText(
             'Required' if enabled else 'Not limited')
+        self.update_bo_acquisition_settings()
         self.settings_changed()
 
     def update_algorithm_settings(self):
-        is_bo = self.algorithm.currentData() in ('bo', 'cbo')
-        show_charge = self.algorithm.currentData() == 'cbo' and not (self.info_active() or self.multipoint_active())
+        is_bo = self.algorithm.currentData() == 'bo'
+        show_charge = is_bo and not (self.info_active() or self.multipoint_active())
         self.rcds_settings.setVisible(not is_bo)
         self.bo_settings.setVisible(is_bo)
         self.charge_settings.setVisible(show_charge)
@@ -1283,9 +1285,9 @@ class OptimizationDialog(QDialog):
         self.bo_advanced.setVisible(is_bo and self.advanced_button.isChecked())
         self.update_bo_acquisition_settings()
         if show_charge:
-            QTimer.singleShot(0, self.reveal_cbo_constraints)
+            QTimer.singleShot(0, self.reveal_bo_constraints)
 
-    def reveal_cbo_constraints(self):
+    def reveal_bo_constraints(self):
         if self.charge_settings.isVisible():
             self.scroll_area.ensureWidgetVisible(self.other_limit_enabled, 0, 24)
             self.scroll_area.ensureWidgetVisible(self.charge_settings, 0, 8)
@@ -1294,13 +1296,19 @@ class OptimizationDialog(QDialog):
         self.update_bo_acquisition_settings()
         self.settings_changed()
 
+    def bo_has_constraints(self):
+        return self.algorithm.currentData() == 'bo' and any(
+            field.isChecked() for field in (self.other_limit_enabled, self.ict1_enabled, self.ict2_enabled)
+        )
+
     def update_bo_acquisition_settings(self):
-        algorithm = self.algorithm.currentData()
-        ordinary_bo = algorithm == 'bo'
-        use_lcb = ordinary_bo and self.bo_acquisition.currentData() == 'lcb'
-        self.bo_acquisition_label.setVisible(ordinary_bo)
-        self.bo_acquisition.setVisible(ordinary_bo)
-        show_exploration = algorithm == 'cbo' or (ordinary_bo and not use_lcb)
+        is_bo = self.algorithm.currentData() == 'bo'
+        constrained = self.bo_has_constraints()
+        use_lcb = is_bo and not constrained and self.bo_acquisition.currentData() == 'lcb'
+        self.bo_acquisition_label.setVisible(is_bo)
+        self.bo_acquisition.setVisible(is_bo and not constrained)
+        self.constrained_ei.setVisible(constrained)
+        show_exploration = is_bo and not use_lcb
         self.bo_exploration_label.setVisible(show_exploration)
         self.bo_exploration.setVisible(show_exploration)
         self.bo_kappa_label.setVisible(use_lcb)
@@ -1308,7 +1316,7 @@ class OptimizationDialog(QDialog):
 
     def advanced_changed(self, checked):
         self.advanced_button.setArrowType(Qt.DownArrow if checked else Qt.RightArrow)
-        self.bo_advanced.setVisible(bool(checked) and self.algorithm.currentData() in ('bo', 'cbo'))
+        self.bo_advanced.setVisible(bool(checked) and self.algorithm.currentData() == 'bo')
 
     def bo_initial_samples_changed(self, *_args):
         self._bo_initial_samples_custom = True
@@ -1345,16 +1353,14 @@ class OptimizationDialog(QDialog):
         algorithm = self.algorithm.currentData()
         baseline, verify = reference_scan_counts(algorithm)
         search = max(0, self.count.value() - baseline - verify)
-        maximum = search + (1 if algorithm == 'cbo' else 0)
+        maximum = search + 1
         self.bo_initial_samples.setToolTip(
-            f'Includes the current machine point. Maximum for this budget is {maximum}.')
+            f'Includes the baseline. Maximum for this budget is {maximum}.')
         bo_note = (f' · {self.bo_initial_samples.value()} initial samples'
-                   if algorithm in ('bo', 'cbo') else '')
+                   if algorithm == 'bo' else '')
         invalid_note = (' Initial samples exceed the search budget.'
-                        if algorithm in ('bo', 'cbo') and self.bo_initial_samples.value() > maximum else '')
-        algorithm_name = {
-            'bo': 'Bayesian Optimization', 'cbo': 'Constrained Bayesian Optimization',
-        }.get(algorithm, 'RCDS')
+                        if algorithm == 'bo' and self.bo_initial_samples.value() > maximum else '')
+        algorithm_name = 'Bayesian Optimization' if algorithm == 'bo' else 'RCDS'
         self.budget_note.setText(f'{n} selected · {algorithm_name}{bo_note} · '
                                 f'{baseline} baseline + {search} search scans + {verify} verification.'
                                 + invalid_note
@@ -1569,25 +1575,25 @@ class OptimizationDialog(QDialog):
                         f'Enter a positive Other-plane limit (mm·mrad) for the {other_plane} plane '
                         'or disable the other-plane constraint before starting optimization.'
                     ) from None
-            charge_constraint = (self.ict1_limit.constraint()
-                                 if self.algorithm.currentData() == 'cbo' else None)
-            additional_constraints = ()
-            if charge_constraint is not None and self.ict2_enabled.isChecked():
-                additional_constraints = (self.ict2_limit.constraint(),)
+            charges = ()
+            if self.algorithm.currentData() == 'bo':
+                charges = tuple(limit.constraint() for enabled, limit in (
+                    (self.ict1_enabled, self.ict1_limit), (self.ict2_enabled, self.ict2_limit)
+                ) if enabled.isChecked())
             config = OptimizationConfig(
                 self.selected_variables(), self.plane.currentData(), other_limit,
                 self.count.value(), self.minutes.value(), settle_time=self.solenoid_settle.value(),
                 algorithm=self.algorithm.currentData(), rcds_initial_step=self.rcds_step.value(),
                 rcds_noise=self.rcds_noise.value(),
                 bo_initial_samples=self.bo_initial_samples.value(),
-                bo_acquisition=self.bo_acquisition.currentData(),
+                bo_acquisition='ei' if self.bo_has_constraints() else self.bo_acquisition.currentData(),
                 bo_exploration=self.bo_exploration.value(), bo_kappa=self.bo_kappa.value(),
                 bo_random_seed=self.bo_seed.value(),
-                charge_constraint=charge_constraint,
-                additional_charge_constraints=additional_constraints)
+                charge_constraint=charges[0] if charges else None,
+                additional_charge_constraints=charges[1:])
             config.validate()
             self.paras = self.host.optimization_parameters(config.variables, defer_io=True)
-            if charge_constraint is not None:
+            if charges:
                 backend = self.host.app_context.control_backend.name
                 ct_context = load_app_context(
                     'ct_monitor', machine_id=self.host.machine_profile.machine.id,

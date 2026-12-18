@@ -1,15 +1,28 @@
-"""Small constrained Bayesian-optimization adapter for emittance scans."""
+"""Shared Gaussian-process search for emittance BO with optional output constraints."""
 from __future__ import annotations
 
 
 def optimize_currents(evaluate, low, high, initial, max_evaluations, *,
                       constraint_bounds, initial_samples=None, exploration=0.01,
                       random_seed=0, seed_observations=()):
-    """Minimize a scalar objective subject to modeled output constraints.
+    """Compatibility entry point for callers that require modeled constraints."""
+    bounds = tuple(constraint_bounds)
+    if not bounds:
+        raise ValueError('Constrained BO requires at least one output constraint.')
+    return optimize_bo(evaluate, low, high, initial, max_evaluations,
+                       constraint_bounds=bounds, initial_samples=initial_samples,
+                       exploration=exploration, random_seed=random_seed,
+                       seed_observations=seed_observations)
 
-    ``evaluate(point)`` returns ``(objective, constraint_values)``. Constraint
-    bounds use ``(lower, upper)`` pairs with ``None`` for an open side. Seed
-    observations train the models but do not consume the evaluation budget.
+
+def optimize_bo(evaluate, low, high, initial, max_evaluations, *,
+                initial_samples=None, acquisition='ei', exploration=0.01,
+                kappa=2.0, random_seed=0, constraint_bounds=(), seed_observations=()):
+    """Minimize a scalar objective with EI, LCB, or feasibility-weighted EI.
+
+    With bounds, evaluate returns (objective, constraint_values) instead of a
+    scalar. Seed triples (point, objective, constraint_values) train the models
+    without spending evaluations. Use an empty tuple for unconstrained values.
     """
     import warnings
 
@@ -27,8 +40,6 @@ def optimize_currents(evaluate, low, high, initial, max_evaluations, *,
     if np.any(high <= low) or np.any(initial < low) or np.any(initial > high):
         raise ValueError('Every initial value must lie inside its increasing bounds.')
     bounds = tuple(tuple(value) for value in constraint_bounds)
-    if not bounds:
-        raise ValueError('Constrained BO requires at least one output constraint.')
     for lower, upper in bounds:
         if lower is not None and not np.isfinite(float(lower)):
             raise ValueError('Constraint bounds must be finite or None.')
@@ -43,14 +54,24 @@ def optimize_currents(evaluate, low, high, initial, max_evaluations, *,
     dimension = low.size
     width = high - low
     initial_count = max(3, 2 * dimension + 1) if initial_samples is None else int(initial_samples)
-    if initial_count < 3 or initial_count > budget + 1:
-        raise ValueError('CBO initial samples must fit the seed plus evaluation budget.')
+    seed_observations = tuple(seed_observations)
+    # The legacy constrained adapter permits a design of budget + 1 even
+    # without a seed. The actual number of evaluations is capped below.
+    design_limit = budget + (1 if bounds else len(seed_observations))
+    if initial_count < 3 or initial_count > design_limit:
+        raise ValueError('BO initial samples must fit the seeds plus evaluation budget.')
+    acquisition = str(acquisition).strip().lower()
+    if acquisition not in ('ei', 'lcb') or (bounds and acquisition != 'ei'):
+        raise ValueError('Use EI with constraints, or EI or LCB without constraints.')
+    kappa = float(kappa)
+    if not np.isfinite(kappa) or kappa < 0:
+        raise ValueError('BO LCB kappa must be finite and non-negative.')
     exploration = float(exploration)
     if not np.isfinite(exploration) or exploration < 0:
-        raise ValueError('CBO exploration must be finite and non-negative.')
+        raise ValueError('BO exploration must be finite and non-negative.')
     random_seed = int(random_seed)
     if random_seed < 0:
-        raise ValueError('CBO random seed must be non-negative.')
+        raise ValueError('BO random seed must be non-negative.')
 
     def normalized(physical):
         return np.clip((np.asarray(physical, dtype=float) - low) / width, 0.0, 1.0)
@@ -60,18 +81,18 @@ def optimize_currents(evaluate, low, high, initial, max_evaluations, *,
 
     def parse_output(output):
         if not isinstance(output, (tuple, list)) or len(output) != 2:
-            raise ValueError('CBO evaluation must return (objective, constraint_values).')
+            raise ValueError('BO evaluation must return (objective, constraint_values).')
         objective = float(output[0])
         constraints = np.asarray(output[1], dtype=float).reshape(-1)
         if not np.isfinite(objective) or constraints.size != len(bounds) or not np.all(np.isfinite(constraints)):
-            raise ValueError('CBO received non-finite or incorrectly shaped outputs.')
+            raise ValueError('BO received non-finite or incorrectly shaped outputs.')
         return objective, constraints
 
     points, objectives, constraints = [], [], []
     for point, objective, constraint_values in seed_observations:
         point = np.asarray(point, dtype=float)
-        if point.shape != low.shape or np.any(point < low) or np.any(point > high):
-            raise ValueError('CBO seed observation is outside optimization bounds.')
+        if point.shape != low.shape or not np.all(np.isfinite(point)) or np.any(point < low) or np.any(point > high):
+            raise ValueError('BO seed observation is outside optimization bounds.')
         objective, constraint_values = parse_output((objective, constraint_values))
         points.append(normalized(point))
         objectives.append(objective)
@@ -81,9 +102,8 @@ def optimize_currents(evaluate, low, high, initial, max_evaluations, *,
 
     def sample(point):
         nonlocal evaluations
-        objective, constraint_values = parse_output(
-            evaluate(tuple(float(value) for value in physical(point)))
-        )
+        output = evaluate(tuple(float(value) for value in physical(point)))
+        objective, constraint_values = parse_output(output if bounds else (output, ()))
         points.append(np.clip(np.asarray(point, dtype=float), 0.0, 1.0))
         objectives.append(objective)
         constraints.append(constraint_values)
@@ -149,17 +169,20 @@ def optimize_currents(evaluate, low, high, initial, max_evaluations, *,
                 probability *= norm.cdf((float(upper) - mean) / sigma)
 
         feasible = feasible_mask(c)
-        if np.any(feasible):
+        if not np.any(feasible):
+            score = probability
+        elif acquisition == 'lcb':
+            mean, sigma = objective_model.predict(candidates, return_std=True)
+            score = kappa * sigma - mean
+        else:
             mean, sigma = objective_model.predict(candidates, return_std=True)
             best = np.min(y[feasible])
             improvement = best - mean - exploration
             z = np.divide(improvement, sigma, out=np.zeros_like(improvement), where=sigma > 1e-12)
             expected_improvement = improvement * norm.cdf(z) + sigma * norm.pdf(z)
             expected_improvement[sigma <= 1e-12] = 0.0
-            acquisition = expected_improvement * probability
-        else:
-            acquisition = probability
+            score = expected_improvement * probability
 
         separation = np.min(np.linalg.norm(candidates[:, None, :] - x[None, :, :], axis=2), axis=1)
-        acquisition[separation < 1e-6] = -np.inf
-        sample(candidates[int(np.argmax(acquisition))])
+        score[separation < 1e-6] = -np.inf
+        sample(candidates[int(np.argmax(score))])

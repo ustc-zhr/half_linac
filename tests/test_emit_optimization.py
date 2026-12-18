@@ -130,6 +130,63 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(len(session.records), 2)
         self.assertIn('Y measurement reconstruction', session.summary['error'])
 
+    def test_bo_other_plane_only_models_limit_without_penalty(self):
+        self.config = single_config('SS01', 1, 9, 'x', 3, algorithm='bo')
+        outputs = []
+
+        def optimizer(fn, low, high, initial, budget, **kwargs):
+            self.assertEqual(budget, 18)
+            self.assertEqual(kwargs['constraint_bounds'], ((None, 3),))
+            self.assertEqual(kwargs['seed_observations'], (((5.,), .5, (2.,)),))
+            outputs.extend([fn(3.), fn(4.)])
+
+        session = self.session(optimizer=optimizer, measure=lambda *_: result(
+            (self.device.value - 3)**2 + 1, 4 if self.device.value == 3 else 2))
+        self.assertEqual(session.run()['status'], 'complete')
+        self.assertEqual(outputs, [(1/6, (4.,)), (2/7, (2.,))])
+        self.assertEqual(session.best['point'], (4.,))
+        self.assertEqual(session.summary['optimizer']['acquisition'], 'constrained expected improvement')
+        self.assertTrue(session.confirmed)
+        self.assertFalse(session.charge_limits)
+
+    def test_bo_ict2_only_verifies_the_selected_monitor(self):
+        self.config = single_config('SS01', 1, 9, 'x', None, algorithm='bo',
+                                    charge_constraint=ChargeConstraint(element_id='ICT02', minimum_nc=.41))
+        charges = iter((.42, .43, .40))
+        session = self.session(measure=lambda *_: charged_result(self.device.value, charge=next(charges)),
+                               optimizer=lambda fn, *args, **kwargs: fn(3.))
+        self.assertEqual(session.run()['status'], 'complete')
+        self.assertEqual(list(session.charge_limits), ['ICT02'])
+        self.assertEqual(session.records[-1]['charge_summary']['element_id'], 'ICT02')
+        self.assertEqual(session.records[-1]['constraint_failures'], ['charge_limit'])
+        self.assertFalse(session.confirmed)
+        self.assertEqual(self.device.restores, [5.])
+
+    def test_bo_ict2_only_rejects_an_ict1_summary(self):
+        self.config = single_config('SS01', 1, 9, 'x', None, algorithm='bo',
+                                    charge_constraint=ChargeConstraint(element_id='ICT02'))
+        wrong_monitor = charged_result(3.)
+        wrong_monitor['charge_summary']['element_id'] = 'ICT01'
+        optimizer = unittest.mock.Mock()
+        session = self.session(measure=lambda *_: wrong_monitor, optimizer=optimizer)
+        self.assertEqual(session.run()['status'], 'failed')
+        self.assertIn('ICT02', session.summary['error'])
+        optimizer.assert_not_called()
+        self.assertEqual(self.device.restores, [5.])
+
+    def test_bo_reuses_baseline_for_ei_and_lcb(self):
+        for acquisition in ('ei', 'lcb'):
+            with self.subTest(acquisition=acquisition):
+                config = single_config('SS01', 1, 9, 'x', None, algorithm='bo',
+                                       bo_acquisition=acquisition, max_measurements=6)
+                session = OptimizationSession(config, self.device, lambda *_: result(self.device.value),
+                                              Path(self.temp.name) / acquisition)
+                self.assertEqual(session.run()['status'], 'complete')
+                self.assertEqual([r['stage'] for r in session.records],
+                                 ['Baseline'] + ['Search'] * 4 + ['Verify best'])
+                self.assertNotIn((5.,), [r['point'] for r in session.records[1:-1]])
+                self.assertEqual(session.records[-1]['point'], session.best['point'])
+
     def test_constrained_bo_models_charge_and_other_plane_without_penalty(self):
         config = single_config(
             'SS01', 1, 9, 'x', 3, algorithm='cbo', bo_initial_samples=3,
@@ -428,21 +485,21 @@ class SessionTests(unittest.TestCase):
     def test_algorithm_validation_and_archive_metadata(self):
         with self.assertRaisesRegex(ValueError, 'RCDS or BO'):
             single_config('SS01', 1, 9, 'x', 3, algorithm='unknown').validate()
-        config = single_config('SS01', 1, 9, 'x', 3, algorithm='bo',
+        config = single_config('SS01', 1, 9, 'x', None, algorithm='bo',
                                bo_initial_samples=4, bo_exploration=.05, bo_random_seed=7)
         session = OptimizationSession(
             config, self.device, lambda *_: result(1), Path(self.temp.name) / 'bo-run',
-            optimizer=lambda fn, low, high, initial, budget: fn(initial),
+            optimizer=lambda fn, low, high, initial, budget, **kwargs: fn(3.),
         )
         session.run()
         self.assertEqual([r['stage'] for r in session.records],
-                         ['Baseline', 'Baseline', 'Search', 'Verify best', 'Verify best'])
+                         ['Baseline', 'Search', 'Verify best'])
         self.assertEqual(session.summary['optimizer']['name'], 'bo')
         self.assertEqual(session.summary['optimizer']['acquisition'], 'expected improvement')
         self.assertEqual(session.summary['optimizer']['initial_samples'], 4)
         self.assertEqual(session.summary['optimizer']['exploration'], .05)
         self.assertEqual(session.summary['optimizer']['random_seed'], 7)
-        lcb = single_config('SS01', 1, 9, 'x', 3, algorithm='bo',
+        lcb = single_config('SS01', 1, 9, 'x', None, algorithm='bo',
                             bo_acquisition='lcb', bo_kappa=2.5).optimizer_settings()
         self.assertEqual(lcb['acquisition'], 'lower confidence bound')
         self.assertEqual(lcb['kappa'], 2.5)
@@ -454,10 +511,10 @@ class SessionTests(unittest.TestCase):
                           charge_constraint=ChargeConstraint()).validate()
 
     def test_algorithm_parameter_validation_and_dynamic_bo_default(self):
-        config = single_config('SS01', 1, 9, 'x', 3, algorithm='bo')
+        config = single_config('SS01', 1, 9, 'x', None, algorithm='bo')
         self.assertEqual(config.effective_bo_initial_samples(), 3)
         with self.assertRaisesRegex(ValueError, 'search budget'):
-            single_config('SS01', 1, 9, 'x', 3, max_measurements=6,
+            single_config('SS01', 1, 9, 'x', 3, max_measurements=6, bo_initial_samples=6,
                           algorithm='bo').validate()
         with self.assertRaisesRegex(ValueError, 'initial step'):
             single_config('SS01', 1, 9, 'x', 3, rcds_initial_step=0).validate()

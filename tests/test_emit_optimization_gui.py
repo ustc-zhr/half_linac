@@ -299,6 +299,7 @@ class DialogTests(unittest.TestCase):
         self.host.lineEdit_24.setText('8')
         self.dialog.solenoid_settle.setValue(6.5)
         self.dialog.algorithm.setCurrentIndex(self.dialog.algorithm.findData('bo'))
+        self.dialog.other_limit_enabled.setChecked(False)
         self.dialog.bo_initial_samples.setValue(4)
         self.dialog.bo_acquisition.setCurrentIndex(self.dialog.bo_acquisition.findData('lcb'))
         self.dialog.bo_kappa.setValue(1.75)
@@ -353,6 +354,9 @@ class DialogTests(unittest.TestCase):
         self.assertTrue(self.dialog.rcds_settings.isHidden())
         self.assertFalse(self.dialog.bo_settings.isHidden())
         self.assertEqual(self.dialog.bo_initial_samples.value(), 3)
+        self.assertEqual(self.dialog.algorithm.count(), 2)
+        self.assertTrue(self.dialog.constrained_ei.isVisible())
+        self.dialog.other_limit_enabled.setChecked(False)
         self.dialog.advanced_button.setChecked(True)
         self.assertFalse(self.dialog.bo_acquisition.isHidden())
         self.assertFalse(self.dialog.bo_exploration.isHidden())
@@ -360,11 +364,15 @@ class DialogTests(unittest.TestCase):
         self.dialog.bo_acquisition.setCurrentIndex(self.dialog.bo_acquisition.findData('lcb'))
         self.assertTrue(self.dialog.bo_exploration.isHidden())
         self.assertFalse(self.dialog.bo_kappa.isHidden())
-        self.dialog.algorithm.setCurrentIndex(self.dialog.algorithm.findData('cbo'))
+        self.dialog.ict2_enabled.setChecked(True)
         self.assertIn('1 baseline + 18 search scans + 1 verification', self.dialog.budget_note.text())
         self.assertTrue(self.dialog.bo_acquisition.isHidden())
         self.assertFalse(self.dialog.bo_exploration.isHidden())
         self.assertFalse(self.dialog.bo_advanced.isHidden())
+        self.assertTrue(self.dialog.constrained_ei.isVisible())
+        self.dialog.ict2_enabled.setChecked(False)
+        self.assertEqual(self.dialog.bo_acquisition.currentData(), 'lcb')
+        self.assertTrue(self.dialog.bo_kappa.isVisible())
         self.dialog.bo_initial_samples.setValue(8)
         self.dialog.variables.item(0, 0).setCheckState(Qt.Unchecked)
         self.assertEqual(self.dialog.bo_initial_samples.value(), 8)
@@ -379,7 +387,8 @@ class DialogTests(unittest.TestCase):
     def test_switching_back_to_constrained_bo_reveals_both_constraints(self):
         dialog = self.dialog
         dialog.resize(800, 720)
-        dialog.algorithm.setCurrentIndex(dialog.algorithm.findData('cbo'))
+        dialog.algorithm.setCurrentIndex(dialog.algorithm.findData('bo'))
+        dialog.ict1_enabled.setChecked(True)
         dialog.other_limit.setText('3.5')
         dialog.ict1_limit.mode.setCurrentIndex(dialog.ict1_limit.mode.findData('retention'))
         dialog.ict1_limit.retention.setValue(93.)
@@ -403,7 +412,10 @@ class DialogTests(unittest.TestCase):
         from half_linac.src.apps.emit_measure.optimization import OptimizationVariable
         ctx = load_app_context('emit_measure', machine_id='half', control_backend='real')
         self.host.app_context, self.host.machine_profile, self.host.machine_type = ctx, ctx.profile, 'real'
-        self.dialog.algorithm.setCurrentIndex(self.dialog.algorithm.findData('cbo'))
+        self.dialog.algorithm.setCurrentIndex(self.dialog.algorithm.findData('bo'))
+        self.assertFalse(self.dialog.ict1_enabled.isChecked())
+        self.assertFalse(self.dialog.ict1_limit.isEnabled())
+        self.dialog.ict1_enabled.setChecked(True)
         self.assertEqual(self.dialog.ict1_limit.mode.currentData(), 'minimum_nc')
         self.assertFalse(self.dialog.ict1_limit.minimum.text())
         self.dialog.ict1_limit.minimum.setText('0.42')
@@ -428,7 +440,8 @@ class DialogTests(unittest.TestCase):
                     self.dialog.start()
                 self.assertFalse(error.called, error.call_args)
                 config = self.dialog.session.config
-                self.assertEqual(config.algorithm, 'cbo')
+                self.assertEqual(config.algorithm, 'bo')
+                self.assertTrue(config.constrained_bo)
                 self.assertEqual(config.charge_constraint.minimum_nc, .42)
                 self.assertEqual(paras.charge_monitor['element_id'], 'ICT01')
                 self.assertEqual(paras.charge_monitor['pv'], 'IN:BD:ICT1:C')
@@ -457,6 +470,36 @@ class DialogTests(unittest.TestCase):
                 else:
                     self.assertFalse(config.additional_charge_constraints)
                     self.assertNotIn('additional_charge_monitors', vars(paras))
+        main.epics.caput.assert_not_called()
+
+    def test_bo_ict2_only_and_switch_to_rcds(self):
+        from half_linac.src.apps.emit_measure.optimization import OptimizationVariable
+        d = self.dialog
+        d.algorithm.setCurrentIndex(d.algorithm.findData('bo'))
+        d.other_limit_enabled.setChecked(False)
+        d.bo_acquisition.setCurrentIndex(d.bo_acquisition.findData('lcb'))
+        d.ict2_enabled.setChecked(True)
+        d.ict2_limit.minimum.setText('0.41')
+        ctx = load_app_context('emit_measure', machine_id='half', control_backend='real')
+        self.host.app_context, self.host.machine_profile, self.host.machine_type = ctx, ctx.profile, 'real'
+        with patch.object(d, 'selected_variables', return_value=(OptimizationVariable('SS01', 1, 9),)), \
+             patch.object(self.host, 'optimization_parameters', side_effect=lambda *_a, **_kw: Mock(
+                 scan_metadata={}, background_image=None)), patch.object(d, 'launch'), patch.object(d, 'error') as error:
+            d.start()
+            error.assert_not_called()
+            self.assertEqual(d.session.config.bo_acquisition, 'ei')
+            self.assertEqual(d.paras.charge_monitor['element_id'], 'ICT02')
+            self.assertEqual(d.paras.charge_monitor['pv'], 'IN:BD:ICT2:C')
+            self.assertNotIn('additional_charge_monitors', vars(d.paras))
+            d.session.confirmed = True
+            d.ict1_enabled.setChecked(True)
+            self.assertFalse(d.session.confirmed)
+            d.algorithm.setCurrentIndex(d.algorithm.findData('rcds'))
+            d.start()
+            error.assert_not_called()
+            self.assertFalse(d.charge_settings.isVisible())
+            self.assertFalse(d.session.config.charge_constraints)
+            self.assertNotIn('charge_monitor', vars(d.paras))
         main.epics.caput.assert_not_called()
 
     def test_charge_summary_uses_trimmed_mean_and_rejects_low_coverage(self):
