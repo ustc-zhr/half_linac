@@ -1,4 +1,5 @@
 {
+  "psf_estimate_fwhm_um": {"real": {"PRF09": 63.0}},
   "presets": [
     {
       "id": "emit_ql09_prf03",

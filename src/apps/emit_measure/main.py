@@ -31,7 +31,7 @@ from scipy.stats import truncnorm
 
 from gui import Ui_Form
 from mplwidget import MplWidget
-from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
+from PyQt5.QtCore import Qt, QThread, QTimer, QSettings, pyqtSignal
 from PyQt5.QtWidgets import (
     QApplication,
     QAbstractItemView,
@@ -122,6 +122,7 @@ from half_linac.src.apps.emit_measure.measurement_service import (
     WINDOWED_RMS,
     read_scan_sample,
     scan_sample_error,
+    solve_beam_matrix,
     window_summary,
 )
 
@@ -405,6 +406,34 @@ def _method_fit_summary(method, xplane, yplane):
         "xplane": x_summary,
         "yplane": y_summary,
     }
+
+
+def _psf_analysis(inputs, fwhm_um):
+    """Secondary fit only. Use exactly the same selected rows as the raw LS fit."""
+    if not math.isfinite(fwhm_um) or fwhm_um <= 0:
+        raise ValueError("PSF FWHM must be finite and positive.")
+    sigma_mm = fwhm_um / (1000 * math.sqrt(8 * math.log(2)))
+    planes = {}
+    for plane in ("xplane", "yplane"):
+        design, k1, variances, selection = inputs[plane]
+        corrected = variances - sigma_mm**2
+        if not len(k1):
+            result = _invalid_plane_result("insufficient_points", "No usable fit points.")
+        elif not np.all(np.isfinite(corrected)) or np.any(corrected <= 0):
+            result = _invalid_plane_result(
+                "unresolved_width",
+                f"Measured width at or below PSF σ ({sigma_mm * 1000:.2f} µm), or unavailable.",
+            )
+        else:
+            result = solve_beam_matrix(
+                design, k1, corrected, inputs["energy_mev"], LEAST_SQUARES_MAX_CONDITION
+            )
+            if result.status == "valid" and result.beta <= 0:
+                result = _invalid_plane_result("non_physical", "Corrected beam matrix is not positive definite.")
+        planes[plane] = {**_plane_summary(result), "fit_selection": selection}
+    # These are deliberately separate from fit_summary and its matching consumers.
+    return {"model": "gaussian", "method": "leastSquares", "fwhm_um": fwhm_um,
+            "sigma_um": sigma_mm * 1000, **planes}
 
 
 def _invalid_plane_result(status, message):
@@ -788,7 +817,7 @@ QPushButton[headerAction="true"] {{
     max-height: 24px;
 }}
 
-QLineEdit, QComboBox, QTextEdit {{
+QLineEdit, QComboBox, QTextEdit, QDoubleSpinBox#psfFwhm {{
     background-color: {input_bg};
     border: 1px solid {input_border};
     border-radius: 10px;
@@ -1110,6 +1139,8 @@ class myWindow(QWidget,Ui_Form):
         self.latest_scan_completion = None
         self._scan_result_ready = False
         self._fitted_rows = None
+        self._psf_inputs = None
+        self._psf_flag = None
         self._recalc_rows = None
         self.twiss_revision = 0
         self.twiss_result = None
@@ -1981,6 +2012,7 @@ class myWindow(QWidget,Ui_Form):
         self.quad_scan_diagnostics_button_y = self._rebuild_results_panel(
             self.widget_10, self.layoutWidget_4, self.gridLayout_6, self.label_42
         )
+        self._build_psf_columns()
         self.widget_7.hide()
 
     def _rebuild_scan_control_panel(self):
@@ -2122,6 +2154,32 @@ class myWindow(QWidget,Ui_Form):
         points_header.addWidget(self.scan_points_summary_label)
         points_layout.addLayout(points_header)
 
+        psf_row = QHBoxLayout()
+        self.psf_checkbox = QCheckBox("PSF correction")
+        self.psf_checkbox.setToolTip(
+            "Gaussian local fits only. Compare least-squares results in Analysis. "
+            "Plots, Twiss, matching and optimization always use the original widths."
+        )
+        self.psf_fwhm = QDoubleSpinBox()
+        self.psf_fwhm.setObjectName("psfFwhm")
+        self.psf_fwhm.setButtonSymbols(QDoubleSpinBox.NoButtons)
+        self.psf_fwhm.setStyleSheet("font-size: 13px;")
+        self.psf_fwhm.setRange(0, 9999.99)
+        self.psf_fwhm.setSuffix(" µm")
+        self.psf_fwhm.setSpecialValueText("Set µm")
+        self.psf_fwhm.setKeyboardTracking(False)
+        self.psf_fwhm.setAccessibleName("PSF FWHM in micrometres")
+        self.psf_notice = QLabel()
+        self.psf_notice.setProperty("role", "field")
+        psf_row.addWidget(self.psf_checkbox)
+        psf_row.addSpacing(8)
+        psf_row.addWidget(QLabel("FWHM"))
+        psf_row.addWidget(self.psf_fwhm)
+        psf_row.addWidget(self.psf_notice, 1)
+        points_layout.addLayout(psf_row)
+        self.psf_checkbox.toggled.connect(self._refresh_psf)
+        self.psf_fwhm.valueChanged.connect(self._psf_value_changed)
+
         self.scan_points_table = QTableWidget(
             0,
             len(SCAN_POINT_COLUMNS),
@@ -2165,6 +2223,104 @@ class myWindow(QWidget,Ui_Form):
         self.exclude_points_button.clicked.connect(self._exclude_selected_scan_points)
         self.restore_points_button.clicked.connect(self._restore_all_scan_points)
         points_layout.addLayout(point_actions)
+
+    def _build_psf_columns(self):
+        self.psf_columns = {}
+        for plane, grid, equation in (
+            ("xplane", self.gridLayout_3, self.lineEdit_16),
+            ("yplane", self.gridLayout_6, self.lineEdit_37),
+        ):
+            header = QLabel("LS + PSF")
+            header.setAlignment(Qt.AlignCenter)
+            header.setToolTip("Gaussian PSF correction for analysis only. Twiss uses raw LS.")
+            fields = [QLineEdit() for _ in range(5)]
+            for edit in fields:
+                edit.setReadOnly(True)
+                edit.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            for row, widget in enumerate([header, *fields]):
+                grid.addWidget(widget, row, 3)
+                widget.hide()
+            grid.addWidget(equation, 6, 1, 1, 3)
+            self.psf_columns[plane] = (grid, header, fields)
+
+    def _psf_key(self):
+        return f"psf/{self.machine_profile.machine.id}/{self.machine_type}/{self._psf_flag}/fwhm_um"
+
+    def _sync_psf_controls(self):
+        flag = self.comboBox_4.currentText()
+        if flag != self._psf_flag:
+            self._psf_flag = flag
+            self.psf_checkbox.setChecked(False)
+            estimates = get_workflow(self.machine_profile, "emit_measure").get("psf_estimate_fwhm_um", {})
+            estimate = estimates.get(self.machine_type, {}).get(flag, 0.)
+            value = QSettings("HALF", "EmitMeasure").value(self._psf_key(), estimate, type=float)
+            self.psf_fwhm.blockSignals(True)
+            self.psf_fwhm.setValue(value)
+            self.psf_fwhm.blockSignals(False)
+            tip = "Object-plane Gaussian FWHM for both X and Y. Saved separately for each screen."
+            if estimate:
+                tip += f" {flag} estimate: {estimate:g} µm (unverified)."
+            self.psf_fwhm.setToolTip(tip)
+        if not self._psf_supported():
+            self.psf_checkbox.setChecked(False)
+        self.psf_checkbox.setEnabled(
+            self._psf_supported() and not self._scan_is_running() and not getattr(self, "_optimization_locked", False)
+        )
+        self._refresh_psf()
+
+    def _psf_supported(self):
+        return self._beam_size_source() == LOCAL_FIT and self._beam_width_method() == "Gaussian fit"
+
+    def _psf_value_changed(self, value):
+        QSettings("HALF", "EmitMeasure").setValue(self._psf_key(), value)
+        self._refresh_psf()
+
+    def _refresh_psf(self):
+        active = self.psf_checkbox.isChecked() and self._psf_supported()
+        self.psf_fwhm.setEnabled(active and self.psf_checkbox.isEnabled())
+        fwhm = self.psf_fwhm.value()
+        metadata = self.loaded_scan_metadata or {}
+        saved = metadata.get("psf_analysis")
+        analysis = None
+        notice = "Analysis only" if self._psf_supported() else "Local Gaussian fit only"
+        if active:
+            if fwhm <= 0:
+                notice = "Set FWHM · raw only"
+            elif self._fitted_rows is None or tuple(self._enabled_scan_rows()) != self._fitted_rows:
+                notice = "Recalculate" if self.scan_points_table.rowCount() else "Analysis only"
+            elif (
+                metadata.get("flag") != self._psf_flag
+                or metadata.get("quad") != self.comboBox.currentText()
+                or metadata.get("beam_width_method", "Gaussian fit") != "Gaussian fit"
+                or metadata.get("beam_size_source", LOCAL_FIT) != LOCAL_FIT
+            ):
+                notice = "Check scan settings"
+            elif self._psf_inputs is not None:
+                analysis = _psf_analysis(self._psf_inputs, fwhm)
+            elif (isinstance(saved, Mapping) and saved.get("fwhm_um") == fwhm
+                  and all(isinstance(saved.get(p), Mapping) for p in self.psf_columns)):
+                analysis = saved
+                notice = "Saved analysis"
+            else:
+                notice = "Recalculate"
+        self.psf_notice.setText(notice)
+        for label in (self.label, self.label_5):
+            label.setText("Quad." if active else "Quadratic Fit")
+        for label in (self.label_2, self.label_6):
+            label.setText("LS raw" if active else "Least-Squares Fit")
+        for plane, (grid, header, fields) in self.psf_columns.items():
+            for column in (1, 2, 3):
+                grid.setColumnStretch(column, 1 if active else 0)
+            header.setVisible(active)
+            result = (analysis or {}).get(plane, {})
+            keys = ("emittance", "normalized_emittance", "beta", "alpha", "gamma")
+            for row, (edit, key) in enumerate(zip(fields, keys)):
+                edit.setVisible(active)
+                text = str(result.get(key, "—"))
+                if result and result.get("status") != "valid" and row == 0:
+                    text = "σ ≤ PSF" if result.get("status") == "unresolved_width" else "Invalid"
+                edit.setText(text)
+                edit.setToolTip(result.get("message") or header.toolTip())
 
     def _rebuild_results_panel(self, panel, fields, grid, title):
         layout = QVBoxLayout(panel)
@@ -3409,6 +3565,8 @@ class myWindow(QWidget,Ui_Form):
     def _update_scan_fit_notice(self):
         changed = self._fitted_rows is not None and tuple(self._enabled_scan_rows()) != self._fitted_rows
         self.scan_fit_notice.setText("Points changed · Recalculate" if changed else "")
+        if self.psf_checkbox.isChecked():
+            self._refresh_psf()
 
     def _on_scan_point_item_changed(self, item):
         if item.column() != 0:
@@ -3417,6 +3575,7 @@ class myWindow(QWidget,Ui_Form):
         self._redraw_scan_points_from_table()
 
     def _clear_scan_points(self):
+        self._psf_inputs = None
         if self.scan_points_table is None:
             return
         self.scan_points_table.blockSignals(True)
@@ -3852,6 +4011,7 @@ class myWindow(QWidget,Ui_Form):
         unit = _display_k1_unit(self.custom_k1_unit)
         self.k1_range_mode_label.setText(f"K₁: {mode_text} ({unit}) · Loaded archive")
         self.preset_modified_label.setText("Loaded")
+        self._sync_psf_controls()
         self._draw_beam_image_placeholder()
         self._sync_emit_background_for_flag()
         if self._beam_image_auto_refresh_ready:
@@ -3876,6 +4036,13 @@ class myWindow(QWidget,Ui_Form):
             self._append_scan_point(k1, sigx, sigy)
         self.loaded_scan_metadata = metadata
         self.loaded_scan_results_path = results_path
+        saved_psf = (metadata or {}).get("psf_analysis")
+        if expected_metadata is None and isinstance(saved_psf, Mapping) and self._psf_supported():
+            fwhm = _finite_float_or_none(saved_psf.get("fwhm_um"))
+            if fwhm is not None and 0 < fwhm <= self.psf_fwhm.maximum():
+                self.psf_fwhm.blockSignals(True)
+                self.psf_fwhm.setValue(fwhm)
+                self.psf_fwhm.blockSignals(False)
         self.latest_scan_completion = None
         self._scan_result_ready = False
         self.latest_emit_fit_summary = None
@@ -4085,6 +4252,8 @@ class myWindow(QWidget,Ui_Form):
         self.beam_size_source_combo.setEnabled(can_select_source)
         self.save_raw_frames_checkbox.setEnabled(can_select_source)
         self.beam_width_method_combo.setEnabled(not running)
+        self.psf_checkbox.setEnabled(can_select_source and self._psf_supported())
+        self.psf_fwhm.setEnabled(self.psf_checkbox.isEnabled() and self.psf_checkbox.isChecked())
         self.fit_intensity_checkbox.setEnabled(not running and self._beam_width_method() not in WINDOWED_RMS)
         self.beam_image_background_checkbox.setEnabled(not running)
         if self.beam_image_display_dialog is not None:
@@ -4194,6 +4363,7 @@ class myWindow(QWidget,Ui_Form):
         self._recalc_rows = None
         self.pending_scan_metadata = None
         self.scan_strategy_combo.setEnabled(True)
+        self._sync_psf_controls()
         self._refresh_status()
         if should_show_analysis:
             QTimer.singleShot(0, self._show_completed_scan_analysis)
@@ -5022,6 +5192,7 @@ class myWindow(QWidget,Ui_Form):
             self.preset_modified_label.setText("")
         finally:
             self._applying_emit_preset = False
+        self._sync_psf_controls()
         self._draw_beam_image_placeholder()
         self._sync_emit_background_for_flag()
         if self._beam_image_auto_refresh_ready:
@@ -5085,6 +5256,7 @@ class myWindow(QWidget,Ui_Form):
 
     def _handle_emit_flag_changed(self, index):
         self._reconfigure_roi()
+        self._sync_psf_controls()
         del index
         if self._applying_emit_preset:
             return
@@ -5099,6 +5271,7 @@ class myWindow(QWidget,Ui_Form):
         if self._applying_emit_preset:
             return
         self._mark_emit_pair_custom()
+        self._refresh_psf()
         self._draw_beam_image_placeholder()
         self._sync_emit_background_for_flag()
         if self._beam_image_auto_refresh_ready:
@@ -5110,6 +5283,7 @@ class myWindow(QWidget,Ui_Form):
 
     def _beam_size_source_changed(self, _index):
         self._set_beam_size_source_labels(self._beam_size_source())
+        self._sync_psf_controls()
 
     def _set_beam_size_source_labels(self, source):
         for key, label in (
@@ -5123,6 +5297,7 @@ class myWindow(QWidget,Ui_Form):
         return self.beam_width_method_combo.currentData() or "Gaussian fit"
 
     def _beam_width_method_changed(self, _index):
+        self._sync_psf_controls()
         windowed = self._beam_width_method() in WINDOWED_RMS
         if windowed:
             self.fit_intensity_checkbox.setChecked(False)
@@ -5808,6 +5983,7 @@ class myWindow(QWidget,Ui_Form):
         self.display({"clear": True, "preserve_beam_image": True})
         self.scan_views.setCurrentWidget(self.scan_view)
         self.paras.recal = False
+        self.paras.psf_fwhm_um = self.psf_fwhm.value() if self.psf_checkbox.isChecked() else None
         self.paras.clear = False 
         self.paras.archive_beam_sizes = True
         self.paras.save_raw_frames = self.save_raw_frames_checkbox.isChecked()
@@ -5903,6 +6079,7 @@ class myWindow(QWidget,Ui_Form):
             self._redraw_scan_points_from_table()
 
         self.paras.recal = True 
+        self.paras.psf_fwhm_um = self.psf_fwhm.value() if self.psf_checkbox.isChecked() else None
         self.paras.clear = False 
         self.paras.recal_points = recal_points if recal_points else None
         self.paras.scan_latest_dir = self._scan_latest_dir()
@@ -6275,6 +6452,9 @@ class myWindow(QWidget,Ui_Form):
 
     def display(self,dict):
         if "error" in dict:
+            self._psf_inputs = None
+            self._fitted_rows = None
+            self._update_scan_fit_notice()
             self.latest_scan_completion = None
             self._scan_result_ready = False
             self.scan_strategy_status_label.setText("Scan error")
@@ -6376,6 +6556,7 @@ class myWindow(QWidget,Ui_Form):
             self._display_parabolic_plane("yplane", dict["yplane"])
 
         elif dict["method"] == "leastSquares":
+            self._psf_inputs = getattr(self.scan, "psf_inputs", None)
             self.latest_emit_fit_summary = dict.get("fit_summary")
             self._display_least_square_plane("xplane", dict["xplane"])
             self._display_least_square_plane("yplane", dict["yplane"])
@@ -6677,6 +6858,8 @@ class scanThread(QThread):
         self.background_image = getattr(paras, "background_image", None)
         self.background_status = getattr(paras, "background_status", "Off")
         self.beam_width_method = getattr(paras, "beam_width_method", "Gaussian fit")
+        self.psf_fwhm_um = getattr(paras, "psf_fwhm_um", None)
+        self.psf_inputs = None
         self.fit_vmin = getattr(paras, "fit_vmin", None)
         self.k1_from    = paras.k1_from   
         self.k1_end     = paras.k1_end    
@@ -7375,12 +7558,17 @@ class scanThread(QThread):
     def _write_scan_fit_summary(self, fit_summary):
         if not self.scan_metadata_paths:
             return
+        analysis = None
+        if self.psf_inputs and self.psf_fwhm_um:
+            analysis = _psf_analysis(self.psf_inputs, self.psf_fwhm_um)
         for metadata_path in self.scan_metadata_paths:
             try:
                 metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 metadata = {}
             metadata["fit_summary"] = fit_summary
+            if analysis:
+                metadata["psf_analysis"] = analysis
             if self.final_plane_validation is not None:
                 metadata["plane_validation"] = self.final_plane_validation
             metadata["fit_summary_updated_at"] = datetime.now().isoformat(timespec="seconds")
@@ -7514,10 +7702,18 @@ class scanThread(QThread):
         x_indices, x_selection = self._least_squares_selection(k1l, A0_x, "xplane")
         y_indices, y_selection = self._least_squares_selection(k1l, A0_y, "yplane")
 
-        tmpx = self._solveMat(A0_x[x_indices], k1l[x_indices], sigxx[x_indices])
-        tmpy = self._solveMat(A0_y[y_indices], k1l[y_indices], sigyy[y_indices])
+        x_fit = A0_x[x_indices], k1l[x_indices], sigxx[x_indices]
+        y_fit = A0_y[y_indices], k1l[y_indices], sigyy[y_indices]
+        tmpx = self._solveMat(*x_fit)
+        tmpy = self._solveMat(*y_fit)
         tmpx.fit_selection = x_selection
         tmpy.fit_selection = y_selection
+        if self.beam_size_source == LOCAL_FIT and self.beam_width_method == "Gaussian fit":
+            self.psf_inputs = {
+                "energy_mev": self.EnergyMeV,
+                "xplane": (*x_fit, x_selection),
+                "yplane": (*y_fit, y_selection),
+            }
 
         return tmpx,tmpy
 
@@ -7644,7 +7840,6 @@ class scanThread(QThread):
         return payload
 
     def _solveMat(self, A0, k1l, sigxx):
-        from half_linac.src.apps.emit_measure.measurement_service import solve_beam_matrix
         return solve_beam_matrix(A0, k1l, sigxx, self.EnergyMeV, LEAST_SQUARES_MAX_CONDITION)
 
     # Method-2, parabolic fitting 

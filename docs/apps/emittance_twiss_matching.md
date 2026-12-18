@@ -162,6 +162,15 @@ python3 scripts/validate_half_matching_loop.py --beam injector --method gaussian
 
 `report.json` 保存每轮快照、QT02 入口重建与参考、QT06 目标估计与参考以及建议改变量。`step_0`、`step_1`、`step_2` 分别对应调节前和两次复测。每个目录包含两侧 `x/`、`y/` 的逐点跟踪结果、`sizes.json`、`fits.json` 和可导入 Combine X/Y 的 `metadata.json`，以及双平面 `combined.json`。前两轮的 `matching.json` 还保存了下一次复测比较。
 
+## Quad-Scan 的 PSF 修正对照
+
+在 **Quad-Scan** 选择 **Local fit** 和 **Gaussian fit**，在 **Scan Points** 勾选 **PSF correction**，输入靶面上的高斯点扩散函数半高全宽 **FWHM**，单位为 µm。X、Y 共用这个宽度。开关默认关闭，切换靶或改用其他测宽方法时自动关闭。手动输入值按机器、后端和靶分别记忆。HALF 真机 PRF09 初次显示的 63 µm 是估算值，仍待标定。其他未配置的靶需自行输入，零值仅保留原始结果。
+
+在 **Analysis** 中对照 **LS raw** 和 **LS + PSF** 两列。新扫描和重算都使用各平面原始最小二乘拟合选中的点。每帧从束宽平方中减去 `(FWHM / 2354.82)²`（mm²），再独立反演两个平面。若某平面有选中束宽不大于 PSF 的 σ，该列显示 **σ ≤ PSF**。若反演无物理解则显示 **Invalid**。悬停查看原因，另一平面仍可分析。该近似只描述高斯核心展宽，不处理散射长尾。
+
+- **历史数据**　用 **Load Points** 打开归档。已有的 PSF 分析可用原 FWHM 查看。旧归档或变更选点后点击 **Recalculate**。本次拟合完成后可直接调整 FWHM，按回车或移开焦点更新对照结果，无需再次扫描。
+- **保存与使用**　新扫描开始时已开启且输入有效时，`metadata.json` 单独保存 `psf_analysis`。重算和事后调整只更新界面，不改写历史归档。原始 `scanResults.txt`、`fit_summary`、曲线、Twiss、匹配与优化仍使用原始值。
+
 ## 高噪声 PRF 图像的 Windowed RMS
 
 在 Quad-Scan 的 Local fit 或 Multi-Screen 的 Fit 下拉框选择 `Windowed RMS ±4σ` 作初步对照。默认仍为 Gaussian fit。每帧同时计算 ±3、4、5、6σ，鼠标悬停在 **Span** 可看各窗口的束宽。Span 为四个束宽的极差除以选中窗口的束宽，缺少窗口时标为 incomplete。Span 大说明结果依赖积分范围，不能单凭它区分真实束尾与残余背景。切换方法不会重算已存的束宽。

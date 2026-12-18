@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from PyQt5.QtWidgets import QApplication
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/apps/emit_measure'))
 from half_linac.src.apps.emit_measure import main
+from half_linac.src.apps.emit_measure.matching_import import import_measurement
 
 
 class WidthMethodTests(unittest.TestCase):
@@ -25,6 +26,10 @@ class WidthMethodTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
+        settings_dir = TemporaryDirectory()
+        self.addCleanup(settings_dir.cleanup)
+        settings = main.QSettings(str(Path(settings_dir.name) / 'test.ini'), main.QSettings.IniFormat)
+        patch.object(main, 'QSettings', return_value=settings).start()
         self.pv = patch.object(main.epics, 'caget', return_value=None).start()
         patch.object(main.epics, 'caput', return_value=1).start()
         self.addCleanup(patch.stopall)
@@ -42,6 +47,145 @@ class WidthMethodTests(unittest.TestCase):
         px = np.exp(-x*x/.008) + .12*np.exp(-x*x/.15)
         py = np.exp(-y*y/.012) + .15*np.exp(-y*y/.2)
         return np.outer(py, px)
+
+    def test_psf_opt_in_and_screen_specific_values(self):
+        w = self.window
+        self.assertFalse(w.psf_checkbox.isChecked())
+        self.assertFalse(w.psf_fwhm.isEnabled())
+        original = w.comboBox_4.currentText()
+        w.psf_checkbox.click()
+        w.psf_fwhm.setValue(50)
+        w.comboBox_4.setCurrentText('PRF09')
+        self.assertFalse(w.psf_checkbox.isChecked())
+        self.assertEqual(w.psf_fwhm.value(), 0)  # VM has no physical PSF estimate.
+        w.psf_checkbox.click()
+        w.psf_fwhm.setValue(63)
+        w.comboBox_4.setCurrentText(original)
+        self.assertEqual(w.psf_fwhm.value(), 50)
+        w.psf_checkbox.click()
+        w.beam_width_method_combo.setCurrentIndex(1)
+        self.assertFalse(w.psf_checkbox.isChecked())
+        self.assertFalse(w.psf_checkbox.isEnabled())
+        w.beam_width_method_combo.setCurrentIndex(0)
+        self.assertTrue(w.psf_checkbox.isEnabled())
+        w.beam_size_source_combo.setCurrentIndex(1)
+        self.assertFalse(w.psf_checkbox.isEnabled())
+        w.beam_size_source_combo.setCurrentIndex(0)
+        self.assertFalse(w.psf_checkbox.isChecked())
+
+    def test_psf_separate_archive_raw_fit_and_independent_planes(self):
+        w = self.window
+        paras = w.get_setting()
+        paras.scan_strategy = 'grid'
+        paras.model_snapshot_metadata = {'fields': []}
+        paras.scan_metadata = w._scan_metadata_from_paras(paras)
+        paras.recal = False
+        paras.psf_fwhm_um = 63.
+        k = np.arange(-2., 3.)
+        blur2 = .063**2 / (8 * np.log(2))
+        widths = np.sqrt(.01 + .04*k**2 + blur2)
+        data = np.column_stack((k, widths, np.sqrt(.0004+.01*k**2)))
+        with TemporaryDirectory() as directory:
+            paras.scan_latest_dir = Path(directory)/'latest'
+            paras.scan_archive_dir = Path(directory)/'runs'
+            worker = main.scanThread(paras)
+            worker.k1l, worker.sigxl, worker.sigyl = data.T
+            def transfer_map(*args, k1, **kwargs):
+                return np.array([[1,k1,0,0],[0,1,0,0],[0,0,1,k1],[0,0,0,1]])
+            with patch.object(main, 'transfer') as model:
+                model.return_value.get_map.side_effect = transfer_map
+                x, y = worker.leastSquare()
+            raw = main._method_fit_summary('leastSquares', x, y)
+            worker._write_scan_results(data)
+            worker._write_scan_fit_summary({'leastSquares': raw})
+            for path in worker.scan_metadata_paths:
+                saved = json.loads(path.read_text())
+                self.assertEqual(saved['fit_summary'], {'leastSquares': raw})
+                fit = saved['psf_analysis']
+                self.assertAlmostEqual(fit['sigma_um'], 26.75364, places=5)
+                self.assertEqual(fit['xplane']['emittance'], .02)
+                self.assertEqual(fit['xplane']['beta'], .5)
+                self.assertEqual(fit['yplane']['status'], 'unresolved_width')
+                self.assertEqual(y.status, 'valid')
+                self.assertEqual(import_measurement(saved).planes, import_measurement(
+                    {k: v for k, v in saved.items() if k != 'psf_analysis'}
+                ).planes)
+                np.testing.assert_array_equal(np.loadtxt(path.parent/'scanResults.txt'), data)
+            w._load_scan_results_into_table(worker.scan_results_path)
+            self.assertFalse(w.psf_checkbox.isChecked())
+            w.psf_checkbox.click()
+            self.assertEqual(w.psf_fwhm.value(), 63)
+            self.assertEqual(w.psf_columns['xplane'][2][0].text(), '0.02')
+            self.assertEqual(w.psf_columns['yplane'][2][0].text(), 'σ ≤ PSF')
+            self.assertEqual(w.latest_emit_fit_summary, raw)
+            self.assertEqual(w.lineEdit_4.text(), str(x.ex))
+            w.psf_fwhm.setValue(10)
+            self.assertIn('Recalculate', w.psf_notice.text())
+            self.assertEqual(w.psf_columns['xplane'][2][0].text(), '—')
+            self.assertEqual(w.latest_emit_fit_summary, raw)
+
+    def test_psf_recalculate_from_legacy_archive_and_edit_without_rescan(self):
+        w = self.window
+        paras = w.get_setting()
+        paras.scan_strategy = 'grid'
+        paras.model_snapshot_metadata = {
+            'fields': [{'element_id': paras.quad_name, 'field_name': 'L', 'value': .15}]
+        }
+        metadata = w._scan_metadata_from_paras(paras)
+        with TemporaryDirectory() as directory:
+            path = Path(directory)/'scanResults.txt'
+            k = np.arange(-2., 3.)
+            s = np.sqrt(.01+.001*k**2)
+            np.savetxt(path, np.column_stack((k,s,2*s)))
+            sidecar = w._metadata_path_for_results(path)
+            sidecar.write_text(json.dumps(metadata))
+            w._load_scan_results_into_table(path)
+            w.psf_checkbox.click()
+            w.psf_fwhm.setValue(63)
+            def transfer_map(*args, k1=0, **kwargs):
+                return np.array([[1-k1,1,0,0],[0,1,0,0],[0,0,1+k1,1],[0,0,0,1]])
+            with (patch.object(w, '_require_model_backend_available', return_value=True),
+                  patch.object(w, '_warn') as warn, patch.object(main.scanThread, 'start'),
+                  patch.object(main.scanThread, '_sleep_or_stop', return_value=True),
+                  patch.object(main, 'transfer') as model):
+                model.return_value.get_lattice_float.return_value = .15
+                model.return_value.get_map.side_effect = transfer_map
+                w.recalculate()
+                w.scan.run()
+                w._on_scan_finished()
+                warn.assert_not_called()
+            fields = w.psf_columns['xplane'][2]
+            raw = w.lineEdit_5.text()
+            corrected = fields[1].text()
+            self.assertLess(float(corrected), float(raw))
+            w.psf_fwhm.setValue(30)
+            self.assertGreater(float(fields[1].text()), float(corrected))
+            self.assertEqual(raw, w.lineEdit_5.text())
+            w.scan_points_table.item(0, 0).setCheckState(main.Qt.Unchecked)
+            self.assertEqual(fields[1].text(), '—')
+            w._restore_all_scan_points()
+            self.assertNotEqual(fields[1].text(), '—')
+            w.psf_checkbox.click()
+            self.assertTrue(fields[1].isHidden())
+            self.assertEqual(json.loads(sidecar.read_text()), metadata)
+
+    def test_psf_only_uses_selected_rows_per_plane(self):
+        paras = self.window.get_setting()
+        paras.recal = True
+        paras.scan_strategy = 'adaptive'
+        paras.scan_metadata = {'adaptive_result': {'x_range': [-1, 1], 'y_range': [-2, 2]}}
+        worker = main.scanThread(paras)
+        worker.k1l = np.arange(-2., 3.)
+        worker.sigxl = worker.sigyl = [.01, .2, .1, .2, .01]
+        with patch.object(main, 'transfer') as model:
+            model.return_value.get_map.side_effect = lambda *args, k1, **kwargs: np.array(
+                [[1,k1,0,0],[0,1,0,0],[0,0,1,k1],[0,0,0,1]])
+            x, y = worker.leastSquare()
+        result = main._psf_analysis(worker.psf_inputs, 63)
+        self.assertEqual(result['xplane']['status'], 'valid')
+        self.assertEqual(result['yplane']['status'], 'unresolved_width')
+        self.assertEqual(result['xplane']['fit_selection'], x.fit_selection)
+        self.assertEqual(result['yplane']['fit_selection'], y.fit_selection)
 
     def test_hidden_quad_scan_does_not_refresh_previous_screen(self):
         w = self.window
