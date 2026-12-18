@@ -1,6 +1,6 @@
 # Twiss Transport 使用与验证
 
-在 Emittance → Twiss 中按比较目的选择预设。所有线性计算都使用模型 RF。四极铁 K₁ 快照完整并不保证历史 RF、束流分布和轨道条件相同。
+在 Emittance → Twiss 中按比较目的选择预设。常规线性计算使用模型 RF，Particle Tracking 使用冻结的 VM RF。四极铁 K₁ 快照完整并不保证历史 RF、束流分布和轨道条件相同。
 
 1. 用 **Use Result** 导入四极扫描或多屏测量，也可直接输入参考点的 β、α 和动能。ε 为可选的几何发射度，单位 mm·mrad。Twiss 页的能量与扫描设置分开。
 2. 选择 K₁ 来源。导入测量后默认 Measurement。Current 需要点击 **Read K₁**，结果保持冻结，直至下次显式读取。Design 用设计值，Load 可以打开快照、扫描 metadata.json 或多屏 JSON。
@@ -10,6 +10,45 @@
 
 
 保留现有单平面分析、手动输入和传输矩阵显示。复用 [Matching](emittance_twiss_matching.md) 的参考点、失配公式和能量约定。保持 Matching 求解、目标、应用及恢复流程不变。Twiss Transport 不写 PV，不修改 IOC、运行中的 VM 或生成的 lattice。
+
+## 主动粒子跟踪 V1
+
+在 HALF VM 后端选择 **Twiss → Particle Tracking**。原有 **Tracking Validation** 读取 VM 已发布的曲线，适合核对测量重建。主动模式重新运行 Elegant，检验从同一束流起算的线性预测。
+
+1. 准备一份已完成的 VM 结果和对应的 SDDS 粒子、尾场文件。允许 VM 处于 Ready 或 Stopped。进入模式时自动匹配线路，执行前再检查元件顺序。V1 支持单步、固定磁铁参数的 HALF VM。
+2. 选择参考点、边界及需要的重复元件序号。选首元件 C 的 Entrance 可从线路入口比较。选 QT02 的 Entrance 可单独检查该四极铁及下游。测量 β、α 等输入在本模式下保留，显示值由跟踪提供，退出后恢复。
+3. 用 **K₁ details** 核实全线快照。缺失值需要显式补齐。Measurement 只提供测量时保存的 K₁。粒子和 RF 来自本次冻结的 VM 输入，历史束流未必相同。Current 由 **Read K₁** 显式更新，Design 仅覆盖四极铁的 K₁。
+4. 点击 **Run Tracking**。独立临时目录保存输入副本、生成的晶格、跟踪统计及矩阵。Stop 只取消本次任务。成功后清理大文件，Elegant 报错时提示诊断日志位置。
+5. 默认查看 **Tracking** 和 **Linear 6D**，勾选 **Linear 2D** 可比较两种近似。切换平面和指标复用该次运行。β、RMS 和 εₙ 可切换 **Relative error**，误差为线性值除以跟踪值再减一。Bmag−1 分别比较每条线性曲线与跟踪的相椭圆形状。
+6. 光标处的表格显示三组投影二阶矩结果，参考点上游只有跟踪数据。图上浅橙色区域表示参考点后出现粒子损失，存活粒子的统计总体已改变。
+
+### 计算口径与归档
+
+Tracking 从线路入口出发并保留 VM 中的尾场、孔径、电荷等配置。参考点处从 Elegant 的 `.sig` 读取六维协方差，坐标按 x、x′、y、y′、s、δ 排列。对角项为 s1 至 s6 的平方，交叉项直接读取 sij。参考点的中心动量来自 `.cen`。下游传输矩阵用相同晶格、K₁ 和 RF 单独计算，关闭尾场文件，按出现顺序和位置核对边界。
+
+- Linear 2D 取所选平面的 2×2 矩阵块，传播该平面的投影二阶矩。
+- Linear 6D 采用完整的一阶变换 RΣRᵀ，再取目标平面的投影，保留一阶色散和耦合贡献。与 Tracking 的残差还可能包含高阶项、集体效应及损失。
+- εₙ 按局部 pCentral 乘几何发射度换算为 mm·mrad。显示的动能按束团平均动量计算。三条曲线均采用投影口径。
+
+结果以 `twiss_particles_v1` 追加到 `twissResults.jsonl`，包含两个平面、参考协方差、K₁、RF、VM 输入版本、粒子及尾场文件摘要和 Elegant 版本。历史查看直接使用归档曲线。重跑检查 VM 输入版本与文件摘要，输入变化时需重新选择快照建立新工况。归档不包含原始粒子文件。
+
+### 离线验收记录
+
+2026-12-18 使用 Elegant 2022.1.0。ALL_MAIN 零能散、零电荷的 20,000 粒子冷束对照中，从入口、QL09 和 QT02 出发，两平面全程最大 Bmag−1 为 7.13×10⁻⁸。ALL_ESA 的 VM 快照入口有 21,669 个粒子，QT02 入口有 20,939 个。下表为该快照的水平 RMS 相对误差。
+
+| 线性预测起点 | 观察位置 | Linear 2D | Linear 6D |
+|---|---|---:|---:|
+| 线路入口 | PRF09 | −5.31% | −5.31% |
+| QL09 入口 | PRF09 | −1.19% | −1.19% |
+| QT02 入口 | PRF09 | +2.49% | +2.49% |
+| QT02 入口 | ENY | −85.78% | +10.53% |
+
+两次重复运行 QT02 工况的双平面结果相同。仅将副本中 QT02 的 K₁ 增加 0.15 m⁻²，PRF09 的跟踪水平 RMS 从 0.7094 mm 变到 0.4153 mm。核对运行前后的 VM 目录，文件内容未变。以上数值用于说明该工况，不能作为其他束流的验收阈值。
+
+```bash
+source scripts/setup.sh
+QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_twiss_particle_tracking tests.test_emit_twiss_gui tests.test_emit_twiss_transport
+```
 
 ## 1. 先确定比较对象
 

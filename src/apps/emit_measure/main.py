@@ -127,6 +127,8 @@ from half_linac.src.apps.emit_measure.measurement_service import (
 )
 
 from half_linac.src.apps.emit_measure import twiss_snapshot, twiss_transport, twiss_tracking
+from half_linac.src.apps.emit_measure import twiss_particle_tracking as particles
+from half_linac.src.apps.emit_measure.twiss_particle_view import ParticleView
 from half_linac.src.apps.emit_measure.matching_model import ElegantMatchingModel
 
 nest_dict    = lambda: defaultdict(nest_dict)
@@ -141,7 +143,7 @@ BEAM_SIZE_SOURCE_LABELS = {LOCAL_FIT: "Local fit", PUBLISHED_SIZE: "Published si
 SCAN_POINT_COLUMNS = ("Use", "K₁ (m⁻²)", "σₓ (mm)", "σᵧ (mm)")
 TWISS_TRANSPORT_TOOLTIP = (
     "Compare linear optics with model RF and a frozen K₁ snapshot. "
-    "Tracking uses an existing VM result. No particle tracking is started here."
+    "Tracking Validation reads a VM result. Particle Tracking runs Elegant in isolation."
 )
 TWISS_PLOT_METRICS = {
     "beta": ("β", "m", "beta"),
@@ -1195,6 +1197,7 @@ class myWindow(QWidget,Ui_Form):
         self._configure_window()
         self._build_shell()
         self._configure_form_content()
+        self.particle_view = ParticleView(self)
 
         # basic function
         self.pushButton.clicked.connect(self.startScan)
@@ -1214,7 +1217,7 @@ class myWindow(QWidget,Ui_Form):
         self.comboBox.currentIndexChanged.connect(self.updateComboBox4)
         self.comboBox_4.currentIndexChanged.connect(self._handle_emit_flag_changed)
         self.comboBox_2.currentTextChanged.connect(self._twiss_reference_changed)
-        for combo in (self.twiss_line_combo, self.twiss_plane_combo, self.twiss_edge,
+        for combo in (self.twiss_line_combo, self.twiss_edge,
                       self.twiss_source, self.twiss_occurrence):
             combo.currentIndexChanged.connect(self._invalidate_twiss)
         self.twiss_mode.currentTextChanged.connect(self._twiss_mode_changed)
@@ -1222,7 +1225,7 @@ class myWindow(QWidget,Ui_Form):
         self.twiss_corrected.toggled.connect(self._invalidate_twiss)
         for edit in (self.lineEdit, self.lineEdit_3, self.twiss_energy, self.twiss_emit):
             edit.textChanged.connect(self._invalidate_twiss)
-        self.twiss_line_combo.currentIndexChanged.connect(self._twiss_occurrences)
+        self.twiss_line_combo.currentIndexChanged.connect(self._twiss_line_changed)
         self._twiss_mode_changed()
         self._twiss_source_changed()
         self.comboBox_3.currentIndexChanged.connect(self._update_twiss_path_status)
@@ -1343,6 +1346,8 @@ class myWindow(QWidget,Ui_Form):
         self.twiss_mode = QComboBox()
         self.twiss_mode.addItems([name for name in twiss_transport.PAIRS
                                   if name != "Tracking Validation" or self.machine_type == "vm"])
+        if self.machine_type == "vm" and self.machine_profile.machine.id == "half":
+            self.twiss_mode.addItem(particles.MODE)
         header.addWidget(title)
         header.addWidget(self.twiss_mode)
         header.addStretch(1)
@@ -1353,13 +1358,17 @@ class myWindow(QWidget,Ui_Form):
         legends = QHBoxLayout()
         self.twiss_visible = {}
         for key, label in (("design", "Design"), ("current", "Current Optics"),
-                           ("reconstructed", "Reconstructed"), ("tracking", "Tracking")):
+                           ("reconstructed", "Reconstructed"), *particles.LABELS.items()):
             check = QCheckBox(label)
             check.toggled.connect(self._draw_twiss_profile)
             legends.addWidget(check)
             self.twiss_visible[key] = check
         self.twiss_corrected = QCheckBox("Dispersion corrected")
         legends.addWidget(self.twiss_corrected)
+        self.twiss_residual = QCheckBox("Relative error")
+        self.twiss_residual.setToolTip("Linear / Tracking − 1 for β, RMS and normalized emittance")
+        self.twiss_residual.toggled.connect(self._draw_twiss_profile)
+        legends.addWidget(self.twiss_residual)
         legends.addStretch()
         self.twiss_diagnostics = QLabel()
         self.twiss_diagnostics.setWordWrap(True)
@@ -2465,6 +2474,10 @@ class myWindow(QWidget,Ui_Form):
         footer.addWidget(self.use_result_button)
         self.pushButton_4.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
         footer.addWidget(self.pushButton_4)
+        self.twiss_stop = QPushButton("Stop")
+        self.twiss_stop.clicked.connect(self._stop_particle_tracking)
+        self.twiss_stop.hide()
+        footer.addWidget(self.twiss_stop)
         layout.addLayout(footer)
 
     def _palette(self):
@@ -2587,10 +2600,23 @@ class myWindow(QWidget,Ui_Form):
                       tracking="#27ac82", difference=palette["plot_fit"])
         labels = dict(design="Design optics", current="Current optics · "+request["snapshot_source"],
                       reconstructed="Reconstructed · linear", difference=request["mode"])
-        if "tracking" in curves:
+        active = request["mode"] == particles.MODE
+        if active:
+            labels.update(particles.LABELS)
+            colors.update(linear2=colors["current"], linear6=colors["reconstructed"])
+        elif "tracking" in curves:
             labels["tracking"] = "Tracking · " + result["tracking"]["definition"]
         self._twiss_displayed = {}
-        if metric == "bmag":
+        self.twiss_residual.setEnabled(metric in particles.RELATIVE)
+        relative = active and self.twiss_residual.isEnabled() and self.twiss_residual.isChecked()
+        if active and (metric == "bmag" or relative):
+            series = {key: data for key, data in result["differences"].items()
+                      if self.twiss_visible[key].isChecked()}
+            if relative:
+                field = particles.RELATIVE[metric]
+                axes.set_ylabel(TWISS_PLOT_METRICS[metric][0] + " relative error (%)")
+                axes.axhline(0, color=palette["muted_fg"], lw=.8)
+        elif metric == "bmag":
             series = {"difference": result["differences"]}
         else:
             series = {name: data for name, data in curves.items() if self.twiss_visible[name].isChecked()}
@@ -2600,12 +2626,13 @@ class myWindow(QWidget,Ui_Form):
                 continue
             self._twiss_displayed[key] = available
             label = labels[key]
-            if metric == "rms":
+            if metric == "rms" and not active:
                 label += " · projected" if key == "tracking" else " · betatron"
             axes.plot([r["distance_m"] for r in data],
-                      [_twiss_plot_value(metric, r[field]) if r.get(field) is not None else np.nan for r in data],
+                      [(100 if relative else 1)*_twiss_plot_value(metric, r[field])
+                       if r.get(field) is not None else np.nan for r in data],
                       label=label, color=colors[key], linewidth=1.7,
-                      linestyle="--" if key in ("current", "design") else "-")
+                      linestyle="--" if key in ("current", "design", "linear2") else "-")
         ref = result["reference_index"]
         target = primary[ref-result["start"]] if ref is not None else primary[0]
         if ref is not None:
@@ -2625,6 +2652,10 @@ class myWindow(QWidget,Ui_Form):
         self._twiss_cursor_line = axes.axvline(0, color=palette["plot_point"], lw=1, visible=False)
         self._twiss_cursor_rows = primary
         self._draw_twiss_lattice_strip(self._twiss_cursor_rows)
+        if active:
+            offset = next((r for r in primary[ref+1:] if r["transmission"] < target["transmission"]), None)
+            if offset is not None:
+                axes.axvspan(offset["distance_m"], primary[-1]["distance_m"], color="#dc9234", alpha=.09)
         if result["start"] and primary[-1]["distance_m"] > primary[0]["distance_m"]:
             self.twiss_lattice_axes.set_xlim(primary[0]["distance_m"], primary[-1]["distance_m"])
         self._set_twiss_cursor_point(target, metric)
@@ -2883,14 +2914,23 @@ class myWindow(QWidget,Ui_Form):
             if i == ref:
                 where = req["source"] + " " + req["edge"]
             parts = [f"{where} · {row['distance_m']:.3f} m"]
-            if ref is not None and ref != i:
+            active = req["mode"] == particles.MODE
+            if active:
+                self.particle_view.cursor(row)
+                parts.append(f"{row['energy_mev']:.5g} MeV · transmission {row['transmission']:.3g}%")
+            elif ref is not None and ref != i:
                 parts.append("inferred" if i < ref else "predicted")
             symbol, unit, field = TWISS_PLOT_METRICS[metric]
+            relative = active and self.twiss_residual.isEnabled() and self.twiss_residual.isChecked()
+            if relative:
+                field = particles.RELATIVE[metric]
+                unit = "%"
             for key, data in self._twiss_displayed.items():
                 if i in data:
                     value = _twiss_plot_value(metric, data[i][field])
-                    parts.append(f"{key.capitalize()} {symbol} {value:.5g} {unit}")
-                    if data[i].get("transmission") is not None:
+                    label = particles.LABELS.get(key, key.capitalize())
+                    parts.append(f"{label} {symbol} {value*(100 if relative else 1):.5g} {unit}")
+                    if not active and data[i].get("transmission") is not None:
                         parts.append(f"Transmission {data[i]['transmission']:.3g}%")
             snap = req["snapshot"]
             name = req["source"] if i == ref else row["element_name"]
@@ -4374,8 +4414,22 @@ class myWindow(QWidget,Ui_Form):
         if self.latest_scan_completion and self.tabWidget.currentWidget() is self.X_Plane:
             self.scan_views.setCurrentWidget(self.tab_2)
 
+    def _stop_particle_tracking(self):
+        if self.twissCal is not None and self.twissCal.request["mode"] == particles.MODE:
+            self.twissCal.requestInterruption()
+            self._invalidate_twiss()
+            self.twiss_stop.setEnabled(False)
+            self.twiss_status_edit.setText("Tracking cancelled")
+
+    def _tracking_progress(self, revision, message):
+        if revision == self.twiss_revision:
+            self.twiss_status_edit.setText(message)
+
     def _on_twiss_finished(self):
         if self.sender() is self.twissCal:
+            if self.twissCal.request["mode"] == particles.MODE:
+                self.twiss_stop.hide()
+                self.pushButton_4.setEnabled(self._model_backend_available)
             self.twissCal = None
         self._refresh_status()
 
@@ -4423,7 +4477,8 @@ class myWindow(QWidget,Ui_Form):
             self.twiss_map_edit.setPlainText("No Twiss calculation yet")
             self._draw_twiss_profile()
         message = self._twiss_path_validation_message()
-        self.twiss_status_edit.setText(message or self._format_twiss_path_status())
+        if not self.particle_view.active:
+            self.twiss_status_edit.setText(message or self._format_twiss_path_status())
 
     def _mark_twiss_initial_manual(self):
         if self.twiss_measurement:
@@ -4435,6 +4490,11 @@ class myWindow(QWidget,Ui_Form):
         }
 
     def _handle_twiss_plane_changed(self, _index):
+        if self.particle_view.active:
+            if self.twiss_result:
+                self.particle_view.show(self.twiss_result, switch=True)
+            return
+        self._invalidate_twiss()
         self.twiss_measurement = None
         self.twiss_snapshots.pop("Measurement", None)
         self.twiss_emit.clear()
@@ -4476,6 +4536,8 @@ class myWindow(QWidget,Ui_Form):
         return current_quad or None
 
     def _use_latest_fit_for_twiss(self):
+        if self.particle_view.active:
+            self.twiss_mode.setCurrentText("Beam Mismatch")
         if not self.latest_emit_fit_summary:
             self._warn_twiss("No emittance fit is available. Run a scan or recalculate first.")
             return
@@ -4533,6 +4595,8 @@ class myWindow(QWidget,Ui_Form):
         )
 
     def _use_multi_screen_result_for_twiss(self):
+        if self.particle_view.active:
+            self.twiss_mode.setCurrentText("Beam Mismatch")
         workspace = getattr(self, "multi_screen_workspace", None)
         session = getattr(workspace, "session", None)
         reconstruction = getattr(workspace, "reconstruction", None)
@@ -6112,6 +6176,8 @@ class myWindow(QWidget,Ui_Form):
             self.twiss_diagnostics.setMinimumHeight(0)
             self.twiss_diagnostics.setToolTip("")
             self.twiss_diagnostics.clear()
+            if self.particle_view.active:
+                self.particle_view.clear_reference()
             self.twiss_result_title.setText("Line End")
             self.twiss_map_label.setText("Transfer Map")
             for field in (self.lineEdit_17, self.lineEdit_21, self.lineEdit_22):
@@ -6124,7 +6190,16 @@ class myWindow(QWidget,Ui_Form):
     def _twiss_reference_changed(self, source):
         self._invalidate_twiss()
         if source and self._model_backend_available:
-            self._configure_twiss_line_choices(source)
+            if not self.particle_view.active:
+                self._configure_twiss_line_choices(source)
+            self._twiss_occurrences()
+            if self.particle_view.active:
+                self.particle_view.coverage()
+
+    def _twiss_line_changed(self):
+        if self.particle_view.active:
+            self.particle_view.references()
+        else:
             self._twiss_occurrences()
 
     def _twiss_occurrences(self):
@@ -6147,17 +6222,30 @@ class myWindow(QWidget,Ui_Form):
         mode = self.twiss_mode.currentText()
         tracking = mode == "Tracking Validation"
         self.twiss_corrected.setVisible(tracking)
-        self.twiss_visible["tracking"].setVisible(tracking)
+        active = mode == particles.MODE
+        self.twiss_residual.setVisible(active)
+        self.twiss_residual.setChecked(False)
+        visible = set(particles.LABELS) if active else {"design", "current", "reconstructed"}
+        if tracking:
+            visible.add("tracking")
+        if self.particle_view.active and not active:
+            self.particle_view.leave()
         for key, check in self.twiss_visible.items():
-            check.setChecked(key in twiss_transport.PAIRS[mode])
+            check.setVisible(key in visible)
+            check.setEnabled(True)
+            check.setChecked(key in (("linear6", "tracking") if active else twiss_transport.PAIRS[mode]))
         lattice = mode == "Lattice Change"
         for control in (self.lineEdit, self.lineEdit_3, self.twiss_energy, self.twiss_emit,
                         self.twiss_edge, self.twiss_occurrence):
             control.setEnabled(not lattice)
+        if active:
+            self.particle_view.enter()
+            return
         self.twiss_status_edit.setText("Design entrance Twiss, energy and RF" if lattice else
                                        "Linear optics · model RF")
 
     def _twiss_source_changed(self):
+        self.particle_view.archive = None
         source = self.twiss_source.currentText()
         self.twiss_fill.setCurrentIndex(0)
         self.twiss_snapshots.pop("Fill", None)
@@ -6170,6 +6258,8 @@ class myWindow(QWidget,Ui_Form):
         self.twiss_read.setText("Read K₁" if current else "Open file…")
         self.twiss_read.setVisible(current or self.twiss_source.currentText() == "Load")
         self.twiss_snapshot_label.setText("K₁ source")
+        if self.particle_view.active:
+            self.particle_view.coverage()
 
     def _twiss_model(self):
         line = self.twiss_line_combo.currentData()
@@ -6204,6 +6294,7 @@ class myWindow(QWidget,Ui_Form):
                 return
             twiss_snapshot.select_snapshot(self.app_context, model, data)
             self._invalidate_twiss()
+            self.particle_view.archive = None
             self.twiss_snapshots[key] = data
             self._twiss_selection(model)
         except Exception as exc:
@@ -6278,6 +6369,8 @@ class myWindow(QWidget,Ui_Form):
         dialog.exec_()
 
     def use_combined_twiss(self, measurement, plane):
+        if self.particle_view.active:
+            self.twiss_mode.setCurrentText("Beam Mismatch")
         from half_linac.src.apps.emit_measure.matching_combine import combination_label
 
         if self.twissCal is not None or self.twiss_k1_thread is not None:
@@ -6347,7 +6440,7 @@ class myWindow(QWidget,Ui_Form):
             model = self._twiss_model()
             request = self._twiss_values()
             mode = self.twiss_mode.currentText()
-            if mode != "Lattice Change":
+            if mode not in ("Lattice Change", particles.MODE):
                 if not request["beta"] or request["beta"] < 0 or request["alpha"] is None:
                     raise ValueError("Enter positive β and finite α or use a measurement.")
                 if not request["energy"] or request["energy"] < 0:
@@ -6365,16 +6458,28 @@ class myWindow(QWidget,Ui_Form):
                            corrected=self.twiss_corrected.isChecked(),
                            hypothetical=bool(edited or (original and source != "Measurement") or
                                              selected.get("source") == "mixed"))
-            if original:
+            if mode == particles.MODE:
+                if selected["missing"]:
+                    raise ValueError("Complete the K₁ snapshot first: " + ", ".join(selected["missing"]))
+                request = {k: request[k] for k in ("source", "edge", "occurrence", "line", "plane",
+                                                    "mode", "snapshot", "snapshot_source")}
+                if self.particle_view.archive:
+                    request["archived_inputs"] = self.particle_view.archive
+            elif original:
                 request["measurement_snapshot"] = deepcopy(self.twiss_snapshots.get("Measurement"))
         except Exception as exc:
             self._warn_twiss(str(exc))
             return
         self._invalidate_twiss()
         self.latest_twiss_summary = dict(status="running", plane=request["plane"], direction="full")
-        self.twiss_status_edit.setText("Calculating linear optics…")
+        self.twiss_status_edit.setText("Preparing VM inputs…" if mode == particles.MODE else "Calculating linear optics…")
         self._twiss_log_target = self._twiss_results_path()
         self.twissCal = twissCalThread(model, deepcopy(request), self.twiss_revision, self.app_context)
+        if mode == particles.MODE:
+            self.twiss_stop.setEnabled(True)
+            self.twiss_stop.show()
+            self.pushButton_4.setEnabled(False)
+            self.twissCal.progress.connect(self._tracking_progress)
         self.twissCal.trigger.connect(self.showTwiss)
         self.twissCal.finished.connect(self._on_twiss_finished)
         self.twissCal.start()
@@ -6427,6 +6532,12 @@ class myWindow(QWidget,Ui_Form):
             if record["machine_id"] != self.machine_profile.machine.id or record["backend"] != self.machine_type:
                 raise ValueError("Archive machine or backend differs")
             self._invalidate_twiss()
+            if record.get("schema_version") == "twiss_particles_v1":
+                if self.twiss_mode.findText(particles.MODE) < 0:
+                    raise ValueError("Particle Tracking requires HALF VM")
+                self.twiss_mode.setCurrentText(particles.MODE)
+                self.particle_view.restore(record)
+                return
             self.twiss_mode.setCurrentText(record.get("request", {}).get("mode", "Design Comparison"))
             if record.get("schema_version") == "twiss_result_v2":
                 self._restore_twiss_inputs(record)
@@ -6496,6 +6607,8 @@ class myWindow(QWidget,Ui_Form):
             self.latest_scan_completion = None
             self._scan_result_ready = False
             self._invalidate_twiss()
+            if self.particle_view.active:
+                self.twiss_mode.setCurrentText("Beam Mismatch")
             self.twiss_measurement = None
             self.twiss_snapshots.clear()
             self.twiss_energy.clear()
@@ -6696,6 +6809,8 @@ class myWindow(QWidget,Ui_Form):
             self.twiss_status_edit.setText("Error")
             self._warn_twiss(result["error"])
             return
+        if result.get("schema_version") == "twiss_particles_v1":
+            return self.particle_view.show(result, historical=historical)
         self.twiss_result = result
         request = result["request"]
         curves = result["curves"]
@@ -6769,6 +6884,8 @@ class myWindow(QWidget,Ui_Form):
             QTimer.singleShot(250, self.close)
             return
         self._closing = True
+        if self._twiss_is_running():
+            self._stop_particle_tracking()
         self.beam_image_timer.stop()
         if hasattr(self, "multi_screen_workspace"):
             self.multi_screen_workspace.stop()
@@ -6810,6 +6927,7 @@ class TwissSnapshotThread(QThread):
 
 class twissCalThread(QThread):
     trigger = pyqtSignal(dict)
+    progress = pyqtSignal(int, str)
 
     def __init__(self, model, request, revision, context):
         super().__init__()
@@ -6818,6 +6936,18 @@ class twissCalThread(QThread):
 
     def run(self):
         try:
+            if self.request["mode"] == particles.MODE:
+                result = particles.run_tracking_comparison(
+                    self.context, self.model, self.request, self.isInterruptionRequested,
+                    lambda text: self.progress.emit(self.revision, text))
+                self.request.pop("archived_inputs", None)
+                result.update(schema_version="twiss_particles_v1", revision=self.revision,
+                              timestamp=datetime.now().astimezone().isoformat(timespec="seconds"),
+                              machine_id=self.context.machine.id, backend=self.context.control_backend.name,
+                              source_element=self.request["source"], plane=self.request["plane"],
+                              request=self.request, calculation_method="particle_tracking")
+                self.trigger.emit(result)
+                return
             observation = None
             if self.request["mode"] == "Tracking Validation":
                 try:

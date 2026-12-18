@@ -139,3 +139,75 @@ class TwissGuiTests(unittest.TestCase):
         self.assertTrue(self.errors)
         self.assertIsNone(w.twissCal)
         self.pv.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("elegant"), "requires Elegant")
+    def test_particle_run_planes_residuals_and_archive_preserve_measurement(self):
+        from copy import deepcopy
+        from half_linac.src.apps.emit_measure import twiss_particle_view
+        w = self.w
+        w._use_latest_fit_for_twiss()
+        old = w._twiss_values()
+        state = deepcopy(self.model.state)
+        state["control"].pop("bunched_beam")
+        state["control"]["sdds_beam"] = dict(input='"HALFpre_1A_main_n30000.dat"', input_type='"elegant"')
+        run = dict(input_state=state, session="offline", calculation=1, input_version="fixture")
+        with patch.object(twiss_particle_view, "read_observation", return_value=run), patch.object(
+                main.particles, "read_observation", return_value=run) as read:
+            w.twiss_mode.setCurrentText(main.particles.MODE)
+            self.assertTrue(w.lineEdit.isReadOnly())
+            self.assertEqual(w.comboBox_2.itemText(0), self.model.names[0])
+            w.comboBox_2.setCurrentText("QT02")
+            w.start_twissCalc()
+            self.assertFalse(self.errors)
+            self.assertTrue(w.twissCal.wait(60000))
+            self.app.processEvents()
+            self.assertFalse(self.errors)
+            self.assertEqual(set(w._twiss_displayed), {"tracking", "linear6"})
+            self.assertEqual(w.twiss_result["reference_index"], self.model.names.index("QT02"))
+            self.assertGreater(float(w.twiss_energy.text()), 2000)
+            w.twiss_visible["linear2"].click()
+            w.twiss_metric_buttons["bmag"].click()
+            self.assertEqual(set(w._twiss_displayed), {"linear2", "linear6"})
+            w.twiss_residual.setChecked(True)
+            for metric in ("rms", "norm", "beta"):
+                w.twiss_metric_buttons[metric].click()
+                self.assertIn("relative error", w.twiss_plot_widget.axes.get_ylabel())
+            w.twiss_plane_combo.setCurrentIndex(1)
+            self.assertEqual(w.latest_twiss_summary["plane"], "yplane")
+            self.assertEqual(len(self.path.read_text().splitlines()), 1)
+            record = json.loads(self.path.read_text())
+            self.assertEqual(record["schema_version"], "twiss_particles_v1")
+            w.twiss_edge.setCurrentText("Exit")
+            self.assertIsNone(w.twiss_result)
+            w.particle_view.restore(record)
+            self.assertFalse(self.errors)
+            self.assertIn("History", w.twiss_diagnostics.text())
+            self.assertEqual(len(self.path.read_text().splitlines()), 1)
+            read.assert_called_once()
+            w.twiss_mode.setCurrentText("Beam Mismatch")
+            self.assertFalse(w.lineEdit.isReadOnly())
+            self.assertEqual(w._twiss_values(), old)
+            self.assertEqual(w.twiss_source.currentText(), "Measurement")
+            self.pv.assert_not_called()
+
+    def test_particle_stop_invalidates_late_result(self):
+        from half_linac.src.apps.emit_measure import twiss_particle_view
+        import time
+        def run(context, model, request, cancelled, progress):
+            for _ in range(100):
+                if cancelled():
+                    raise InterruptedError
+                time.sleep(.01)
+            raise AssertionError("did not cancel")
+        w = self.w
+        with patch.object(twiss_particle_view, "read_observation", return_value=dict(input_state=self.model.state)), \
+                patch.object(main.particles, "run_tracking_comparison", side_effect=run):
+            w.twiss_mode.setCurrentText(main.particles.MODE)
+            w.start_twissCalc()
+            w.twiss_stop.click()
+            self.assertTrue(w.twissCal.wait(5000))
+            self.app.processEvents()
+        self.assertFalse(self.errors)
+        self.assertIsNone(w.twiss_result)
+        self.assertFalse(self.path.exists())
+        self.assertTrue(w.pushButton_4.isEnabled())
