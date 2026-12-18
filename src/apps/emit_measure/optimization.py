@@ -22,6 +22,11 @@ class RestoreFailure(RuntimeError):
     pass
 
 
+def reference_scan_counts(algorithm):
+    """Return the baseline and independent verification scan counts."""
+    return (1, 1) if algorithm == 'cbo' else (2, 2)
+
+
 @dataclass(frozen=True)
 class OptimizationVariable:
     element_id: str
@@ -150,7 +155,7 @@ class OptimizationConfig:
             raise ValueError('BO random seed must be a non-negative integer.')
         if self.algorithm in ('bo', 'cbo'):
             initial_samples = self.effective_bo_initial_samples()
-            search_budget = self.max_measurements - 4
+            search_budget = self.max_measurements - sum(reference_scan_counts(self.algorithm))
             maximum = search_budget + (1 if self.algorithm == 'cbo' else 0)
             if initial_samples < 3 or initial_samples > maximum:
                 raise ValueError(
@@ -300,13 +305,18 @@ class OptimizationSession:
                 )
             else:
                 from half_linac.src.apps.emit_measure.algorithms.emittance_constrained_bo import optimize_currents
-                optimizer = lambda evaluate, low, high, initial, budget, **kwargs: optimize_currents(
-                    evaluate, low, high, initial, budget,
-                    initial_samples=config.effective_bo_initial_samples(),
-                    exploration=config.bo_exploration,
-                    random_seed=int(config.bo_random_seed),
-                    **kwargs,
-                )
+
+                def optimizer(evaluate, low, high, initial, budget, **kwargs):
+                    # A baseline retry uses one scan. The valid baseline still seeds the design.
+                    initial_samples = min(config.effective_bo_initial_samples(), budget + 1)
+                    self.summary['optimizer']['initial_samples'] = initial_samples
+                    return optimize_currents(
+                        evaluate, low, high, initial, budget,
+                        initial_samples=initial_samples,
+                        exploration=config.bo_exploration,
+                        random_seed=int(config.bo_random_seed),
+                        **kwargs,
+                    )
         self.optimizer = optimizer
         self.records = []
         self.initial = None
@@ -459,11 +469,10 @@ class OptimizationSession:
         limits = {}
         for constraint in self.config.charge_constraints:
             element_id = constraint.element_id
-            samples = [self._charge_summary(record, element_id) for record in baseline]
-            mean = sum(sample['value'] for sample in samples) / len(samples)
+            sample = self._charge_summary(baseline, element_id)
             limits[element_id] = {
-                **constraint.to_dict(), 'unit': samples[0].get('unit', 'nC'),
-                'baseline': mean, 'minimum': constraint.minimum_at(mean),
+                **constraint.to_dict(), 'unit': sample.get('unit', 'nC'),
+                'baseline': sample['value'], 'minimum': constraint.minimum_at(sample['value']),
             }
         self.charge_limits = limits
         primary = limits[self.config.charge_constraint.element_id]
@@ -474,8 +483,7 @@ class OptimizationSession:
                 c.element_id: limits[c.element_id]
                 for c in self.config.additional_charge_constraints
             }
-        for record in baseline:
-            self._update_record_feasibility(record)
+        self._update_record_feasibility(baseline)
         self.save()
 
     def run(self):
@@ -503,22 +511,17 @@ class OptimizationSession:
             self.config.point(self.initial)  # All bounds must contain the actual initial setpoints.
             self.summary['initial_readback'] = self.config.named(self.config.point(self.device.readback(), bounded=False))
             self.save()
-            baseline = [self.acquire(self.initial, 'Baseline', reserve=2) for _ in range(2)]
+            baseline_count, verify_count = reference_scan_counts(self.config.algorithm)
+            baseline = [self.acquire(self.initial, 'Baseline', reserve=verify_count)
+                        for _ in range(baseline_count)]
             if self.config.algorithm == 'cbo':
-                self._set_charge_limits(baseline)
+                self._set_charge_limits(baseline[0])
             if not all(r['feasible'] for r in baseline):
-                failures = {failure for record in baseline for failure in record['constraint_failures']}
-                below = [name for name in self.charge_limits if self._charge_failure(name) in failures]
-                details, unstable = [], []
-                for name in below:
-                    limit = self.charge_limits[name]
-                    if 'minimum_nc' in limit:
-                        lowest = min(self._charge_summary(record, name)['value'] for record in baseline)
-                        details.append(f"Baseline {name} charge {lowest:.4g} nC is below the minimum {limit['minimum']:.4g} nC.")
-                    else:
-                        unstable.append(name)
-                if unstable:
-                    details.append(f'Baseline {", ".join(unstable)} charge is unstable at the configured retention limit.')
+                details = [
+                    f"Baseline {name} charge {limit['baseline']:.4g} nC is below the minimum {limit['minimum']:.4g} nC."
+                    for name, limit in self.charge_limits.items()
+                    if limit['baseline'] < limit['minimum']
+                ]
                 if details:
                     raise RuntimeError(' '.join(details))
                 raise RuntimeError('Baseline exceeds the other-plane limit.')
@@ -527,14 +530,15 @@ class OptimizationSession:
                 for plane in ('x', 'y')
                 if all(plane in record['values'] for record in baseline)
             }
-            self.summary['baseline_difference'] = {
-                plane: abs(baseline[0]['values'][plane] - baseline[1]['values'][plane])
-                for plane in self.baseline
-            }
+            if len(baseline) == 2:
+                self.summary['baseline_difference'] = {
+                    plane: abs(baseline[0]['values'][plane] - baseline[1]['values'][plane])
+                    for plane in self.baseline
+                }
 
             def evaluate(current):
                 current = self.config.point(current)
-                r = self.acquire(current, 'Search', reserve=2)
+                r = self.acquire(current, 'Search', reserve=verify_count)
                 value = r['values'][self.config.plane]
                 if r['feasible'] and (self.best is None or value < self.best['values'][self.config.plane]):
                     self.best = r
@@ -553,7 +557,7 @@ class OptimizationSession:
                 optimizer_args = (
                     evaluate, tuple(v.low for v in self.config.variables),
                     tuple(v.high for v in self.config.variables), self.initial,
-                    self.config.max_measurements - len(self.records) - 2,
+                    self.config.max_measurements - len(self.records) - verify_count,
                 )
                 if self.config.algorithm == 'cbo':
                     other_plane = 'y' if self.config.plane == 'x' else 'x'
@@ -576,12 +580,13 @@ class OptimizationSession:
             except BudgetExhausted:
                 self.checkpoint()  # Measurement budget reserves verification; time does not.
             if self.best is not None:
-                verify = [self.acquire(self.best['point'], 'Verify best') for _ in range(2)]
-                mean = sum(r['values'][self.config.plane] for r in verify) / 2
+                verify = [self.acquire(self.best['point'], 'Verify best') for _ in range(verify_count)]
+                mean = sum(r['values'][self.config.plane] for r in verify) / len(verify)
                 self.confirmed = all(r['feasible'] for r in verify) and mean < self.baseline[self.config.plane]
                 self.summary['verification_mean'] = mean
-                self.summary['verification_difference'] = abs(
-                    verify[0]['values'][self.config.plane] - verify[1]['values'][self.config.plane])
+                if len(verify) == 2:
+                    self.summary['verification_difference'] = abs(
+                        verify[0]['values'][self.config.plane] - verify[1]['values'][self.config.plane])
             self.summary['status'] = 'complete'
         except Stopped as exc:
             self.summary.update(status='stopped', error=str(exc))

@@ -26,7 +26,7 @@ from half_linac.src.shared.machine_profile import (
 )
 from .optimization import (
     OptimizationConfig, OptimizationVariable, OptimizationSession,
-    EpicsVariableGroup,
+    EpicsVariableGroup, reference_scan_counts,
 )
 from .charge_limit_control import ChargeLimitControl, format_charge_limit
 from .optimization_diagnostics import (
@@ -714,9 +714,8 @@ class OptimizationDialog(QDialog):
         initial_label = QLabel('Initial samples', self.bo_settings)
         initial_label.setProperty('role', 'caption')
         self.bo_initial_samples = QSpinBox(self.bo_settings)
-        self.bo_initial_samples.setRange(3, 996)
+        self.bo_initial_samples.setRange(3, self.count.maximum() - 1)
         self.bo_initial_samples.setFixedHeight(32)
-        self.bo_initial_samples.setToolTip('Includes the current machine point. Must not exceed Max. scans minus 4.')
         self.bo_acquisition_label = QLabel('Acquisition', self.bo_settings)
         self.bo_acquisition_label.setProperty('role', 'caption')
         self.bo_acquisition = QComboBox(self.bo_settings)
@@ -829,7 +828,7 @@ class OptimizationDialog(QDialog):
         buttons.addStretch()
         for button in (self.apply_button, self.restore_button):
             buttons.addWidget(button)
-        self.status = QLabel('Ready. The run restores initial currents; Apply Best requires two verification scans.', self)
+        self.status = QLabel('Ready. The run restores initial currents. Apply Best requires a verified improvement.', self)
         self.status.setWordWrap(True)
         self.status.setObjectName('optStatus')
         self.status.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -865,7 +864,7 @@ class OptimizationDialog(QDialog):
         self.verification_value = QLabel('—')
         for column, (title, value) in enumerate((
                 ('Baseline', self.baseline_value), ('Best candidate', self.candidate_value),
-                ('Verification mean', self.verification_value))):
+                ('Verification', self.verification_value))):
             caption = QLabel(title)
             caption.setProperty('role', 'caption')
             caption.setWordWrap(True)
@@ -1343,16 +1342,21 @@ class OptimizationDialog(QDialog):
         if not self.session and not self.info_active() and not self.multipoint_active():
             self.progress_bar.setMaximum(self.count.value())
         n = len(self.selected_names())
-        search = max(0, self.count.value() - 4)
+        algorithm = self.algorithm.currentData()
+        baseline, verify = reference_scan_counts(algorithm)
+        search = max(0, self.count.value() - baseline - verify)
+        maximum = search + (1 if algorithm == 'cbo' else 0)
+        self.bo_initial_samples.setToolTip(
+            f'Includes the current machine point. Maximum for this budget is {maximum}.')
         bo_note = (f' · {self.bo_initial_samples.value()} initial samples'
-                   if self.algorithm.currentData() in ('bo', 'cbo') else '')
+                   if algorithm in ('bo', 'cbo') else '')
         invalid_note = (' Initial samples exceed the search budget.'
-                        if self.algorithm.currentData() in ('bo', 'cbo')
-                        and self.bo_initial_samples.value() > search + (self.algorithm.currentData() == 'cbo') else '')
+                        if algorithm in ('bo', 'cbo') and self.bo_initial_samples.value() > maximum else '')
         algorithm_name = {
             'bo': 'Bayesian Optimization', 'cbo': 'Constrained Bayesian Optimization',
-        }.get(self.algorithm.currentData(), 'RCDS')
-        self.budget_note.setText(f'{n} selected · {algorithm_name}{bo_note} · {search} search scans + 4 baseline / verification scans.'
+        }.get(algorithm, 'RCDS')
+        self.budget_note.setText(f'{n} selected · {algorithm_name}{bo_note} · '
+                                f'{baseline} baseline + {search} search scans + {verify} verification.'
                                 + invalid_note
                                 + (' More variables usually need more scans.' if n > 1 else ''))
 

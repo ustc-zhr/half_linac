@@ -138,6 +138,7 @@ class SessionTests(unittest.TestCase):
         evaluations = []
 
         def optimizer(fn, low, high, initial, budget, **kwargs):
+            self.assertEqual(budget, 18)
             self.assertEqual(kwargs['constraint_bounds'][0], (None, 3))
             self.assertAlmostEqual(kwargs['constraint_bounds'][1][0], .95)
             self.assertEqual(len(kwargs['seed_observations']), 1)
@@ -162,6 +163,11 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(session.best['currents']['SS01'], 4)
         self.assertAlmostEqual(session.charge_baseline, 1.)
         self.assertAlmostEqual(session.charge_minimum, .95)
+        self.assertEqual([r['stage'] for r in session.records],
+                         ['Baseline', 'Search', 'Search', 'Verify best'])
+        self.assertNotIn('baseline_difference', session.summary)
+        self.assertNotIn('verification_difference', session.summary)
+        self.assertEqual(session.summary['verification_mean'], 2.)
         self.assertTrue(session.confirmed)
 
     def test_constrained_bo_can_model_charge_without_other_plane(self):
@@ -196,7 +202,7 @@ class SessionTests(unittest.TestCase):
             charge_constraint=ChargeConstraint(),
             additional_charge_constraints=(ChargeConstraint(element_id='ICT02', minimum_nc=1.8),),
         )
-        ict2 = iter((2.1, 2.3, 1.7, 1.9, 1.9, 1.7))
+        ict2 = iter((2.1, 1.7, 1.9, 1.7))
         optimizer_outputs = []
 
         def measure(*_):
@@ -207,26 +213,26 @@ class SessionTests(unittest.TestCase):
 
         def optimizer(fn, *_args, **kwargs):
             self.assertEqual(kwargs['constraint_bounds'], ((None, 3), (.95, None), (1.8, None)))
-            self.assertEqual(kwargs['seed_observations'], (((5.,), .5, (2., 1., (2.1 + 2.3) / 2)),))
+            self.assertEqual(kwargs['seed_observations'], (((5.,), .5, (2., 1., 2.1)),))
             optimizer_outputs.extend([fn(3.)[1], fn(4.)[1]])
 
         session = self.session(measure=measure, optimizer=optimizer)
         self.assertEqual(session.run()['status'], 'complete')
         self.assertEqual(optimizer_outputs, [(2., 1., 1.7), (2., 1., 1.9)])
-        self.assertEqual(session.records[2]['constraint_failures'], ['charge_limit:ICT02'])
+        self.assertEqual(session.records[1]['constraint_failures'], ['charge_limit:ICT02'])
         self.assertEqual(session.best['currents']['SS01'], 4.)
         self.assertEqual(session.records[-1]['constraint_failures'], ['charge_limit:ICT02'])
         self.assertFalse(session.confirmed)
         self.assertEqual(self.device.restores, [5.])
         self.assertEqual(session.summary['additional_charge_constraints']['ICT02']['minimum_nc'], 1.8)
 
-    def test_constrained_bo_stops_if_either_baseline_scan_misses_absolute_minimum(self):
+    def test_constrained_bo_stops_if_baseline_misses_absolute_minimum(self):
         self.config = single_config('SS01', 1, 9, 'x', None, algorithm='cbo',
                                     charge_constraint=ChargeConstraint(minimum_nc=.42))
-        charges = iter((.40, .44))
         optimizer = unittest.mock.Mock()
-        session = self.session(measure=lambda *_: charged_result(2, charge=next(charges)), optimizer=optimizer)
+        session = self.session(measure=lambda *_: charged_result(2, charge=.40), optimizer=optimizer)
         self.assertEqual(session.run()['status'], 'failed')
+        self.assertEqual(len(session.records), 1)
         self.assertIn('0.4 nC is below the minimum 0.42 nC', session.summary['error'])
         self.assertEqual(session.charge_minimum, .42)
         self.assertEqual(self.device.restores, [5.])
@@ -266,28 +272,46 @@ class SessionTests(unittest.TestCase):
         self.assertIn('ICT01 charge summary', session.summary['error'])
         self.assertEqual(self.device.restores, [5])
 
-    def test_constrained_bo_rejects_unstable_charge_baseline(self):
-        config = single_config(
-            'SS01', 1, 9, 'x', 3, algorithm='cbo', bo_initial_samples=3,
-            charge_constraint=ChargeConstraint(retention=.95),
-        )
-        charges = iter((1., .8))
-        optimizer = unittest.mock.Mock()
+    def test_constrained_bo_reserves_one_independent_verification(self):
+        self.config = single_config('SS01', 1, 9, 'x', 3, algorithm='cbo', max_measurements=5,
+                                    bo_initial_samples=4, charge_constraint=ChargeConstraint())
+        values = iter((5., 2., 1., 3., 6.))
         session = OptimizationSession(
-            config, self.device, lambda *_: charged_result(2, charge=next(charges)),
-            Path(self.temp.name) / 'cbo-unstable', optimizer=optimizer,
+            self.config, self.device, lambda *_: charged_result(next(values)),
+            Path(self.temp.name) / 'cbo-budget',
         )
-        self.assertEqual(session.run()['status'], 'failed')
-        self.assertIn('unstable', session.summary['error'])
-        optimizer.assert_not_called()
+        self.assertEqual(session.run()['status'], 'complete')
+        self.assertEqual([r['stage'] for r in session.records],
+                         ['Baseline', 'Search', 'Search', 'Search', 'Verify best'])
+        self.assertEqual(session.records[-1]['point'], session.records[2]['point'])
+        self.assertEqual(session.summary['verification_mean'], 6.)
+        self.assertFalse(session.confirmed)
         self.assertEqual(self.device.restores, [5])
+        with self.assertRaisesRegex(ValueError, 'search budget'):
+            single_config('SS01', 1, 9, 'x', 3, algorithm='cbo', max_measurements=5,
+                          bo_initial_samples=5, charge_constraint=ChargeConstraint()).validate()
+
+    def test_constrained_bo_baseline_retry_uses_search_budget(self):
+        config = single_config('SS01', 1, 9, 'x', 3, algorithm='cbo', max_measurements=5,
+                               bo_initial_samples=4, charge_constraint=ChargeConstraint())
+        scans = iter((result(5.), charged_result(5., charge=.8), charged_result(3.),
+                      charged_result(2.), charged_result(2.5)))
+        session = OptimizationSession(config, self.device, lambda *_: next(scans),
+                                      Path(self.temp.name) / 'cbo-retry')
+        self.assertEqual(session.run()['status'], 'complete')
+        self.assertEqual([r['stage'] for r in session.records],
+                         ['Baseline', 'Baseline', 'Search', 'Search', 'Verify best'])
+        self.assertEqual(session.summary['optimizer']['initial_samples'], 3)
+        self.assertAlmostEqual(session.charge_minimum, .76)
+        self.assertTrue(session.confirmed)
+        self.assertEqual(self.device.restores, [5.])
 
     def test_constrained_bo_low_charge_verification_disables_apply(self):
         config = single_config(
             'SS01', 1, 9, 'x', 3, algorithm='cbo', bo_initial_samples=3,
             charge_constraint=ChargeConstraint(retention=.95),
         )
-        charges = iter((1., 1., 1., .9, .9))
+        charges = iter((1., 1., .9))
 
         def measure(*_):
             return charged_result((self.device.value - 3) ** 2 + 1, charge=next(charges))
@@ -302,8 +326,7 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(session.run()['status'], 'complete')
         self.assertEqual(session.best['currents']['SS01'], 3.)
         self.assertFalse(session.confirmed)
-        self.assertTrue(all('charge_limit' in record['constraint_failures']
-                            for record in session.records[-2:]))
+        self.assertIn('charge_limit', session.records[-1]['constraint_failures'])
 
     def test_invalid_measurement_retried_once_then_aborts(self):
         calls = []
@@ -412,6 +435,8 @@ class SessionTests(unittest.TestCase):
             optimizer=lambda fn, low, high, initial, budget: fn(initial),
         )
         session.run()
+        self.assertEqual([r['stage'] for r in session.records],
+                         ['Baseline', 'Baseline', 'Search', 'Verify best', 'Verify best'])
         self.assertEqual(session.summary['optimizer']['name'], 'bo')
         self.assertEqual(session.summary['optimizer']['acquisition'], 'expected improvement')
         self.assertEqual(session.summary['optimizer']['initial_samples'], 4)

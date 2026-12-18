@@ -346,6 +346,7 @@ class DialogTests(unittest.TestCase):
         main.epics.caput.assert_not_called()
 
     def test_algorithm_settings_are_dynamic_and_bo_default_tracks_variables(self):
+        self.assertIn('2 baseline + 16 search scans + 2 verification', self.dialog.budget_note.text())
         self.assertFalse(self.dialog.rcds_settings.isHidden())
         self.assertTrue(self.dialog.bo_settings.isHidden())
         self.dialog.algorithm.setCurrentIndex(self.dialog.algorithm.findData('bo'))
@@ -360,6 +361,7 @@ class DialogTests(unittest.TestCase):
         self.assertTrue(self.dialog.bo_exploration.isHidden())
         self.assertFalse(self.dialog.bo_kappa.isHidden())
         self.dialog.algorithm.setCurrentIndex(self.dialog.algorithm.findData('cbo'))
+        self.assertIn('1 baseline + 18 search scans + 1 verification', self.dialog.budget_note.text())
         self.assertTrue(self.dialog.bo_acquisition.isHidden())
         self.assertFalse(self.dialog.bo_exploration.isHidden())
         self.assertFalse(self.dialog.bo_advanced.isHidden())
@@ -368,6 +370,8 @@ class DialogTests(unittest.TestCase):
         self.assertEqual(self.dialog.bo_initial_samples.value(), 8)
         self.dialog.count.setValue(7)
         self.assertIn('exceed the search budget', self.dialog.budget_note.text())
+        self.dialog.bo_initial_samples.setValue(6)
+        self.assertNotIn('exceed the search budget', self.dialog.budget_note.text())
         self.dialog.algorithm.setCurrentIndex(self.dialog.algorithm.findData('rcds'))
         self.assertFalse(self.dialog.rcds_settings.isHidden())
         self.assertTrue(self.dialog.bo_settings.isHidden())
