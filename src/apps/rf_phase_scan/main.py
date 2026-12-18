@@ -202,7 +202,8 @@ QFileDialog QToolButton:disabled {{ color: {p['muted']}; }}
 QDialog#batchHistoryDialog QScrollBar,
 QFileDialog QScrollBar {{ background: {p['input']}; color: {p['text']}; }}
 QHeaderView::section {{ background: {p['summary']}; color: {p['text']}; border: none; border-right: 1px solid {p['border']}; border-bottom: 1px solid {p['border']}; padding: 5px; font-weight: 700; }}
-QHeaderView#crestHeader::section {{ font-size: 12px; padding: 4px 2px; }}
+QHeaderView#crestHeader {{ font-size: 12px; font-weight: 700; }}
+QHeaderView#crestHeader::section {{ padding: 4px 2px; }}
 QHeaderView#scanTableHeader::section {{ font-size: 13px; }}
 QCheckBox {{ color: {p['text']}; font-size: 12px; font-weight: 600; spacing: 8px; }}
 QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {p['border']}; border-radius: 4px; background-color: {p['input']}; }}
@@ -943,6 +944,7 @@ class RFPhaseScanWindow(QMainWindow):
         self.auto_tune_settings_button.clicked.connect(self._show_auto_tune_settings)
         self._sync_phase_mode_labels()
         self._apply_theme()
+        self.crest_stations.set_initial_column_widths()
         self._redraw_plot()
         self._draw_diagnostic_placeholders()
         self._build_background_dialog()

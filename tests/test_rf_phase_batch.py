@@ -348,6 +348,9 @@ def test_crest_station_selection_and_apply_policy(monkeypatch):
         expected_stations = [f"LLRF{index:02d}" for index in range(1, 21)]
         assert list(stations.rows) == expected_stations
         assert stations.table.rowCount() == len(expected_stations)
+        header = stations.table.horizontalHeader()
+        for col, title in enumerate(stations.COLUMNS):
+            assert header.sectionSize(col) >= header.sectionSizeHint(col), title
         assert [d.element_id for d in stations.selected_devices()] == ["LLRF01"]
         assert stations.apply_qualified.isChecked()
         assert not stations.extrapolate.isHidden()

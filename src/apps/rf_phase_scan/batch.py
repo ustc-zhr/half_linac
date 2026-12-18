@@ -1029,7 +1029,9 @@ class CrestStationPanel(QFrame):
         self.table = QTableWidget(len(devices), len(self.COLUMNS), self)
         self.table.setObjectName("crestStations")
         self.table.setShowGrid(False)
-        self.table.horizontalHeader().setObjectName("crestHeader")
+        header = self.table.horizontalHeader()
+        header.setObjectName("crestHeader")
+        header.setSectionResizeMode(QHeaderView.Interactive)
         self.table.setHorizontalHeaderLabels(self.COLUMNS)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -1037,11 +1039,6 @@ class CrestStationPanel(QFrame):
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(27)
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.Interactive)
-        for col, width in enumerate((34, 76, 65, 76, 52, 73)):
-            self.table.setColumnWidth(col, width)
-        header.setStretchLastSection(True)
         self.setMinimumWidth(525)
         self.selectors = []
         for row, device in enumerate(devices):
@@ -1082,6 +1079,13 @@ class CrestStationPanel(QFrame):
                        window.measurement_samples, window.measurement_interval, window.auto_tune_settle):
             editor.valueChanged.connect(self.refresh_controls)
         window.phase_mode.currentIndexChanged.connect(self.refresh_controls)
+
+    def set_initial_column_widths(self):
+        header = self.table.horizontalHeader()
+        header.ensurePolished()
+        for col, width in enumerate((34, 76, 65, 76, 52, 73, 74)):
+            self.table.setColumnWidth(col, max(width, header.sectionSizeHint(col) + 4))
+        header.setStretchLastSection(True)
 
     def selected_devices(self):
         return [device for device, box in zip(self.devices, self.selectors) if box.isChecked()]
