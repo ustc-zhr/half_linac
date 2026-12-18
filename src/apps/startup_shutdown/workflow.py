@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import math
 from threading import Condition, Event
 import time
@@ -30,6 +30,16 @@ def sample_fct(io, name):
         return asdict(sample)
     except (RuntimeError, ValueError, TypeError, OSError, *getattr(io, "channel_errors", ())) as exc:
         return {"error": str(exc)}
+
+
+def enum_on_index(pv, on_label):
+    metadata = pv.get_ctrlvars(timeout=1) or {}
+    labels = tuple(str(item).strip().casefold() for item in metadata.get("enum_strs") or ())
+    on = on_label.casefold()
+    off = {"on": "off", "enabled": "disabled"}[on]
+    if len(labels) != 2 or set(labels) != {on, off}:
+        raise RuntimeError(f"{pv.pvname}: expected {on}/{off} enum labels, got {labels!r}.")
+    return labels.index(on)
 
 
 class EpicsMachineIO(EpicsIO):
@@ -136,12 +146,29 @@ class Workflow:
 
     def run(self):
         with self._lock(f"{self.runtime.context.control_backend.name}_{APP_NAME}"):
+            self._resolve_switches()
             if self.plan.action == STARTUP:
                 self._startup()
             elif self.plan.action == SHUTDOWN:
                 self._shutdown()
             else:
                 raise ValueError(f"Unknown action {self.plan.action!r}.")
+
+    def _resolve_switches(self):
+        # Resolve all polarities before the first write, including timing OFF.
+        def resolve(name, value):
+            if isinstance(value, int):
+                return value
+            self.control.check()
+            index = enum_on_index(self.io.pv(name), value)
+            self.record({"event": "enum_resolved", "pv": name, "label": value, "index": index})
+            return index
+
+        switches = tuple(replace(s, on_command=resolve(s.command, s.on_command),
+                                 on_readback=resolve(s.readback, s.on_readback))
+                         for s in self.plan.switches)
+        self.plan = replace(self.plan, switches=switches,
+                            timing_on=resolve(self.runtime.timing, self.plan.timing_on))
 
     def _startup(self):
         self._begin("hv_on")

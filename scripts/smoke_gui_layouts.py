@@ -317,11 +317,16 @@ def _check_startup_shutdown(window) -> None:
                    and real_dialog.timing_label.text() == "1", "read-only gun signals")
         for action in (STARTUP, SHUTDOWN):
             real_dialog.workflow_buttons[action].click()
-            reason = "disabled pending commissioning" if action == STARTUP else "gun_hv_on_command"
-            if (real_dialog.run_button.isEnabled() or real_dialog.busy
+            if (real_dialog.run_button.isEnabled() != (action == SHUTDOWN) or real_dialog.busy
                     or real_dialog.step_stack.currentWidget() is not real_dialog.step_pages[action]
-                    or reason not in real_dialog.message.text()):
-                raise AssertionError(f"The real {action} preview did not keep writes disabled.")
+                    or (action == STARTUP and "disabled pending commissioning" not in real_dialog.message.text())):
+                raise AssertionError(f"Unexpected real {action} preview or execution permissions.")
+        with patch("half_linac.src.apps.startup_shutdown.window.QMessageBox.question",
+                   return_value=0) as confirmation:
+            real_dialog.run_button.click()
+            confirmation.assert_called_once()
+            if real_dialog.busy:
+                raise AssertionError("Declining shutdown must not start a worker.")
         readings[runtime.voltage_readback] = None
         readings[runtime.timing] = 0
         wait_until(lambda: real_dialog.gun_label.text() == "Set 50 · Readback Unavailable"

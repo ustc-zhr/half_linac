@@ -1,7 +1,7 @@
 from dataclasses import replace
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from repo_bootstrap import ensure_repo_import_path
@@ -228,12 +228,15 @@ class WorkflowTests(unittest.TestCase):
                 self.run_workflow(self.runtime.plan(SHUTDOWN))
         self.assertFalse(any(e.get("step") == "valve_close" for e in self.events))
 
-    def test_real_is_fail_closed_and_only_half_is_supported(self):
+    def test_only_half_real_shutdown_is_enabled(self):
         runtime = load_runtime("half", "real")
         with self.assertRaisesRegex(MachineProfileError, "disabled pending commissioning"):
             runtime.plan(STARTUP)
-        with self.assertRaisesRegex(MachineProfileError, "gun_hv_on_command"):
-            runtime.plan(SHUTDOWN)
+        plan = runtime.plan(SHUTDOWN)
+        self.assertEqual(plan.hv_timeout, 120)
+        self.assertEqual(plan.zero, ZeroParameters(0.08, 1, 30))
+        self.assertEqual(plan.timing_on, "Enabled")
+        self.assertEqual((plan.switches[-1].on_command, plan.switches[-1].on_readback), ("on", "on"))
         with self.assertRaises(MachineProfileError):
             load_runtime("irfel", "real")
         self.assertEqual(runtime.timing, "IN:TM:EGun:enable:bo")
@@ -241,23 +244,54 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(runtime.magnets)
         self.assertTrue(all(m.low <= 0 <= m.high for m in runtime.magnets))
 
-    def test_shutdown_can_be_configured_independently(self):
+    def test_shutdown_requires_complete_settings_and_write_control(self):
         runtime = load_runtime("half", "real")
         profile = runtime.context.profile
         settings = dict(profile.workflows[APP_NAME])
         settings["real"] = {
-            **settings["real"], "gun_hv_on_command": 1, "gun_hv_on_readback": 1,
-            "timing_on_command": 1, "hv_timeout_s": 10,
-            "zero": {"tolerance": 0.05, "stable": 1, "timeout": 30},
+            **settings["real"],
+            "zero": {**settings["real"]["zero"], "stable": None},
         }
         profile = replace(profile, workflows={**profile.workflows, APP_NAME: settings})
         runtime = replace(runtime, context=replace(runtime.context, profile=profile))
-        self.assertEqual(runtime.plan(SHUTDOWN).zero, ZeroParameters(0.05, 1, 30))
-        with self.assertRaisesRegex(MachineProfileError, "disabled pending commissioning"):
-            runtime.plan(STARTUP)
+        with self.assertRaisesRegex(MachineProfileError, "stable must be a finite number"):
+            runtime.plan(SHUTDOWN)
+        settings["real"]["zero"]["stable"] = 1
         settings.pop("write_control")
         with self.assertRaisesRegex(MachineProfileError, "explicit real write"):
             runtime.plan(SHUTDOWN)
+
+    def test_shutdown_resolves_enum_order_before_any_write(self):
+        plan = self.runtime.plan(SHUTDOWN)
+        gun = replace(plan.switches[-1], on_command="on", on_readback="on")
+        plan = replace(plan, switches=(gun,), timing_on="Enabled", hv_timeout=0.1)
+        labels = {gun.command: ("ON", "off"), gun.readback: ("off", "on"),
+                  self.runtime.timing: (" Enabled ", "Disabled")}
+
+        def pv(name):
+            channel = Mock(pvname=name)
+            channel.get_ctrlvars.return_value = {"enum_strs": labels[name]}
+            return channel
+
+        original = self.io.put
+
+        def put(name, value):
+            original(name, value)
+            if name == gun.command:
+                self.io.signals[gun.readback] = 1 - value
+
+        self.io.signals[gun.readback] = 1
+        with patch.object(self.io, "pv", create=True, side_effect=pv), patch.object(
+                self.io, "put", side_effect=put) as writes:
+            for invalid in ((), ("Enabled", "Enabled"), ("Off", "On")):
+                labels[self.runtime.timing] = invalid
+                with self.assertRaisesRegex(RuntimeError, "expected enabled/disabled"):
+                    self.run_workflow(plan)
+                writes.assert_not_called()
+            labels[self.runtime.timing] = (" Enabled ", "Disabled")
+            self.run_workflow(plan)
+            self.assertEqual([c.args for c in writes.call_args_list],
+                             [(self.runtime.timing, 1), (gun.command, 1)])
 
     def test_startup_uses_the_commissioned_cycle_group_and_explicit_polarity(self):
         runtime = load_runtime("half", "real")

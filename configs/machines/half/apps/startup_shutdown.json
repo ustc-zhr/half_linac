@@ -7,14 +7,14 @@
   "real": {
     "startup_enabled": false,
     "shutdown_enabled": true,
-    "gun_hv_on_command": null,
-    "gun_hv_on_readback": null,
-    "timing_on_command": null,
-    "hv_timeout_s": null,
+    "gun_hv_on_command": "on",
+    "gun_hv_on_readback": "on",
+    "timing_on_command": "Enabled",
+    "hv_timeout_s": 120,
     "zero": {
-      "tolerance": null,
-      "stable": null,
-      "timeout": null
+      "tolerance": 0.08,
+      "stable": 1,
+      "timeout": 30
     }
   }
 }

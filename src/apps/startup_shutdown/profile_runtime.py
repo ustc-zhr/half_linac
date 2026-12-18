@@ -25,8 +25,8 @@ class HvSwitch:
     name: str
     command: str
     readback: str
-    on_command: int = 1
-    on_readback: int = 1
+    on_command: int | str = 1
+    on_readback: int | str = 1
 
 
 @dataclass(frozen=True)
@@ -39,7 +39,7 @@ class CycleGroup:
 class RunPlan:
     action: str
     switches: tuple[HvSwitch, ...]
-    timing_on: int
+    timing_on: int | str
     hv_timeout: float
     cycle_groups: tuple[CycleGroup, ...] = ()
     zero: ZeroParameters | None = None
@@ -144,8 +144,11 @@ def _mapping(value, label):
 
 def _binary(config, key):
     value = config.get(key)
+    label = "Enabled" if key == "timing_on_command" else "on"
+    if isinstance(value, str) and value.strip().casefold() == label.casefold():
+        return label
     if type(value) is not int or value not in (0, 1):
-        raise MachineProfileError(f"{key} must explicitly be 0 or 1.")
+        raise MachineProfileError(f"{key} must be 0, 1 or {label!r}.")
     return value
 
 

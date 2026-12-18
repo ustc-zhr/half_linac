@@ -34,23 +34,21 @@ power supplies may continue towards their last commanded current.
 ## Real commissioning
 
 The HALF `apps/startup_shutdown.json` profile allows real shutdown and keeps
-startup disabled. Null settings prevent execution until the corresponding
-site values have been verified and filled in.
+startup disabled. The operator must confirm before execution.
 
-- Set `gun_hv_on_command`, `gun_hv_on_readback` and `timing_on_command` in
-  the `real` object to the verified binary values. The electron gun timing
-  command uses a maintained enable value. Set `hv_timeout_s` to the accepted HV
-  switch readback deadline in seconds.
+- The gun HV command and readback use `on` / `off` and the maintained gun
+  timing command uses `Enabled` / `Disabled`. Before any write the workflow
+  checks each PV's enum labels independently, ignoring case and whitespace.
+  Missing or unexpected labels stop the run. Each HV switch command has a
+  120 s readback timeout.
 - For startup, populate `real.cycle_groups` in execution order. Each group
   selects machine-native `kinds` and can also name individual `elements`
   where needed. Assign each supply to one group. Use `endpoints_a` with
   `low` and `high`, or explicitly select `use_machine_limits` after
   verifying those endpoints. Set `parameters` with `cycles`, `rate`, `hold`,
   `tolerance`, `stable` and `timeout`. Units are A/s, A and seconds.
-- For shutdown, populate `real.zero` with `tolerance` (A), `stable` (seconds) and
-  `timeout` (seconds), approved for the full magnet set. No `rate` is required.
-  The app derives targets from the machine profile and verifies the setpoints
-  and current readbacks at zero.
+- During shutdown, each supply must reach a zero setpoint and maintain a
+  current readback within ±0.08 A for 1 s, with a 30 s timeout per supply.
 
 The machine configuration controls activation through `write_control.real` and
 the corresponding `real.startup_enabled` or `real.shutdown_enabled` flag.
