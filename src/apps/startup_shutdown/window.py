@@ -30,7 +30,7 @@ STEPS = {
     ),
     SHUTDOWN: (
         ("timing_off", "Disable electron gun timing"),
-        ("hv_off", "Turn off high voltage"),
+        ("hv_off", "Turn off HV and modulators"),
         ("zero", "Set all magnet currents to zero"),
         ("valve_close", "Close vacuum valve 1"),
     ),
@@ -536,10 +536,13 @@ class StartupShutdownWindow(QDialog):
             else:
                 magnet_summary = f"Set {len(self.runtime.magnets)} magnet currents directly to 0 A."
             modulator_count = len(self.runtime.modulators)
+            hv_summary = (f"Turn on HV for {modulator_count} modulators and the electron gun."
+                          if action == STARTUP else
+                          f"Turn off modulator and gun HV, then turn off all {modulator_count} modulators.")
             answer = QMessageBox.question(
                 self, title,
                 f"Start the {title.lower()} workflow on the real HALF machine?\n\n"
-                f"Switch HV for {modulator_count} modulators and the electron gun.\n"
+                f"{hv_summary}\n"
                 f"{magnet_summary}",
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
             )

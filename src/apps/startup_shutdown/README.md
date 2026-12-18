@@ -18,8 +18,12 @@ record under `runtime/half/<backend>/runs/<run>/events.jsonl`.
    the same step row for observation only, without a threshold or confirmation
    gate. Missing or older-than-five-second data is shown as unavailable. The
    command has no independent timing readback and does not prove absence of beam.
-2. Switch off the modulators' HV enables and electron gun HV directly, and verify
-   their switch readbacks. Modulator main enables and voltage setpoints are unchanged.
+2. Check HV readbacks and write access, then send OFF to each active modulator
+   HV enable and the electron gun HV without waiting for individual state changes.
+   Poll all switches together and show the OFF count, pending devices and time
+   remaining. Once all HV readbacks are OFF, switch off the modulator main
+   enables and verify their independent status readbacks before zeroing magnets.
+   Voltage setpoints are unchanged.
 3. Write **0 A directly** to every magnet current setpoint derived from the machine
    profile, once per shared supply. The power supplies control the slew rate;
    there are no software ramp steps or speed settings. Wait for zero setpoints
@@ -39,8 +43,8 @@ startup disabled. The operator must confirm before execution.
 - The gun HV command and readback use `on` / `off` and the maintained gun
   timing command uses `Enabled` / `Disabled`. Before any write the workflow
   checks each PV's enum labels independently, ignoring case and whitespace.
-  Missing or unexpected labels stop the run. Each HV switch command has a
-  120 s readback timeout.
+  Missing or unexpected labels stop the run. Shutdown uses one 120 s deadline
+  for both HV and modulator shutdown, including checks and readbacks. Startup waits per switch.
 - For startup, populate `real.cycle_groups` in execution order. Each group
   selects machine-native `kinds` and can also name individual `elements`
   where needed. Assign each supply to one group. Use `endpoints_a` with

@@ -49,6 +49,7 @@ class RunPlan:
 class Runtime:
     context: AppContext
     modulators: tuple[HvSwitch, ...]
+    modulator_enables: tuple[HvSwitch, ...]
     gun_hv: HvSwitch
     voltage_set: str
     voltage_readback: str
@@ -82,15 +83,16 @@ class Runtime:
             raise MachineProfileError("Machine Start/Stop requires explicit real write control.")
         for policy_workflow in (APP_NAME, "hv_control", "magnet_cycle"):
             require_workflow_write_allowed(self.context, policy_workflow, f"Machine {action}")
-        for switch in switches:
+        checked = switches + self.modulator_enables if action == SHUTDOWN else switches
+        for switch in checked:
             if not switch.command or not switch.readback or switch.command == switch.readback:
-                raise MachineProfileError(f"{switch.name} requires separate HV command and status channels.")
+                raise MachineProfileError(f"{switch.name} requires separate switch command and status channels.")
         command_on = _binary(real, "gun_hv_on_command")
         readback_on = _binary(real, "gun_hv_on_readback")
         gun = replace(self.gun_hv, on_command=command_on, on_readback=readback_on)
         switches = (*self.modulators, gun)
-        if len({pv for switch in switches for pv in (switch.command, switch.readback)}) != 2 * len(switches):
-            raise MachineProfileError("HV switches must have unique command and status channels.")
+        if len({pv for switch in checked for pv in (switch.command, switch.readback)}) != 2 * len(checked):
+            raise MachineProfileError("HV and modulator switches must have unique command and status channels.")
         timing_on = _binary(real, "timing_on_command")
         hv_timeout = _number(real, "hv_timeout_s")
         if hv_timeout <= 0:
@@ -121,13 +123,19 @@ def load_runtime(machine_id: str, backend: str) -> Runtime:
         for mod in hv.modulators
     )
 
+    modulator_enables = tuple(
+        HvSwitch(mod.name, f"sim:{mod.name}:mod_set", f"sim:{mod.name}:mod_state")
+        if simulated else HvSwitch(mod.name, mod.enable_1, mod.enable_1_state)
+        for mod in hv.modulators
+    )
+
     def channel(element, key):
         if simulated:
             return f"sim:{element}:{key}"
         return resolve_channel(context, element, key)
 
     return Runtime(
-        context, modulators,
+        context, modulators, modulator_enables,
         HvSwitch("Electron gun", channel("EGUN_HV", "hv_enable_set"),
                  channel("EGUN_HV", "hv_enable_readback")),
         channel("EGUN_HV", "voltage_set"), channel("EGUN_HV", "voltage_readback"),
