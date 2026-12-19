@@ -17,7 +17,7 @@ from PyQt5.QtWidgets import QApplication
 from half_linac.src.shared.machine_profile import load_app_context, resolve_write_target
 from half_linac.src.apps.emit_measure.matching import (
     Point, Twiss, TwissTarget, MeasurementBaseline, MagnetLimit, MatchingRequest, MatchingResult,
-    save_result, compare_measurement,
+    save_result, load_result, compare_measurement,
 )
 from half_linac.src.apps.emit_measure.matching_workspace import MatchingWorkspace
 from half_linac.src.apps.emit_measure.matching_import import import_measurement
@@ -54,6 +54,118 @@ class WorkspaceTests(unittest.TestCase):
             profiles, profiles, profiles, {q: {"current": .5, "suggested": .8, "change": .3} for q in names},
             "model_target_met", {"after_bmag": {"x": 1., "y": 1.}, "before_bmag": {"x": 2., "y": 2.},
                                  "rank": 4, "evaluations": 1, "solver_message": "OK"})
+
+    def test_tracking_is_separate_from_solver_and_cleared_on_edit(self):
+        w = self.workspace
+        self.assertFalse(w.verify_button.isEnabled())
+        result = self.first_match()
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        paths = patch("half_linac.src.apps.emit_measure.matching_workspace.resolve_app_runtime_paths",
+                      return_value={"runs_dir": Path(root.name)})
+        paths.start()
+        self.addCleanup(paths.stop)
+        w.show_result(result)
+        path = w.archive_path
+        self.assertIsNone(load_result(path)[0].tracking)
+        status = w.status.text()
+        row = dict(beta=1., alpha=0., rms_mm=.5, norm_um=10., growth_pct=5.,
+                   peak_m=1., peak_mm=.5, peak_at="QL12 exit", dispersion=None, bmag=1.,
+                   tracking=[.4, .5], linear2=[.4, .45], linear6=[.4, .5])
+        stage = dict(particles=100, lost=2, transmission=98., s_m=[0., 1.],
+                     x=dict(row, bmag=None, dispersion=[.5, 0.]), y=row)
+        entrance = dict(bmag=1., emit_delta_pct=0.)
+        inputs = dict(segment_k1={n: .5 for n in result.magnets}, suggested_k1={n: .8 for n in result.magnets},
+                      files={}, beam={}, rf={}, charge={}, upstream_k1={})
+        stage["pc"] = 200.
+        report = dict(before=stage, after=stage, vm_run=dict(calculation=3, session="test"),
+                      schema="matching_tracking_v1", created_at=result.created_at, inputs=inputs,
+                      record_id=result.record_id, fingerprint=result.model["fingerprint"], entrance_covariance=[],
+                      entrance=dict(x=entrance, y=entrance, vm_mev=114., solver_mev=114.))
+        with patch("half_linac.src.apps.emit_measure.matching_workspace.verify_tracking",
+                   return_value=report) as verify:
+            w.verify_button.click()
+            self.assertFalse(w.apply_button.isEnabled())
+            self.assertFalse(w.verify_button.isEnabled())
+            self.assertTrue(w.worker.wait(3000))
+            self.app.processEvents()
+            verify.assert_called_once()
+        self.assertIs(w.result_tabs.currentWidget(), w.tracking_panel)
+        self.assertIn("X dispersion", w.tracking_panel.notes.text())
+        self.assertEqual(w.tracking_panel.table.item(2, 2).text(), "—")
+        self.assertEqual(w.tracking_panel.table.item(2, 4).text(), "1")
+        self.assertEqual(len(w.tracking_panel.figure.axes), 2)
+        self.assertEqual(w.status.text(), status)
+        self.assertIs(w.result, result)
+        self.assertIsNone(w.comparison)
+        self.assertTrue(w.verify_button.isEnabled())
+        self.assertEqual(w.archive_path, path)
+        self.assertEqual(load_result(path)[0].tracking, report)
+        w.tracking_panel.view.setCurrentIndex(1)
+        self.assertEqual(w.tracking_panel.table.horizontalHeaderItem(1).text(), "Custom")
+        self.assertEqual(w.tracking_panel.table.item(2, 3).text(), "—")
+        self.assertIn("No remeasurement", w.tracking_panel.detail.text())
+        w.energy.setText("120")
+        self.assertFalse(w.verify_button.isEnabled())
+        self.assertFalse(w.tracking_panel.figure.axes)
+        self.assertIsNone(w.tracking_panel.table.item(2, 2))
+        measured = MeasurementBaseline(Point("QL12", "exit"), 114., {"y": Twiss(11, -.25, 1e-8)},
+            "half", "vm", "ALL_MAIN", {n: {"K1": .8} for n in result.magnets}, same_state_declared=True)
+        with patch.object(w.model, "transport", return_value=(measured.planes, 114.)):
+            comparison = compare_measurement(w.model, result, measured)
+        w.show_comparison(comparison)
+        self.assertEqual(w.archive_path, path)
+        saved, check = load_result(path)
+        self.assertEqual(saved.tracking, report)
+        self.assertEqual(check, comparison)
+        self.assertEqual(w.tracking_panel.table.item(0, 4).text(), "—")
+        self.assertEqual(w.tracking_panel.table.item(5, 4).text(), "11")
+        with patch("PyQt5.QtWidgets.QFileDialog.getOpenFileName", return_value=(str(path), "")), \
+             patch.object(w, "error", side_effect=AssertionError):
+            w.open_archive()
+            self.assertTrue(w.stale)
+            self.assertFalse(w.apply_button.isEnabled())
+            self.assertFalse(w.verify_button.isEnabled())
+            self.assertIn("Historical", w.tracking_panel.summary.text())
+            self.assertIn("Segment K1 agrees", w.tracking_panel.detail.text())
+            w.tracking_panel.compare_archive()
+            self.assertEqual(w.tracking_panel.view.currentIndex(), 2)
+            self.assertEqual(w.tracking_panel.table.item(2, 4).text(), "1")
+        w.show_comparison(comparison)
+        self.assertNotEqual(w.archive_path, path)
+        w.show_result(self.first_match())
+        self.assertEqual(len(list(Path(root.name).glob("*/matching.json"))), 3)
+        self.assertIsNone(load_result(w.archive_path)[0].tracking)
+
+    def test_tracking_failure_or_cancel_keeps_suggestion(self):
+        w = self.workspace
+        with patch.object(w, "archive"):
+            w.show_result(self.first_match())
+        status = w.status.text()
+        with patch("half_linac.src.apps.emit_measure.matching_workspace.verify_tracking",
+                   side_effect=ValueError("Missing particles")):
+            w.verify_button.click()
+            self.assertTrue(w.worker.wait(3000))
+            self.app.processEvents()
+        self.assertIn("Missing particles", w.tracking_panel.summary.text())
+        from time import sleep
+
+        def wait_for_stop(context, model, result, cancelled):
+            for _ in range(200):
+                if cancelled():
+                    return
+                sleep(.005)
+            raise AssertionError("No cancellation")
+
+        with patch("half_linac.src.apps.emit_measure.matching_workspace.verify_tracking", wait_for_stop):
+            w.verify_button.click()
+            w.cancel.click()
+            self.assertTrue(w.worker.wait(3000))
+            self.app.processEvents()
+        self.assertIn("cancelled", w.tracking_panel.summary.text())
+        self.assertEqual(w.status.text(), status)
+        self.assertFalse(w.stale)
+        self.assertTrue(w.verify_button.isEnabled())
 
     def test_combine_old_scan_manual_k1_and_reload(self):
         w = self.workspace

@@ -45,12 +45,23 @@ def prepare_tracking_case(context, model, request, folder):
     if state["usedline"] != model.names or request["line"] != model.backend.line_name:
         raise ValueError("Select the full line of the completed VM calculation")
     ref = boundary(model.names, Point(request["source"], request["edge"]), request.get("occurrence"))
-    lattice, control = state["lattice"], state["control"]
+    lattice = state["lattice"]
     if set(design_k1(model)) != {n for n in model.names if lattice[n]["TYPE"].upper() == "QUAD"}:
         raise ValueError("VM and model quadrupoles differ")
     for field in selected["fields"]:
         lattice[field["element_id"]]["K1"] = str(field["value"])
 
+    provenance = freeze_vm_inputs(context, run, state, folder)
+    old = request.get("archived_inputs")
+    if old and (old["files"] != provenance["files"] or old["vm_run"]["input_version"] != run["input_version"]):
+        raise ValueError("VM inputs differ from archive. Select a new K₁ snapshot to run a new case.")
+    return state, ref, provenance
+
+
+def freeze_vm_inputs(context, run, state, folder):
+    """Localize particle and wake files in a private copy of the VM state."""
+    lattice, control = state["lattice"], state["control"]
+    names = state["usedline"]
     if "sdds_beam" not in control or "bunched_beam" in control:
         raise ValueError("VM original SDDS particles required")
     if int(control["run_control"].get("n_steps", 1)) != 1 or float(
@@ -75,7 +86,7 @@ def prepare_tracking_case(context, model, request, folder):
 
     beam = control["sdds_beam"]
     beam["input"] = '"' + freeze(beam["input"]) + '"'
-    for n in dict.fromkeys(model.names):
+    for n in dict.fromkeys(names):
         element = lattice[n]
         if element["TYPE"].upper() == "WATCH":
             element.update(DISABLE="1", FILENAME="unused.out")
@@ -94,12 +105,9 @@ def prepare_tracking_case(context, model, request, folder):
     control.pop("matrix_output", None)
     provenance = dict(vm_run={k: run[k] for k in ("session", "calculation", "input_version")},
                       files=files, seed=setup.get("random_number_seed"),
-                      rf={n: lattice[n] for n in model.names if lattice[n]["TYPE"].upper() in RF_TYPES},
-                      charge={n: lattice[n].get("TOTAL") for n in model.names if lattice[n]["TYPE"] == "CHARGE"})
-    old = request.get("archived_inputs")
-    if old and (old["files"] != files or old["vm_run"]["input_version"] != run["input_version"]):
-        raise ValueError("VM inputs differ from archive. Select a new K₁ snapshot to run a new case.")
-    return state, ref, provenance
+                      rf={n: lattice[n] for n in names if lattice[n]["TYPE"].upper() in RF_TYPES},
+                      charge={n: lattice[n].get("TOTAL") for n in names if lattice[n]["TYPE"] == "CHARGE"})
+    return provenance
 
 
 def _run(model, state, folder, name, cancelled, *, track):

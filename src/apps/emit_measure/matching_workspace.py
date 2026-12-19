@@ -22,6 +22,8 @@ from .matching import (Point, Twiss, TwissTarget, MeasurementBaseline, MagnetLim
                        IterationReference, check_combination,
                        solve_matching, compare_measurement, save_result, save_failure, load_result, export_csv)
 from .matching_model import ElegantMatchingModel
+from .matching_tracking import verify_tracking
+from .matching_tracking_panel import TrackingPanel
 from .matching_import import NoValidMeasurement, import_measurement, measurement_from_dict
 from .matching_execution import K1Execution, save_execution
 from .matching_combine import combination_label
@@ -317,6 +319,11 @@ class MatchingWorkspace(QWidget):
         execution_layout.setContentsMargins(6, 0, 0, 0)
         execution_layout.setSpacing(10)
         self.result_tabs.addTab(execution_scroll, "Apply && verify")
+        self.tracking_panel = None
+        self.tracking_active = False
+        if context.machine.id == "half" and context.control_backend.name == "vm":
+            self.tracking_panel = TrackingPanel()
+            self.result_tabs.addTab(self.tracking_panel, "VM Tracking")
         for tabs in (self.input_tabs, self.result_tabs):
             tabs.setElideMode(Qt.ElideNone)
             tabs.setUsesScrollButtons(True)
@@ -362,7 +369,13 @@ class MatchingWorkspace(QWidget):
         self.cancel = QPushButton("Cancel calculation")
         self.cancel.setProperty("role", "danger")
         self.cancel.clicked.connect(self.stop); self.cancel.setEnabled(False)
-        actions = QHBoxLayout(); actions.addStretch(); actions.addWidget(self.calculate); actions.addWidget(self.cancel)
+        actions = QHBoxLayout(); actions.addStretch(); actions.addWidget(self.calculate)
+        if self.tracking_panel:
+            self.verify_button = QPushButton("Verify Tracking")
+            self.verify_button.setToolTip("Replay the matching snapshot and suggestion with HALF VM particles. No PV access.")
+            self.verify_button.clicked.connect(self.verify_suggestion)
+            actions.addWidget(self.verify_button)
+        actions.addWidget(self.cancel)
         actions.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(actions)
         self.line.currentIndexChanged.connect(self.change_line)
@@ -405,6 +418,8 @@ class MatchingWorkspace(QWidget):
 
     def apply_theme(self, palette):
         self.plot_palette = palette
+        if self.tracking_panel:
+            self.tracking_panel.apply_theme(palette)
         self.figure.patch.set_facecolor(palette["plot_card_bg"])
         if not self.figure.axes:
             axes = self.figure.add_subplot(111)
@@ -514,6 +529,8 @@ class MatchingWorkspace(QWidget):
             return
         self.revision += 1
         self.stale = True
+        if self.tracking_panel:
+            self.tracking_panel.clear()
         self.update_execution_buttons()
         if self.result:
             self.status.setText("Suggestion is stale: inputs changed. Recalculate before exporting K1.")
@@ -956,6 +973,10 @@ class MatchingWorkspace(QWidget):
         self.apply_button.setEnabled(False)
         self.restore_button.setEnabled(False)
         self.calculate.setEnabled(False)
+        if self.tracking_panel:
+            self.verify_button.setEnabled(False)
+            if self.stale:
+                self.tracking_panel.clear()
         self.cancel.setEnabled(True)
         for button in self.operation_buttons: button.setEnabled(False)
         self.worker = MatchingWorker(operation, self)
@@ -968,6 +989,7 @@ class MatchingWorkspace(QWidget):
         self.status.setText(failure["message"])
 
     def task_finished(self):
+        self.tracking_active = False
         self.cancel.setEnabled(False)
         self.input_panel.setEnabled(True)
         self.calculate.setEnabled(self.model is not None)
@@ -1059,6 +1081,8 @@ class MatchingWorkspace(QWidget):
             self.model.assert_unchanged(self.model.fingerprint)
             self.active_matching_request = request
             self.stale = True
+            if self.tracking_panel and self.result_tabs.currentWidget() is self.tracking_panel:
+                self.result_tabs.setCurrentIndex(0)
             self.status.setText(
                 "Calculating fixed-boundary dual-plane match "
                 f"(adaptive budget {initial_evaluations}→{max_evaluations})…"
@@ -1072,6 +1096,9 @@ class MatchingWorkspace(QWidget):
 
     def show_result(self, result):
         self.result = result; self.comparison = None; self.stale = False
+        self.archive_path = None
+        if self.tracking_panel:
+            self.tracking_panel.clear()
         self.update_iteration_controls()
         if result.request.get("target_twiss") is None:
             self.fill_target(result.target_twiss)
@@ -1203,19 +1230,51 @@ class MatchingWorkspace(QWidget):
     def archive(self):
         try:
             paths = resolve_app_runtime_paths(Path(__file__).resolve().parent, self.context)
-            if not getattr(self, "archive_path", None) or self.comparison is None:
+            if not getattr(self, "archive_path", None):
                 stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
                 self.archive_path = paths["runs_dir"] / ("matching_" + stamp) / "matching.json"
             save_result(self.archive_path, self.result, self.comparison)
         except Exception as exc: self.status.setText("Result available; archive failed: " + str(exc))
+
+    def verify_suggestion(self):
+        if not self.tracking_panel or not self.verify_button.isEnabled():
+            return
+        result, model, revision = self.result, self.model, self.revision
+        self.result_tabs.setCurrentWidget(self.tracking_panel)
+        self.tracking_panel.clear("Tracking the original VM particles before and after matching…")
+        self.tracking_active = True
+
+        def completed(report):
+            if self.revision == revision and self.result is result and not self.stale:
+                if result.tracking:
+                    # A later VM observation may have different particles or RF.
+                    # Leave the earlier verification available for comparison.
+                    self.archive_path = None
+                result.tracking = report
+                self.archive()
+                self.tracking_panel.display(result, self.comparison)
+
+        def failed(failure):
+            if self.revision == revision and self.result is result and not self.stale:
+                message = "Tracking cancelled." if failure["cancelled"] else "Tracking unavailable. " + failure["message"]
+                if result.tracking:
+                    self.tracking_panel.display(result, self.comparison, historical=True)
+                    self.tracking_panel.summary.setText(message + " Showing the previous verification.")
+                else:
+                    self.tracking_panel.clear(message)
+
+        self.run_task(lambda cancel: verify_tracking(self.context, model, result, cancel), completed, failed)
 
     def update_execution_buttons(self):
         if not hasattr(self, "apply_button"):
             return
         busy = bool(self.worker and self.worker.isRunning())
         pending = self.execution and self.execution.get("attempted") and self.execution.get("status") not in ("applied", "restored")
-        self.apply_button.setEnabled(bool(self.result and not self.stale and
-            self.result.status in ("model_target_met", "model_improved") and not busy and not pending))
+        usable = bool(self.result and not self.stale and not busy and
+                      self.result.status in ("model_target_met", "model_improved"))
+        if self.tracking_panel:
+            self.verify_button.setEnabled(usable and self.model is not None)
+        self.apply_button.setEnabled(usable and not pending)
         self.restore_button.setEnabled(bool(self.execution and self.execution.get("attempted") and
             self.execution.get("status") != "restored" and not busy))
 
@@ -1395,8 +1454,12 @@ class MatchingWorkspace(QWidget):
             else:
                 self.populate(measurement)
                 self.status.setText("Archived suggestion (historical): recalculate before exporting K1.")
-            if comparison: self.show_comparison(comparison, persist=False)
-            else: self.comparison_label.setText("Not yet remeasured")
+            if comparison:
+                self.show_comparison(comparison, persist=False)
+            else:
+                self.comparison_label.setText("Not yet remeasured")
+                if self.tracking_panel and result.tracking:
+                    self.tracking_panel.display(result, historical=True)
         except Exception as exc:
             self.updating = False; self.error(exc)
 
@@ -1453,10 +1516,15 @@ class MatchingWorkspace(QWidget):
             lines.append("Executed − suggested K1: " + ", ".join(f"{q} {v:+.3g}" for q, v in differences.items()))
         self.comparison_label.setText("\n".join(lines))
         if persist: self.archive()
+        if self.tracking_panel and self.result.tracking:
+            self.tracking_panel.display(self.result, comparison, historical=self.stale)
 
     def stop(self):
         if self.worker and self.worker.isRunning():
             self.worker.requestInterruption()
+            if self.tracking_active:
+                self.tracking_panel.summary.setText("Cancelling tracking…")
+                return
             self.status.setText("Cancelling after the current model call…")
 
     def shutdown(self):

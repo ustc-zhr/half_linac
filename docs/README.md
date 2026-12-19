@@ -30,6 +30,8 @@ profile 时看平台与机器，需要 app 细节时进入应用目录，历史�
 - [Twiss Transport 使用与验证](apps/emittance_twiss_transport_plan.md) 涵盖 K₁ 快照、线性光学对比和 VM 粒子跟踪验证
 - [HALF 全线 Twiss 与粒子跟踪诊断](analysis/half_twiss_optics_diagnosis.md) 对比色散、RF 尾场、损失和二阶传输
 - [HALF 发射度测量链验证](analysis/half_emittance_chain.md) 用逐点跟踪核对 Quad-Scan 和多屏重建，区分视野截断、测宽与反演误差
+- [HALF 测量 Twiss 重建粒子验证](analysis/half_twiss_reconstruction.md) 比较原始粒子、六维高斯束及测量重建在独立屏和色散段的表现
+- [HALF Matching 结果的粒子跟踪验证](analysis/half_matching_tracking.md) 检验四种匹配任务的目标达成、包络、投影发射度和传输效率
 - [HALF PRF09 束尾诊断](analysis/half_prf09_tails.md) 用 93 帧真机归档比较积分窗口、成像扩散和双组分传输
 - [HALF PRF 测宽与束尾文献导读](analysis/half_prf_literature.md) 六篇论文的阅读顺序、关键图表及对后续验证的启发
 

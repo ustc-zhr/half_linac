@@ -182,6 +182,7 @@ class MatchingResult:
     diagnostics: dict
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     record_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    tracking: dict | None = None
 
     @property
     def round_number(self):
@@ -610,6 +611,10 @@ def save_result(path, result, comparison=None):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"schema": SCHEMA, "result": asdict(result), "comparison": comparison}
+    # Keep the solver payload readable by existing emit_matching_v1 readers.
+    tracking = payload["result"].pop("tracking")
+    if tracking is not None:
+        payload["tracking"] = tracking
     temp = path.with_suffix(path.suffix + ".tmp")
     temp.write_text(json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8")
     temp.replace(path)
@@ -637,7 +642,27 @@ def load_result(path):
     data = payload["result"]
     if "record_id" not in data:
         data["record_id"] = uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(data, sort_keys=True)).hex
-    return MatchingResult(**data), payload.get("comparison")
+    result = MatchingResult(**data)
+    tracking = payload.get("tracking")
+    if tracking is not None:
+        if (tracking.get("schema") != "matching_tracking_v1"
+                or tracking.get("record_id") != result.record_id
+                or tracking.get("fingerprint") != result.model["fingerprint"]):
+            raise ValueError("Tracking report does not match the archived suggestion")
+        inputs = tracking["inputs"]
+        expected = inputs["segment_k1"].copy()
+        baseline = result.request["measurement"]["overrides"]
+        if any(value != float(baseline[name]["K1"]) for name, value in expected.items()):
+            raise ValueError("Tracking baseline K1 differs from the matching snapshot")
+        expected.update({name: change["suggested"] for name, change in result.magnets.items()})
+        if inputs["suggested_k1"] != expected:
+            raise ValueError("Tracking K1 differs from the archived suggestion")
+        for stage in (tracking["before"], tracking["after"]):
+            if not stage["s_m"] or any(len(stage[p][key]) != len(stage["s_m"])
+                                       for p in "xy" for key in ("tracking", "linear2", "linear6")):
+                raise ValueError("Incomplete tracking profiles in matching archive")
+        result.tracking = tracking
+    return result, payload.get("comparison")
 
 
 def export_csv(path, result):
