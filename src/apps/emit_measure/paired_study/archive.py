@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import time
@@ -10,6 +11,17 @@ import time
 def encode(data):
     return json.dumps(data, allow_nan=False, ensure_ascii=False, sort_keys=True,
                       separators=(",", ":")).encode("utf-8")
+
+
+def _raw_json(value):
+    """Keep anomalous numeric samples visible without emitting non-standard JSON."""
+    if isinstance(value, dict):
+        return {k: _raw_json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_raw_json(v) for v in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    return value
 
 
 def digest(path):
@@ -35,17 +47,23 @@ class Journal:
         self.path = self.root / "events.jsonl"
         self.seq = 0
         self.sealed = False
+        self.failed = False
         self.record("start", schema="half_paired_study_v1", config=config)
 
     def record(self, kind, **data):
-        if self.sealed:
-            raise ValueError("Run is already sealed")
+        if self.sealed or self.failed:
+            raise ValueError("Journal closed after completion or a failed write")
         event = dict(seq=self.seq, kind=kind, utc=datetime.now(timezone.utc).isoformat(),
                      monotonic_ns=time.monotonic_ns(), data=data)
-        with self.path.open("ab") as f:
-            f.write(encode(event) + b"\n")
-            f.flush()
-            os.fsync(f.fileno())
+        try:
+            line = encode(_raw_json(event)) + b"\n"
+            with self.path.open("ab") as f:
+                f.write(line)
+                f.flush()
+                os.fsync(f.fileno())
+        except Exception:
+            self.failed = True  # Do not publish a checksum after a missing append.
+            raise
         self.seq += 1
 
     def seal(self, result):

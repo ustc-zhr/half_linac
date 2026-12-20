@@ -15,14 +15,27 @@ def capture(machine, request, check, directory):
     check()
     start = time.time()
     before = time.monotonic_ns()
+    receipts = []
+
+    def on_image_received():
+        receipts.append((time.time(), time.monotonic_ns()))
+
+    # The callback is only supported by the shared framework adapter.
+    options = {"on_image_received": on_image_received} if getattr(machine, "backend", None) == "vm" else {}
     raw = machine.acquire(request["current_a"], request["k1"], request["window_id"],
-                          check, directory)
+                          check, directory, **options)
     interval = [start, time.time()]
     elapsed = time.monotonic_ns() - before
     snapshot = machine.snapshot()
     if hasattr(machine, "device") and hasattr(machine.device, "readback"):
         snapshot = dict(snapshot, current_readback_a=list(machine.device.readback()))
     meta = deepcopy(raw.get("metadata", {}))
+    if options:
+        if len(receipts) != len(meta.get("frames", [])):
+            raise ValueError("Ambiguous image receipt association")
+        for frame, (utc, mono) in zip(meta["frames"], receipts):
+            frame["received_at"] = utc
+            frame["received_monotonic_ns"] = mono
     refs = []
     for frame in meta.get("frames", []):
         if frame.get("raw_path"):

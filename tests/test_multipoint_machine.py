@@ -71,6 +71,21 @@ class MachineAdapterTests(unittest.TestCase):
         objective=ScanObjective(domain,transport,transport_id='test',scan_points=5)
         return MultipointExperiment(config,objective,machine,self.directory/'run'),machine
 
+    def test_image_receipt_hook_fires_once_per_acquired_frame(self):
+        _, machine = self.make()
+        initial = machine.snapshot()
+        machine.prepare(initial, self.directory)
+        receipts = []
+        try:
+            result = machine.acquire((1.,), .1, "sample", lambda: None, self.directory,
+                                     on_image_received=lambda: receipts.append(self.images))
+            self.assertEqual(receipts, [1, 2, 3])
+            self.assertEqual(len(result["metadata"]["frames"]), len(receipts))
+            machine.acquire((1.,), .1, "regular", lambda: None, None)
+            self.assertEqual(receipts, [1, 2, 3])
+        finally:
+            machine.restore(initial)
+
     def test_actual_shared_point_path_and_restore_with_no_construction_io(self):
         w,m=self.make()
         self.assertFalse(self.reads);self.assertFalse(self.writes)

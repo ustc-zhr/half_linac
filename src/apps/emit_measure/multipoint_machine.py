@@ -151,7 +151,7 @@ class FrameworkMultipointMachine:
             sampler.capture(windows[name],check)
             windows[name]['completed']=True
 
-    def acquire(self,current,k1,measurement_id,check,directory):
+    def acquire(self,current,k1,measurement_id,check,directory,*,on_image_received=None):
         from half_linac.src.shared.machine_profile import require_workflow_write_allowed
         self.domain.normalize(current,k1)
         require_workflow_write_allowed(self.context,'emit_measure','Continuous BAX point')
@@ -168,7 +168,17 @@ class FrameworkMultipointMachine:
             images_started=True
             return measurement_id
 
-        acquirer=PointAcquirer(self.measurement,move=self.quad.move,check=check,get=self.device.get,
+        # R0 can timestamp the array before image fitting and disk I/O. This is
+        # a host receipt, not a camera source timestamp or a pulse identifier.
+        get_image = self.device.get
+        if on_image_received is not None:
+            def get_image(pv, **kwargs):
+                image = self.device.get(pv, **kwargs)
+                if image is not None:
+                    on_image_received()
+                return image
+
+        acquirer=PointAcquirer(self.measurement,move=self.quad.move,check=check,get=get_image,
                               progress=self.frame_progress,archive_dir=None if directory is None else Path(directory)/'frames',
                               before_images=before_images)
         try:
