@@ -238,6 +238,11 @@ class TimedArm:
         return True
 
     @_serialized
+    def remaining_ns(self):
+        self._require("search")
+        return self.deadline - self._now()
+
+    @_serialized
     def admit(self, action_id):
         """Reserve a complete E window or C scan, including computation and publication."""
         self._require("search")
@@ -273,18 +278,21 @@ class TimedArm:
         return False
 
     @_serialized
-    def window(self, window_id, *, charge_pass):
-        """Record completion even for late windows. None means no valid charge pair."""
+    def window(self, window_id, *, charge_pass, accepted=True):
+        """Count every exposure. Rejected attempts do not occupy a model slot."""
         self._require("search")
-        if self._pending is None or len(self._windows) - self._pending[1] >= self.batch:
+        if type(accepted) is not bool:
+            raise ValueError("Expected explicit acceptance")
+        if self._pending is None or sum(w[3] for w in self._windows[self._pending[1]:]) >= self.batch:
             raise PhaseError("No open window slot")
         if charge_pass is not None and type(charge_pass) is not bool:
             raise ValueError("Expected True, False or None")
         self._unique(window_id)
         now = self._now()
-        self._windows.append((window_id, now, charge_pass))
+        self._windows.append((window_id, now, charge_pass, accepted))
         self._write("search_exposure", window_id=window_id, action_id=self._pending[0],
-                    completed_ns=now, charge_pass=charge_pass, late=now > self.deadline)
+                    completed_ns=now, charge_pass=charge_pass, accepted=accepted, late=now > self.deadline)
+        return now <= self.deadline
 
     @_serialized
     def commit_action(self, *, valid=True):
@@ -295,7 +303,7 @@ class TimedArm:
         aid, offset = self._pending
         windows = self._windows[offset:]
         self._pending = None
-        ids = [w[0] for w in windows]
+        ids = [w[0] for w in windows if w[3]]
         if valid is not True or len(ids) != self.batch or self._now() > self.deadline:
             self._write("action_excluded", action_id=aid, window_ids=ids,
                         reason="invalid" if valid is not True else

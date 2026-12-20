@@ -24,6 +24,27 @@ def optimize_bo(evaluate, low, high, initial, max_evaluations, *,
     scalar. Seed triples (point, objective, constraint_values) train the models
     without spending evaluations. Use an empty tuple for unconstrained values.
     """
+    queries = bo_queries(low, high, initial, max_evaluations=int(max_evaluations),
+                         initial_samples=initial_samples, acquisition=acquisition,
+                         exploration=exploration, kappa=kappa, random_seed=random_seed,
+                         constraint_bounds=constraint_bounds, seed_observations=seed_observations)
+    result = None
+    while True:
+        try:
+            current = queries.send(result)
+        except StopIteration:
+            return
+        result = evaluate(current)
+
+
+def bo_queries(low, high, initial, *, max_evaluations=None, initial_samples=None,
+               acquisition='ei', exploration=0.01, kappa=2.0, random_seed=0,
+               constraint_bounds=(), seed_observations=()):
+    """Yield one query per send. Time-limited studies own admission before each send.
+
+    Start with send(None), then send the previous result. With no point budget
+    the caller is responsible for closing the stream when its time runs out.
+    """
     import warnings
 
     import numpy as np
@@ -48,7 +69,7 @@ def optimize_bo(evaluate, low, high, initial, max_evaluations, *,
         if lower is not None and upper is not None and float(lower) >= float(upper):
             raise ValueError('Constraint lower bounds must be less than upper bounds.')
 
-    budget = int(max_evaluations)
+    budget = float("inf") if max_evaluations is None else int(max_evaluations)
     if budget < 1:
         return
     dimension = low.size
@@ -102,7 +123,7 @@ def optimize_bo(evaluate, low, high, initial, max_evaluations, *,
 
     def sample(point):
         nonlocal evaluations
-        output = evaluate(tuple(float(value) for value in physical(point)))
+        output = yield tuple(float(value) for value in physical(point))
         objective, constraint_values = parse_output(output if bounds else (output, ()))
         points.append(np.clip(np.asarray(point, dtype=float), 0.0, 1.0))
         objectives.append(objective)
@@ -110,13 +131,13 @@ def optimize_bo(evaluate, low, high, initial, max_evaluations, *,
         evaluations += 1
 
     if not points:
-        sample(normalized(initial))
+        yield from sample(normalized(initial))
 
     design_count = min(max(0, initial_count - len(points)), budget - evaluations)
     if design_count:
         design = qmc.LatinHypercube(d=dimension, seed=random_seed).random(design_count)
         for point in design:
-            sample(point)
+            yield from sample(point)
 
     def feasible_mask(values):
         values = np.asarray(values, dtype=float)
@@ -185,4 +206,4 @@ def optimize_bo(evaluate, low, high, initial, max_evaluations, *,
 
         separation = np.min(np.linalg.norm(candidates[:, None, :] - x[None, :, :], axis=2), axis=1)
         score[separation < 1e-6] = -np.inf
-        sample(candidates[int(np.argmax(score))])
+        yield from sample(candidates[int(np.argmax(score))])

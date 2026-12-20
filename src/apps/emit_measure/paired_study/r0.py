@@ -56,13 +56,13 @@ class Plan:
                            current_a=list(self.points_a["OPQ".index(name)]), position=i, k1=k)
 
 
-def _binding(machine, plan):
+def _binding(machine, plan, *, coordinates=None):
     """Validate VM identity before acquiring the normal emittance control lease."""
     if machine.backend == "fake" and not hasattr(machine, "context"):
         return nullcontext(), dict(backend="fake"), ()
     if (machine.backend != "vm" or machine.context.control_backend.name != "vm"
             or machine.context.profile.machine.id != "half"):
-        raise ValueError("R0 is restricted to an injected HALF VM or a test double")
+        raise ValueError("Study is restricted to an injected HALF VM or a test double")
     from ..control import emittance_lease
     from ..multipoint_workflow import MeasurementRejected
 
@@ -72,7 +72,7 @@ def _binding(machine, plan):
     if (machine.scan_quad != "QT02" or m.screen != "PRF09" or m.samples != FRAMES
             or m.method != "Gaussian fit" or machine.domain.target != "x"
             or machine.domain.energy_mev != plan.scan.energy_mev):
-        raise ValueError("R0 measurement configuration mismatch")
+        raise ValueError("Study measurement configuration mismatch")
     if tuple(v.element_id for v in machine.device.config.variables) != VARIABLES:
         raise ValueError("Tuning variable order mismatch")
     if tuple(zip(machine.domain.current_low, machine.domain.current_high)) != plan.bounds_a:
@@ -84,8 +84,10 @@ def _binding(machine, plan):
         if (settings["sample_count"] != FRAMES or settings["unit"] != "nC"
                 or settings["element_id"] != element or settings["channel"] != "charge"):
             raise ValueError("Expected three charge samples in nC from " + element)
-    for row in plan.schedule():
-        machine.domain.normalize(row["current_a"], row["k1"])
+    if coordinates is None:
+        coordinates = ((row["current_a"], row["k1"]) for row in plan.schedule())
+    for current, k1 in coordinates:
+        machine.domain.normalize(current, k1)
     contract = dict(backend="vm", fingerprint=machine.fingerprint, measurement=m.metadata(),
                     scan_quad=machine.scan_quad, variables=VARIABLES,
                     monitor_settings=machine.config.charge_settings)
@@ -104,13 +106,16 @@ def _check_setting(snapshot, expected, tolerance):
             raise RuntimeError("Tuning readback mismatch")
 
 
-def _point(machine, plan, journal, check, slot, target, rejected, seen_frames):
+def _point(machine, plan, journal, check, slot, target, rejected, seen_frames, *,
+           exposure=None, before_attempt=None):
     for attempt in range(1, plan.retries + 2):
         check()
         req = dict(target, slot=slot, attempt=attempt, window_id=f"w{slot:03}-{attempt}")
         journal.record("request", **req)
         sample = None
         try:
+            if before_attempt:
+                before_attempt(attempt)
             sample = capture(machine, req, check, journal.root)
             state = sample["readback"]
             _check_setting(state, req["current_a"], plan.tolerance_a)
@@ -121,8 +126,11 @@ def _point(machine, plan, journal, check, slot, target, rejected, seen_frames):
             # The image adapter can wrap a stop request as a measurement rejection.
             stopped = exc.__cause__ if isinstance(exc.__cause__, StopStudy) else None
             retry = not stopped and isinstance(exc, rejected) and attempt <= plan.retries
+            partial = sample or getattr(exc, "measurement", None)
+            if exposure and (sample or isinstance(exc, rejected)):
+                exposure(req["window_id"], partial, False)
             journal.record("failure", window_id=req["window_id"], error=str(exc), retry=retry,
-                           partial=sample or getattr(exc, "measurement", None),
+                           partial=partial,
                            artifacts=sample["artifacts"] if sample else [])
             if stopped:
                 raise stopped
@@ -144,9 +152,11 @@ def _point(machine, plan, journal, check, slot, target, rejected, seen_frames):
         if len({a["path"] for a in sample["artifacts"]}) != FRAMES:
             reasons.append("missing_raw_frames")
         # Below-threshold charge is a measurement, never a reason to resample.
+        if exposure:
+            exposure(req["window_id"], sample, not reasons)
         if not reasons:
             journal.record("window", **sample)
-            return
+            return sample
         retry = attempt <= plan.retries
         journal.record("failure", window_id=req["window_id"], error=",".join(reasons),
                        partial=sample, artifacts=sample["artifacts"], retry=retry)

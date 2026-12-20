@@ -23,6 +23,9 @@ from half_linac.src.apps.emit_measure.paired_study.archive import replay
 from half_linac.src.apps.emit_measure.paired_study.r0 import VARIABLES, run_r0
 from half_linac.src.apps.emit_measure.paired_study.r0_demo import demo_plan
 from half_linac.src.apps.emit_measure.paired_study.r0_report import summarize
+from half_linac.src.apps.emit_measure.paired_study.r1 import run_arm
+from half_linac.src.apps.emit_measure.paired_study.r1_demo import smoke_plan, synthetic_clock
+from half_linac.src.apps.emit_measure.paired_study.r1_report import replay_arm
 from scripts.check_emit_r0_vm import check_mapping
 
 
@@ -105,6 +108,10 @@ class ProfileBench(FrameworkMultipointMachine):
         self.config = ExperimentConfig(numerical=Config(query_budget=90, virtual_scan_points=21),
                                        charge_settings_json=json.dumps(settings))
 
+    @property
+    def calls(self):
+        return self.device.frames // 3
+
     @staticmethod
     def charge(**kwargs):
         time.sleep(.001)  # ensure distinct source updates even on coarse clocks
@@ -124,6 +131,24 @@ class VmIntegrationTests(unittest.TestCase):
         self.assertTrue({"ICT01.charge", "ICT02.charge", "QT02.K1", "PRF09.image"} <= set(report["mapped"]))
         self.assertEqual(len(report["mapped"]) + len(report["missing"]), 12)
         self.assertEqual(report["mapping_complete"], not report["missing"])
+
+    def test_r1_arms_use_the_framework_fit_and_restore_with_synthetic_io(self):
+        plan = smoke_plan()
+        for method in ("C", "E"):
+            with self.subTest(method=method), TemporaryDirectory() as temp:
+                machine = ProfileBench(self.context)
+                machine.domain = plan.domain
+                original = machine.snapshot()
+                root = Path(temp) / method
+                with contextlib.redirect_stdout(io.StringIO()):
+                    result = run_arm(machine, plan, method, root, stop_at_ns=650,
+                                     clock=synthetic_clock(machine, plan, method))
+                self.assertEqual(result["status"], "completed", result)
+                self.assertEqual(result["restoration"], "verified")
+                self.assertEqual(machine.snapshot(), original)
+                self.assertEqual(result["timing"]["model_windows"], 168 if method == "C" else 12)
+                self.assertEqual(replay_arm(root), result)
+                self.assertEqual(result["metrics"]["H"], 1.)
 
     def test_r0_acquires_and_fits_all_frames_without_an_ioc(self):
         machine = ProfileBench(self.context)
