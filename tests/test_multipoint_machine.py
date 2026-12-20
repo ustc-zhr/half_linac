@@ -56,7 +56,8 @@ class MachineAdapterTests(unittest.TestCase):
             search_points=8,local_starts=1,local_iterations=5,path_support=8,output_neighbors=2,gp_restarts=1,gp_iterations=20,
             information_qmc_samples=32,entropy_quadrature_order=4,noise_std_mm=.003)
         settings={name:dict(element_id=e,channel='charge',unit='nC',pv=name,scale=1.,retention=.8,
-            trim_fraction=.1,sample_count=3,sample_interval_s=0.,minimum_samples=3,minimum_valid_fraction=.8,stale_timeout_s=3.)
+            # Distinct updates are required even when wall-clock resolution is coarse.
+            trim_fraction=.1,sample_count=3,sample_interval_s=.001,minimum_samples=3,minimum_valid_fraction=.8,stale_timeout_s=3.)
             for name,e in (('ict1','ICT01'),('ict2','ICT02'))}
         config=ExperimentConfig(numerical,charge_settings_json=json.dumps(settings),**config_options)
         samplers={}
@@ -70,6 +71,21 @@ class MachineAdapterTests(unittest.TestCase):
             get=self.get,put=self.put,charge_samplers=samplers)
         objective=ScanObjective(domain,transport,transport_id='test',scan_points=5)
         return MultipointExperiment(config,objective,machine,self.directory/'run'),machine
+
+    def test_image_receipt_hook_fires_once_per_acquired_frame(self):
+        _, machine = self.make()
+        initial = machine.snapshot()
+        machine.prepare(initial, self.directory)
+        receipts = []
+        try:
+            result = machine.acquire((1.,), .1, "sample", lambda: None, self.directory,
+                                     on_image_received=lambda: receipts.append(self.images))
+            self.assertEqual(receipts, [1, 2, 3])
+            self.assertEqual(len(result["metadata"]["frames"]), len(receipts))
+            machine.acquire((1.,), .1, "regular", lambda: None, None)
+            self.assertEqual(receipts, [1, 2, 3])
+        finally:
+            machine.restore(initial)
 
     def test_actual_shared_point_path_and_restore_with_no_construction_io(self):
         w,m=self.make()
