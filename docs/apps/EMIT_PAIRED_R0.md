@@ -1,7 +1,8 @@
 # R0 timing and repeatability study
 
-This is an opt-in offline study with an injected HALF VM adapter. There is no
-live backend, optimization, automatic application of candidates or resume mode.
+This is an opt-in offline study. The VM-profile integration test supplies its own
+in-memory devices. There is no live backend, optimization, automatic application
+of candidates or resume mode.
 The command-line interface only accepts a synthetic run or an existing journal.
 The synthetic coordinates, charge limits, images and timestamps are examples.
 They are not hardware settings or measured machine performance.
@@ -58,10 +59,28 @@ repeated frame identifiers, or reversed within-window timestamps are rejected.
 
 ## VM integration
 
-Use an already configured `FrameworkMultipointMachine` in the HALF VM under the
-repository's normal emittance control lease. No machine is opened on import.
-The caller must supply the current VM measurement contract, horizontal transfer
-rows on the exact scan grid, study bounds, and independently chosen O/P/Q points.
+The current HALF VM maps the QT02 K1 value, PRF09 image and two ICTs. It lacks
+current setpoints and readbacks for SS01, SS02, SM01 and QT02. The standard
+`FrameworkMultipointMachine` constructs a real-only `EpicsVariableGroup`. It
+cannot drive these supplies through the current VM. Do not substitute real
+channels. Run the following in the Linux repository environment.
+
+```sh
+python scripts/check_emit_r0_vm.py
+python -m unittest tests.test_emit_paired_vm
+```
+
+The first command only checks VM mapping and exits 1 for any missing channel.
+The second exercises the VM profile, control lease, shared acquisition path,
+charge monitors, Gaussian image fits, both reconstructions, archive replay and
+restore verification using injected supplies and image arrays. It does not
+test an IOC, Elegant or beam response. The synthetic frames have receipt times
+but no camera source clock or event ID.
+
+The following API requires an explicitly supplied, VM-compatible adapter.
+No machine is opened on import. The caller must supply the measurement contract,
+horizontal transfer rows on the exact scan grid, study bounds, and independently
+chosen O/P/Q points.
 The host must supply any camera or pulse metadata it can actually observe.
 Do not reuse the demonstration settings. Values for thresholds and timing are
 deliberately not defaulted.

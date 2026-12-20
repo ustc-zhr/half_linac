@@ -56,7 +56,8 @@ class MachineAdapterTests(unittest.TestCase):
             search_points=8,local_starts=1,local_iterations=5,path_support=8,output_neighbors=2,gp_restarts=1,gp_iterations=20,
             information_qmc_samples=32,entropy_quadrature_order=4,noise_std_mm=.003)
         settings={name:dict(element_id=e,channel='charge',unit='nC',pv=name,scale=1.,retention=.8,
-            trim_fraction=.1,sample_count=3,sample_interval_s=0.,minimum_samples=3,minimum_valid_fraction=.8,stale_timeout_s=3.)
+            # Distinct updates are required even when wall-clock resolution is coarse.
+            trim_fraction=.1,sample_count=3,sample_interval_s=.001,minimum_samples=3,minimum_valid_fraction=.8,stale_timeout_s=3.)
             for name,e in (('ict1','ICT01'),('ict2','ICT02'))}
         config=ExperimentConfig(numerical,charge_settings_json=json.dumps(settings),**config_options)
         samplers={}
