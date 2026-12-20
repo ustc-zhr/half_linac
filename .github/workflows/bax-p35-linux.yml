@@ -1,0 +1,47 @@
+name: BAX offline Linux checks
+on:
+  push:
+    branches: [codex/bax-p35-linux-check]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      QT_QPA_PLATFORM: offscreen
+      PYTHONPATH: tests
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare isolated test environment
+        run: |
+          "$CONDA/bin/conda" create -y -p "$RUNNER_TEMP/bax" --override-channels -c conda-forge -c soliday python=3.11 soliday::sdds pip
+          echo "$RUNNER_TEMP/bax/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bax/bin/python" -m pip install numpy==1.26.4 scipy==1.13.1 matplotlib scikit-image==0.24.0 Pillow PyYAML pyepics PyQt5 h5py scikit-learn==1.5.2
+      - name: Check the study and measurement adapters with injected I/O
+        run: |
+          python -m compileall -q src/apps
+          python -m unittest discover -s tests -p 'test_emit_paired*.py' -v
+          python -m unittest -v test_multipoint_machine test_emit_measurement_service test_emit_sample_selection test_beam_matrix test_multipoint_bax_charge test_multipoint_bax_fit_quality test_multipoint_bax_initialization
+          python scripts/run_emit_r0.py --demo "$RUNNER_TEMP/r0" > "$RUNNER_TEMP/demo.json"
+          python scripts/run_emit_r0.py --replay "$RUNNER_TEMP/r0" > "$RUNNER_TEMP/replay.json"
+          cmp "$RUNNER_TEMP/demo.json" "$RUNNER_TEMP/replay.json"
+
+          for method in E C; do
+            python scripts/run_emit_r1.py --demo "$method" "$RUNNER_TEMP/r1-$method" > "$RUNNER_TEMP/arm.json"
+            python scripts/run_emit_r1.py --replay "$RUNNER_TEMP/r1-$method" > "$RUNNER_TEMP/arm_replay.json"
+            cmp "$RUNNER_TEMP/arm.json" "$RUNNER_TEMP/arm_replay.json"
+          done
+          for kernel in Haswell SkylakeX; do
+            OPENBLAS_CORETYPE=$kernel python -m unittest -v test_multipoint_bax_charge
+          done
+      - name: Legacy offline workflows and panels with mocked EPICS
+        run: |
+          python -m unittest -v test_multipoint_workflow test_emit_optimization test_emit_optimization_multi test_emit_optimization_gui
+      - name: Repository static checks
+        if: always()
+        run: bash scripts/check.sh
