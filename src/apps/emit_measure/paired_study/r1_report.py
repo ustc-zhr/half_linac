@@ -91,7 +91,12 @@ def _verify_lock(snapshot, entries, scans, spec, method):
 
 def replay_arm(directory):
     """Verify the seal and raw images, refit scans, audit H/G and reproduce the lock."""
-    entries = [(e["kind"], e["data"]) for e in replay(directory)]
+    return verify_arm_events(replay(directory))
+
+
+def verify_arm_events(events):
+    """Recompute one arm from events whose seal and artifacts were verified by replay."""
+    entries = [(e["kind"], e["data"]) for e in events]
     config, result = entries[0][1]["config"], entries[-1][1]
     if config.get("study") != "R1":
         raise ValueError("Expected an R1 attempt")

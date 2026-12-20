@@ -1,5 +1,6 @@
 """Exercise R0 with the HALF VM profile and in-memory supplies and camera only."""
 import contextlib
+from dataclasses import replace
 import io
 import json
 from pathlib import Path
@@ -23,6 +24,8 @@ from half_linac.src.apps.emit_measure.paired_study.archive import replay
 from half_linac.src.apps.emit_measure.paired_study.r0 import VARIABLES, run_r0
 from half_linac.src.apps.emit_measure.paired_study.r0_demo import demo_plan
 from half_linac.src.apps.emit_measure.paired_study.r0_report import summarize
+from half_linac.src.apps.emit_measure.paired_study.pair import run_pair
+from half_linac.src.apps.emit_measure.paired_study.pair_report import replay_pair
 from half_linac.src.apps.emit_measure.paired_study.r1 import run_arm
 from half_linac.src.apps.emit_measure.paired_study.r1_demo import smoke_plan, synthetic_clock
 from half_linac.src.apps.emit_measure.paired_study.r1_report import replay_arm
@@ -131,6 +134,28 @@ class VmIntegrationTests(unittest.TestCase):
         self.assertTrue({"ICT01.charge", "ICT02.charge", "QT02.K1", "PRF09.image"} <= set(report["mapped"]))
         self.assertEqual(len(report["mapped"]) + len(report["missing"]), 12)
         self.assertEqual(report["mapping_complete"], not report["missing"])
+
+    def test_paired_framework_rechecks_initial_state_under_each_lease(self):
+        plan = smoke_plan()
+        # One tick per window. With 25 available, the 14-tick E admission
+        # reserve allows 12 queries and the 21-tick C reserve allows one scan.
+        plan = replace(plan, budget=replace(plan.budget, search_ns=25))
+        machine = ProfileBench(self.context)
+        machine.domain = plan.domain
+        initial = machine.snapshot()
+        with TemporaryDirectory() as temp:
+            root = Path(temp) / "pair"
+            with contextlib.redirect_stdout(io.StringIO()):
+                report = run_pair(machine, plan, root, order="CE", stop_at_ns=500,
+                                  clock=lambda: machine.calls, drift_limit_pct=5.)
+            self.assertTrue(report["complete"], report["reason"])
+            self.assertEqual(report["clock"], "injected")
+            self.assertEqual(machine.snapshot(), initial)
+            self.assertEqual(report, replay_pair(root))
+            for name, expected in (("C", 21), ("E", 12)):
+                result = report["arms"][name]["result"]
+                self.assertEqual(result["restoration"], "verified")
+                self.assertEqual(result["timing"]["model_windows"], expected)
 
     def test_r1_arms_use_the_framework_fit_and_restore_with_synthetic_io(self):
         plan = smoke_plan()

@@ -162,15 +162,17 @@ def _restore(machine, initial, tolerance):
 
 
 def run_arm(machine, plan, method, directory, *, stop_at_ns, cancelled=lambda: False,
-            clock=time.monotonic_ns):
+            clock=time.monotonic_ns, pair_id=None, preflight=None, observer=None):
     """Run exactly one E or C attempt. Never apply the result or start another arm."""
     if method not in ("E", "C"):
         raise ValueError("Expected E or C")
     lease, contract, rejected = _binding(
         machine, plan, coordinates=((plan.initial_a, k) for k in plan.scan.grid_k1))
     with lease:
-        journal = Journal(directory, dict(study="R1", method=method, plan=asdict(plan),
-                                          variables=VARIABLES, contract=contract))
+        config = dict(study="R1", method=method, plan=asdict(plan), variables=VARIABLES, contract=contract)
+        if pair_id is not None:
+            config["pair_id"] = pair_id
+        journal = Journal(directory, config, observer=observer)
         arm = TimedArm(method, plan.budget, plan.e_cost if method == "E" else plan.c_cost,
                        plan.initial_a, plan.bounds_a, stop_at_ns=stop_at_ns,
                        tolerance_a=plan.tolerance_a, record=journal.record, clock=clock)
@@ -185,6 +187,9 @@ def run_arm(machine, plan, method, directory, *, stop_at_ns, cancelled=lambda: F
             if not finite(initial.get("scan_k1")):
                 raise ValueError("Missing original K1")
             machine.verify_snapshot(initial)
+            if preflight is not None:
+                preflight(contract, initial)
+            run.check()
             armed = True
             machine.prepare(initial, journal.root)
             run.execute()
@@ -195,11 +200,13 @@ def run_arm(machine, plan, method, directory, *, stop_at_ns, cancelled=lambda: F
         finally:
             # Recovery must not depend on the clock, cancellation or a writable journal.
             if armed:
+                recovery_started = time.monotonic_ns()
                 try:
                     outcome["restored"] = _restore(machine, initial, plan.tolerance_a)
                     outcome["restoration"] = "verified"
                 except Exception as exc:
                     outcome.update(restoration="failed", restore_error=str(exc))
+                outcome["restore_elapsed_s"] = (time.monotonic_ns() - recovery_started) / 1e9
         if journal.failed:
             raise OSError(f"R1 journal failure. Restoration: {outcome['restoration']}")
         if outcome["status"] != "completed":
