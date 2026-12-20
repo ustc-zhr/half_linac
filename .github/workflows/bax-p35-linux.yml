@@ -1,0 +1,29 @@
+name: BAX comparison with unmodified main
+on:
+  push:
+    branches: [codex/bax-p35-linux-check]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    env:
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
+      QT_QPA_PLATFORM: offscreen
+      PYTHONPATH: tests
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 949eb57af646f952c7713767681b432c35fe1a71
+      - name: Prepare isolated test environment
+        run: |
+          "$CONDA/bin/conda" create -y -p "$RUNNER_TEMP/bax" --override-channels -c conda-forge -c soliday python=3.11 soliday::sdds pip
+          echo "$RUNNER_TEMP/bax/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/bax/bin/python" -m pip install numpy==1.26.4 scipy==1.13.1 matplotlib scikit-image==0.24.0 Pillow PyYAML pyepics PyQt5 h5py scikit-learn==1.5.2
+      - name: Check the same mocked workflows on unmodified main
+        run: |
+          git rev-parse HEAD
+          python -m unittest -v test_multipoint_workflow test_emit_optimization test_emit_optimization_multi test_emit_optimization_gui
