@@ -11,17 +11,47 @@ def k1_close(a, b):
     return math.isclose(float(a), float(b), abs_tol=1e-6, rel_tol=1e-6)
 
 
-def _add_snapshot(model, measurement, snapshot):
-    for key, expected in (("machine_id", measurement.machine), ("control_backend", measurement.backend),
-                          ("line", measurement.line), ("fingerprint", model.fingerprint)):
+def _snapshot_elements(model, measurement, snapshot):
+    for key, expected in (("machine_id", measurement.machine), ("control_backend", measurement.backend)):
         if snapshot.get(key) and snapshot[key] != expected:
             raise ValueError(f"Incompatible snapshot {key}: {snapshot[key]}")
+    line = snapshot.get("line")
+    fingerprint = snapshot.get("fingerprint")
+    if not line or line == measurement.line:
+        if fingerprint and fingerprint != model.fingerprint:
+            raise ValueError(f"Incompatible snapshot fingerprint: {fingerprint}")
+        return model.names
+
+    # An upstream scan may be archived on a shorter line than the matching line.
+    # Require the original diagnostics and model before reusing any of its K1.
+    archive = measurement.provenance.get("archive") or {}
+    screens = archive.get("observation_elements") or [archive.get("flag")]
+    if (not hasattr(model, "shared_elements")
+            or not snapshot.get("machine_id") or not snapshot.get("control_backend")
+            or not fingerprint or snapshot.get("capture_warning") or not all(screens)):
+        raise ValueError(f"Cannot verify snapshot line {line} against {measurement.line}. "
+                         f"Select {line} in Measurement → Model line and reload the scan.")
+    shared = model.shared_elements(line, fingerprint)
+    for name in (measurement.point.element, *screens):
+        if name not in shared:
+            raise ValueError(f"{name} is outside the shared path of {line} and {measurement.line}. "
+                             f"Select {line} in Measurement → Model line.")
+    # import_measurement has already copied the scan-local fields into overrides.
+    for field in (archive.get("model_snapshot") or {}).get("fields", []):
+        if field["field_name"] == "K1" and field["element_id"] not in shared:
+            raise ValueError(f"{field['element_id']}: scan K1 outside the shared path of "
+                             f"{line} and {measurement.line}")
+    return shared
+
+
+def _add_snapshot(model, measurement, snapshot):
+    elements = _snapshot_elements(model, measurement, snapshot)
     seen = set()
     for field in snapshot["fields"]:
         if field["field_name"] != "K1":
             continue
         name = field["element_id"]
-        if name not in model.names:
+        if name not in elements:
             continue
         if name in seen or field.get("status", "ok") != "ok":
             raise ValueError(f"{name}: duplicate or invalid K1")
@@ -51,12 +81,12 @@ def supplement_snapshot(model, measurement, payload):
 
 
 def import_scan_baseline(model, payload, *, allow_partial=False):
-    """Use the scan's frozen VM snapshot when it identifies this exact route and model."""
+    """Use frozen VM K1 on the scan's verified route or its shared upstream path."""
     measurement = import_measurement(payload, line=model.backend.line_name, allow_partial=allow_partial)
     full = payload.get("full_line_snapshot")
     if (measurement.backend != "vm" or measurement.provenance.get("kind") != "quad_scan"
             or not full or full.get("capture_warning") or not full.get("fingerprint")
-            or full.get("line") != measurement.line):
+            or not full.get("line") or (full["line"] != measurement.line and not payload.get("flag"))):
         return measurement
     return supplement_snapshot(model, measurement, full)
 

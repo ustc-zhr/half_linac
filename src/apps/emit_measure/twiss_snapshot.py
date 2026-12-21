@@ -87,6 +87,9 @@ def select_snapshot(context, model, data, fill=None):
         for key, expected in (("machine_id", context.machine.id), ("control_backend", context.control_backend.name),
                               ("line", model.backend.line_name), ("fingerprint", model.fingerprint)):
             if snapshot.get(key) and snapshot[key] != expected:
+                if key == "line":
+                    raise ValueError(f"Snapshot line {snapshot[key]} differs from {expected}. "
+                                     f"Select {snapshot[key]} in Twiss or load a snapshot for {expected}.")
                 raise ValueError(f"Incompatible snapshot {key}: {snapshot[key]}")
             if not snapshot.get(key):
                 warnings.append(f"Unknown {key}")

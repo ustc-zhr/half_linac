@@ -14,12 +14,13 @@ from repo_bootstrap import ensure_repo_import_path
 ensure_repo_import_path(__file__)
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication
-from half_linac.src.shared.machine_profile import load_app_context, resolve_write_target
+from half_linac.src.shared.machine_profile import build_model_backend, load_app_context, resolve_write_target
 from half_linac.src.apps.emit_measure.matching import (
     Point, Twiss, TwissTarget, MeasurementBaseline, MagnetLimit, MatchingRequest, MatchingResult,
     save_result, load_result, compare_measurement,
 )
 from half_linac.src.apps.emit_measure.matching_workspace import MatchingWorkspace
+from half_linac.src.apps.emit_measure.matching_model import ElegantMatchingModel
 from half_linac.src.apps.emit_measure.matching_import import import_measurement
 from half_linac.src.apps.emit_measure.matching_combine import combine_measurements
 
@@ -722,6 +723,41 @@ class WorkspaceTests(unittest.TestCase):
                         dict(fields=[dict(upstream, model_unit="A")]), dict(source="design")):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 w.import_inputs(dict(payload, full_line_snapshot=dict(full, **changes)))
+
+    def test_dump_scan_import_on_main_only_uses_verified_shared_k1(self):
+        w = self.workspace
+        self.assertEqual(w.line.currentData(), "ALL_MAIN")
+        dump = ElegantMatchingModel(build_model_backend(self.context, line_name="ALL_DUMP"))
+        fields = [dict(element_id=q, field_name="K1", value=k) for q, k in
+                  (("QL27", -.21), ("QT02", 1.25), ("QT06", -1.8), ("QDU01", 1.), ("QT07", 2.))]
+        full = dict(machine_id="half", control_backend="vm", line="ALL_DUMP",
+                    fingerprint=dump.fingerprint, fields=fields)
+        scan = dict(quad="QT02", flag="PRF09", energy_mev=2200, machine_id="half", backend="vm",
+                    fit_summary={p+"plane": dict(status="valid", beta=7., alpha=.5,
+                                                 emittance=.01) for p in "xy"},
+                    model_snapshot=dict(fields=fields[:2]), full_line_snapshot=full)
+        original = deepcopy(scan)
+        w.import_inputs(scan)
+        self.assertEqual(w.overrides()["QT06"]["K1"], -1.8)
+        self.assertNotIn("K1", w.overrides().get("QT07", {}))
+        with tempfile.TemporaryDirectory() as runs:
+            w.execution_runs = Path(runs)
+            w.combine.dual.click()
+            w.combine.scan_finished(dict(scan, dual_state_id=w.combine.round.id, dual_scan_plane="y"))
+            self.assertIn("y", w.combine.inputs, w.status.text())
+            m = w.combine.inputs["y"]
+            self.assertEqual(m.line, "ALL_MAIN")
+            self.assertEqual(m.provenance["archive"]["full_line_snapshot"], full)
+            self.assertEqual(m.overrides, {"QL27": {"K1": -.21}, "QT02": {"K1": 1.25}, "QT06": {"K1": -1.8}})
+            for change, message in ((dict(flag="PRFD"), "shared path"),
+                                    (dict(model_snapshot=dict(fields=[fields[-1]])), "shared path"),
+                                    (dict(full_line_snapshot=dict(full, fingerprint=w.model.fingerprint)), "fingerprint"),
+                                    (dict(full_line_snapshot=dict(full, fingerprint=None)), "Cannot verify"),
+                                    (dict(full_line_snapshot=dict(full, control_backend="real")), "control_backend"),
+                                    (dict(model_snapshot=dict(fields=[dict(fields[1], value=5.)])), "conflicting")):
+                with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                    w.combine.set_source("x", dict(scan, **change))
+        self.assertEqual(scan, original)
 
     def test_snapshot_identity_rejected_without_reading_pvs(self):
         w = self.workspace

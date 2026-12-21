@@ -1,4 +1,5 @@
 """Elegant adapter for matching; reads model files, never controls devices."""
+from collections import Counter
 from copy import deepcopy
 import hashlib
 import json
@@ -44,6 +45,25 @@ class ElegantMatchingModel:
     def assert_unchanged(self, fingerprint):
         if self._fingerprint() != fingerprint:
             raise ValueError("Model changed; reload baseline and recalculate the suggestion")
+
+    def shared_elements(self, line, fingerprint):
+        """Unique elements before the first branch of two verified full lines."""
+        from half_linac.src.shared.machine_profile import ElegantModelBackend
+
+        if line not in {item.name for item in self.backend.get_model_lines()}:
+            raise ValueError(f"Unknown snapshot line {line}. Check the selected model line.")
+        self.assert_unchanged(self.fingerprint)
+        source = ElegantMatchingModel(ElegantModelBackend(self.backend.model_config, line_name=line))
+        if source.fingerprint != fingerprint:
+            raise ValueError(f"Incompatible snapshot fingerprint for {line}. Check the archived model.")
+        here, there = Counter(self.names), Counter(source.names)
+        shared = set()
+        for name, other in zip(self.names, source.names):
+            if name != other or self.elements[name] != source.elements[other]:
+                break
+            if here[name] == there[name] == 1:
+                shared.add(name)
+        return shared
 
     def position(self, point):
         if self.names.count(point.element) != 1:
