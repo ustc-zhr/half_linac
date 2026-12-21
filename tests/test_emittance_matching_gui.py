@@ -137,6 +137,102 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(len(list(Path(root.name).glob("*/matching.json"))), 3)
         self.assertIsNone(load_result(w.archive_path)[0].tracking)
 
+    def test_blackbox_runs_offline_replays_and_keeps_apply_values(self):
+        from half_linac.src.apps.emit_measure import matching_tracking
+        import numpy as np
+
+        w = self.workspace
+        panel = w.blackbox_panel
+        self.assertFalse(panel.run.isEnabled())
+        result = self.first_match()
+        expected = deepcopy(result.magnets)
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        state = dict(usedline=[], lattice={n: {} for n in result.magnets})
+        inputs = dict(vm_run=dict(calculation=1), segment_k1={n: .5 for n in expected})
+        plane = dict(bmag=1.01, beta=1., alpha=0., norm_um=10., peak_mm=.5)
+        stage = dict(x=plane, y=plane, lost=0, particles=100, pc=220.)
+        with patch("half_linac.src.apps.emit_measure.matching_workspace.resolve_app_runtime_paths",
+                   return_value={"runs_dir": Path(root.name)}), \
+                patch.object(matching_tracking, "_prepare", return_value=(state, 0, inputs)), \
+                patch.object(matching_tracking, "_stage", return_value=(stage, np.eye(6))):
+            w.show_result(result)
+            w.result_tabs.setCurrentWidget(panel)
+            panel.budget.setValue(4)
+            panel.run.click()
+            self.assertFalse(w.apply_button.isEnabled())
+            self.assertFalse(w.verify_button.isEnabled())
+            self.assertTrue(w.worker.wait(10000))
+            self.app.processEvents()
+        self.assertTrue(panel.run.isEnabled())
+        self.assertEqual(result.magnets, expected)
+        self.assertEqual(panel.report["best"], 0)
+        self.assertEqual(panel.table.rowCount(), len(result.magnets))
+        panel.view.setCurrentIndex(2)
+        self.assertEqual(panel.table.rowCount(), 6)
+        path = w.archive_path
+        self.assertEqual(load_result(path)[0].blackbox, result.blackbox)
+        with patch("half_linac.src.apps.emit_measure.matching_workspace.optimize_tracking",
+                   side_effect=ValueError("Missing particles")):
+            panel.run.click()
+            self.assertTrue(w.worker.wait(3000))
+            self.app.processEvents()
+        self.assertIn("Missing particles", panel.summary.text())
+        self.assertIs(panel.report, result.blackbox)
+        w.invalidate()
+        self.assertIsNone(panel.report)
+        self.assertFalse(panel.run.isEnabled())
+        with patch("PyQt5.QtWidgets.QFileDialog.getOpenFileName", return_value=(str(path), "")):
+            w.open_archive()
+        self.assertIn("Historical", panel.summary.text())
+        self.assertFalse(panel.run.isEnabled())
+        self.assertFalse(w.apply_button.isEnabled())
+
+    def test_prfd_direct_vm_search_without_linear_suggestion_and_restore(self):
+        from tests.test_emittance_matching_prfd import FakeVM, TARGET
+        from half_linac.src.apps.emit_measure import matching_prfd
+
+        w = self.workspace
+        panel = w.blackbox_panel
+        w.result_tabs.setCurrentWidget(panel)
+        panel.feedback.setCurrentIndex(1)
+        self.assertFalse(panel.run.isEnabled())
+        vm = FakeVM()
+        run = dict(calculation=42, input_version="v1")
+        with tempfile.TemporaryDirectory() as root, \
+                patch.object(matching_prfd, "snapshot", return_value=(run, vm.original)), \
+                patch.object(matching_prfd, "DumpVM", return_value=vm), \
+                patch("half_linac.src.apps.emit_measure.matching_workspace.resolve_app_runtime_paths",
+                      return_value={"runs_dir": Path(root)}):
+            panel.load_vm.click()
+            self.assertTrue(panel.run.isEnabled())
+            self.assertEqual(w.target.currentText(), "QT06")
+            w.target_mode.setCurrentText("Custom")
+            w.fill_target(TARGET)
+            panel.budget.setValue(6)
+            panel.radius.setValue(.006)
+            panel.run.click()
+            self.assertTrue(panel.stop.isEnabled())
+            self.assertFalse(panel.apply_best.isEnabled())
+            self.assertTrue(w.worker.wait(5000))
+            self.app.processEvents()
+            self.assertIsNone(w.result)
+            self.assertFalse(w.apply_button.isEnabled())
+            self.assertEqual(panel.report["frames"], 18)
+            self.assertEqual(panel.report, json.loads(next(Path(root).glob("*/prfd.json")).read_text()))
+            self.assertTrue(panel.apply_best.isEnabled())
+            for button in (panel.apply_best, panel.restore):
+                button.click()
+                self.assertTrue(w.worker.wait(5000))
+                self.app.processEvents()
+                self.assertEqual(vm.settings() == vm.original, button is panel.restore)
+            w.tolerance.setText("0.02")
+            self.assertIsNone(panel.report)
+            self.assertIsNone(w.vm_folder)
+            self.assertFalse(panel.apply_best.isEnabled())
+            panel.feedback.setCurrentIndex(0)
+            self.assertFalse(panel.run.isEnabled())
+
     def test_tracking_failure_or_cancel_keeps_suggestion(self):
         w = self.workspace
         with patch.object(w, "archive"):

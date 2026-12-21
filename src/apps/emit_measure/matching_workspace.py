@@ -4,6 +4,8 @@ from dataclasses import asdict
 from datetime import datetime
 import json
 import math
+import tempfile
+from threading import Event
 import uuid
 from pathlib import Path
 
@@ -22,7 +24,10 @@ from .matching import (Point, Twiss, TwissTarget, MeasurementBaseline, MagnetLim
                        IterationReference, check_combination,
                        solve_matching, compare_measurement, save_result, save_failure, load_result, export_csv)
 from .matching_model import ElegantMatchingModel
-from .matching_tracking import verify_tracking
+from .matching_tracking import optimize_tracking, verify_tracking
+from .matching_blackbox_panel import BlackBoxPanel
+from . import matching_prfd as prfd
+from .algorithms.matching_blackbox import SearchOptions
 from .matching_tracking_panel import TrackingPanel
 from .matching_import import NoValidMeasurement, import_measurement, measurement_from_dict
 from .matching_execution import K1Execution, save_execution
@@ -266,6 +271,7 @@ class MatchingWorkspace(QWidget):
         magnet_card = self._card(magnet_layout, "Magnet snapshot & limits",
                                  "K1 [m⁻²] · Set device bounds and max |ΔK1|; scan limits are not used.")
         self._buttons(magnet_card, [("Read current K1 snapshot", self.current_snapshot)])
+        self.snapshot_button = self.operation_buttons[-1]
         preset_row = QHBoxLayout(); magnet_card.addLayout(preset_row)
         self.presets = QComboBox(); preset_row.addWidget(self.presets, 1)
         preset = QPushButton("Select group"); preset.setProperty("compact", "true"); preset.clicked.connect(self.select_group); preset_row.addWidget(preset)
@@ -320,10 +326,27 @@ class MatchingWorkspace(QWidget):
         execution_layout.setSpacing(10)
         self.result_tabs.addTab(execution_scroll, "Apply && verify")
         self.tracking_panel = None
+        self.blackbox_panel = None
+        self.vm_snapshot = None
+        self.vm_copy = self.vm_folder = None
+        self.vm_applied = False
+        self.vm_paused = Event()
+        self.optimizing = False
         self.tracking_active = False
         if context.machine.id == "half" and context.control_backend.name == "vm":
             self.tracking_panel = TrackingPanel()
             self.result_tabs.addTab(self.tracking_panel, "VM Tracking")
+            self.blackbox_panel = BlackBoxPanel()
+            self.blackbox_panel.run.clicked.connect(self.optimize_suggestion)
+            self.blackbox_panel.feedback.currentIndexChanged.connect(self.switch_feedback)
+            self.blackbox_panel.load_vm.clicked.connect(self.load_vm_qt)
+            self.blackbox_panel.pause.clicked.connect(self.pause_vm)
+            self.blackbox_panel.stop.clicked.connect(self.stop)
+            self.blackbox_panel.apply_best.clicked.connect(lambda: self.replay_vm(True))
+            self.blackbox_panel.restore.clicked.connect(lambda: self.replay_vm(False))
+            for spin in (self.blackbox_panel.radius, self.blackbox_panel.margin, self.blackbox_panel.budget):
+                spin.valueChanged.connect(self.vm_options_changed)
+            self.result_tabs.addTab(self.blackbox_panel, "Black box")
         for tabs in (self.input_tabs, self.result_tabs):
             tabs.setElideMode(Qt.ElideNone)
             tabs.setUsesScrollButtons(True)
@@ -379,6 +402,8 @@ class MatchingWorkspace(QWidget):
         actions.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(actions)
         self.line.currentIndexChanged.connect(self.change_line)
+        if self.blackbox_panel:
+            self.result_tabs.currentChanged.connect(self.update_vm_layout)
         for widget in (self.source, self.source_edge):
             widget.currentIndexChanged.connect(self.sources_changed)
         for widget in (self.target, self.target_edge):
@@ -420,6 +445,7 @@ class MatchingWorkspace(QWidget):
         self.plot_palette = palette
         if self.tracking_panel:
             self.tracking_panel.apply_theme(palette)
+            self.blackbox_panel.apply_theme(palette)
         self.figure.patch.set_facecolor(palette["plot_card_bg"])
         if not self.figure.axes:
             axes = self.figure.add_subplot(111)
@@ -530,7 +556,10 @@ class MatchingWorkspace(QWidget):
         self.revision += 1
         self.stale = True
         if self.tracking_panel:
+            self.release_vm()
             self.tracking_panel.clear()
+            self.blackbox_panel.clear("VM snapshot loaded · Check QT06 exit and selected QT limits."
+                                      if self.blackbox_panel.prfd and self.vm_snapshot else None)
         self.update_execution_buttons()
         if self.result:
             self.status.setText("Suggestion is stale: inputs changed. Recalculate before exporting K1.")
@@ -620,6 +649,7 @@ class MatchingWorkspace(QWidget):
         return targets
 
     def change_line(self):
+        self.vm_snapshot = None
         try:
             model = ElegantMatchingModel(build_model_backend(self.context, line_name=self.line.currentData()))
             self.model = model
@@ -975,8 +1005,12 @@ class MatchingWorkspace(QWidget):
         self.calculate.setEnabled(False)
         if self.tracking_panel:
             self.verify_button.setEnabled(False)
+            self.blackbox_panel.controls.setEnabled(False)
+            self.vm_buttons(busy=True)
             if self.stale:
                 self.tracking_panel.clear()
+                if not self.blackbox_panel.prfd:
+                    self.blackbox_panel.clear()
         self.cancel.setEnabled(True)
         for button in self.operation_buttons: button.setEnabled(False)
         self.worker = MatchingWorker(operation, self)
@@ -990,6 +1024,8 @@ class MatchingWorkspace(QWidget):
 
     def task_finished(self):
         self.tracking_active = False
+        self.optimizing = False
+        self.vm_paused.clear()
         self.cancel.setEnabled(False)
         self.input_panel.setEnabled(True)
         self.calculate.setEnabled(self.model is not None)
@@ -999,7 +1035,7 @@ class MatchingWorkspace(QWidget):
         self.active_execution_record = None
         self.update_execution_buttons()
 
-    def selected_magnet_limits(self):
+    def selected_magnet_limits(self, *, vm_radius=None):
         magnets = {}
         problems = []
         first_invalid = None
@@ -1008,6 +1044,10 @@ class MatchingWorkspace(QWidget):
             if self.table.item(row, 0).checkState() != Qt.Checked:
                 continue
             name = self.table.item(row, 1).text()
+            if vm_radius is not None and all(not self.table.item(row, c).text().strip() for c in (3, 4, 5)):
+                current = float(self.table.item(row, 2).text())
+                magnets[name] = MagnetLimit(current-vm_radius, current+vm_radius, vm_radius)
+                continue
             values = {}
             for column, label in labels.items():
                 item = self.table.item(row, column)
@@ -1098,7 +1138,12 @@ class MatchingWorkspace(QWidget):
         self.result = result; self.comparison = None; self.stale = False
         self.archive_path = None
         if self.tracking_panel:
+            self.release_vm()
+            self.blackbox_panel.feedback.setCurrentIndex(0)
             self.tracking_panel.clear()
+            self.blackbox_panel.clear("Ready to refine the linear suggestion with VM tracking."
+                                      if result.status in ("model_target_met", "model_improved")
+                                      else "No usable linear suggestion. Review Matching result.")
         self.update_iteration_controls()
         if result.request.get("target_twiss") is None:
             self.fill_target(result.target_twiss)
@@ -1265,6 +1310,226 @@ class MatchingWorkspace(QWidget):
 
         self.run_task(lambda cancel: verify_tracking(self.context, model, result, cancel), completed, failed)
 
+    def release_vm(self):
+        if self.vm_copy is not None:
+            self.vm_copy.restore()
+            self.vm_copy = None
+        if self.vm_folder is not None:
+            self.vm_folder.cleanup()
+            self.vm_folder = None
+        self.vm_applied = False
+
+    def vm_buttons(self, busy):
+        panel = self.blackbox_panel
+        if not panel.prfd:
+            return
+        panel.load_vm.setEnabled(not busy and self.model is not None)
+        panel.run.setEnabled(not busy and self.model is not None and self.vm_snapshot is not None)
+        panel.pause.setEnabled(busy and self.optimizing)
+        panel.pause.setText("Resume" if self.vm_paused.is_set() else "Pause")
+        panel.stop.setEnabled(busy and self.optimizing)
+        ready = not busy and self.vm_copy is not None and panel.report is not None
+        panel.apply_best.setEnabled(ready and not self.vm_applied and panel.report["outcome"] != "hold")
+        panel.restore.setEnabled(ready and self.vm_applied)
+
+    def update_vm_layout(self):
+        measuring = self.blackbox_panel.prfd and self.result_tabs.currentWidget() is self.blackbox_panel
+        for widget in (self.calculate, self.verify_button, self.snapshot_button):
+            widget.setVisible(not measuring)
+
+    def switch_feedback(self):
+        self.release_vm()
+        panel = self.blackbox_panel
+        panel.switch_feedback()
+        self.update_vm_layout()
+        if panel.prfd:
+            self.vm_snapshot = None
+            self.status.setText("PRFD · Load the VM workpoint and select QT magnets. No entrance Twiss required.")
+        elif self.result and self.result.blackbox:
+            panel.display(self.result.blackbox, historical=True)
+        elif self.result and not self.stale:
+            panel.clear("Ready to refine the linear suggestion with VM tracking.")
+        if not panel.prfd:
+            self.status.setText("Tracking · Use a current linear suggestion to optimize.")
+        self.update_execution_buttons()
+
+    def vm_options_changed(self):
+        if self.blackbox_panel.prfd and self.vm_copy is not None:
+            self.release_vm()
+            self.blackbox_panel.clear("VM settings changed · Run a new search.")
+            self.vm_buttons(False)
+
+    def load_vm_qt(self):
+        panel = self.blackbox_panel
+        self.release_vm()
+        self.vm_snapshot = None
+        try:
+            run, values = prfd.snapshot(self.context)
+            if not set(prfd.QT).issubset(self.model.names):
+                raise ValueError("Select a line containing QT01–QT06")
+            self.updating = True
+            for i in range(self.table.rowCount()):
+                q = self.table.item(i, 1).text()
+                self.table.item(i, 0).setCheckState(Qt.Checked if q in prfd.QT else Qt.Unchecked)
+                if q in prfd.QT:
+                    self.table.item(i, 2).setText(str(values[q]))
+            self.updating = False
+            self.target.setCurrentText("QT06")
+            self.target_edge.setCurrentText("exit")
+            self.vm_snapshot = (run["input_version"], values)
+            self.invalidate()
+            self.input_tabs.setCurrentIndex(1)
+            for index in range(self.presets.count()):
+                if tuple(self.presets.itemData(index)) == prfd.QT:
+                    self.presets.setCurrentIndex(index)
+            first = next(self.table.item(i, 1) for i in range(self.table.rowCount())
+                         if self.table.item(i, 1).text() == "QT01")
+            self.table.scrollToItem(first, QAbstractItemView.PositionAtTop)
+            self.status.setText("PRFD · Choose adjustable QT magnets here. Edit QT06 exit targets in Measurement.")
+            panel.clear(f"VM #{run['calculation']} · QT06 exit · Empty limit rows use ±K₁ in this copy only.")
+        except Exception as exc:
+            panel.clear(str(exc))
+        finally:
+            self.updating = False
+            self.update_execution_buttons()
+
+    def pause_vm(self):
+        if self.vm_paused.is_set():
+            self.vm_paused.clear()
+            self.blackbox_panel.detail.clear()
+        else:
+            self.vm_paused.set()
+            self.blackbox_panel.detail.setText("Pausing at the next scan boundary…")
+        self.vm_buttons(True)
+
+    def start_vm(self):
+        panel = self.blackbox_panel
+        self.release_vm()
+        try:
+            if (self.target.currentText(), self.target_edge.currentText()) != ("QT06", "exit"):
+                raise ValueError("PRFD calibration requires QT06 exit")
+            target = self.custom_target()
+            if target is None:
+                if self.design_rows is None:
+                    raise ValueError("Wait for the design preview or enter custom targets")
+                target = self.design_rows[self.model.position(Point("QT06", "exit"))]
+            version, values = self.vm_snapshot
+            options = SearchOptions("BO", panel.budget.value()-2, panel.radius.value(), panel.margin.value()/100)
+            current = self.overrides()
+            if any(current.get(q, {}).get("K1") != values[q] for q in prfd.QT):
+                raise ValueError("QT baseline changed. Reload the VM snapshot.")
+            magnets = self.selected_magnet_limits(vm_radius=options.radius)
+            if not set(magnets) <= set(prfd.QT):
+                raise ValueError("Only QT01–QT06 may be selected")
+            tolerance = float(self.tolerance.text())
+            envelope = {p: float(e.text())*1e-3 for p, e in self.envelopes.items() if e.text().strip()}
+            model, revision = self.model, self.revision
+            self.vm_folder = tempfile.TemporaryDirectory(prefix="matching_prfd_")
+            folder = Path(self.vm_folder.name)
+        except Exception as exc:
+            panel.clear(str(exc))
+            self.vm_buttons(False)
+            return
+        self.optimizing = True
+        panel.clear("Freezing the HALF VM beam at QT01…")
+        self.status.setText("Optimizing PRFD feedback in a private VM copy…")
+
+        def execute(cancel):
+            import time
+
+            def checkpoint():
+                if self.vm_paused.is_set():
+                    panel.progress.emit(dict(paused=True))
+                while self.vm_paused.is_set() and not cancel():
+                    time.sleep(.05)
+                if cancel():
+                    raise Cancelled("VM search cancelled")
+
+            model.assert_unchanged(model.fingerprint)
+            try:
+                vm = prfd.DumpVM(self.context, folder, version, cancel)
+                report = prfd.optimize(vm, target, magnets, options, tolerance, envelope, panel.progress.emit, checkpoint)
+            except InterruptedError as exc:
+                raise Cancelled("VM search cancelled") from exc
+            model.assert_unchanged(model.fingerprint)
+            return vm, report
+
+        def done(pair):
+            if self.revision != revision or self.vm_folder is None:
+                self.release_vm()
+                return
+            self.vm_copy, report = pair
+            panel.display_prfd(report)
+            try:
+                paths = resolve_app_runtime_paths(Path(__file__).resolve().parent, self.context)
+                path = paths["runs_dir"]/datetime.now().strftime("matching_prfd_%Y%m%d_%H%M%S_%f")/"prfd.json"
+                save_execution(path, report)
+                panel.detail.setToolTip(str(path))
+                self.status.setText(f"VM search complete · {path.name} saved in {path.parent.name}")
+            except Exception as exc:
+                self.status.setText("VM result available, archive failed · "+str(exc))
+
+        def failed(failure):
+            self.release_vm()
+            panel.clear(("Cancelled" if failure["cancelled"] else failure["message"])+" · VM copy discarded")
+            self.status.setText(panel.summary.text())
+
+        self.run_task(execute, done, failed)
+
+    def replay_vm(self, best):
+        panel, vm = self.blackbox_panel, self.vm_copy
+        if not vm or not (panel.apply_best if best else panel.restore).isEnabled():
+            return
+        report = panel.report
+        panel.summary.setText("Verifying VM copy…")
+
+        def execute(cancel):
+            vm.cancelled = cancel
+            vm.replay(report, best=best)
+
+        def done(_):
+            self.vm_applied = best
+            panel.summary.setText("Candidate applied and verified in VM copy" if best
+                                  else "Original QT and QDU settings restored and verified in VM copy")
+
+        def failed(failure):
+            self.release_vm()
+            panel.clear(failure["message"]+" · VM copy discarded")
+
+        self.run_task(execute, done, failed)
+
+    def optimize_suggestion(self):
+        panel = self.blackbox_panel
+        if not panel or not panel.run.isEnabled():
+            return
+        if panel.prfd:
+            self.start_vm()
+            return
+        result, model, revision = self.result, self.model, self.revision
+        options = panel.options()
+        self.optimizing = True
+        panel.clear("Tracking the current snapshot and linear seed…")
+
+        def completed(report):
+            if self.revision == revision and self.result is result and not self.stale:
+                if result.blackbox:
+                    self.archive_path = None
+                result.blackbox = report
+                self.archive()
+                panel.display(report)
+
+        def failed(failure):
+            if self.revision == revision and self.result is result and not self.stale:
+                message = "Optimization cancelled." if failure["cancelled"] else failure["message"]
+                if result.blackbox:
+                    panel.display(result.blackbox, historical=True)
+                    panel.summary.setText(message + " Showing the previous search.")
+                else:
+                    panel.clear(message)
+
+        self.run_task(lambda cancel: optimize_tracking(self.context, model, result, options,
+                                                      cancel, panel.progress.emit), completed, failed)
+
     def update_execution_buttons(self):
         if not hasattr(self, "apply_button"):
             return
@@ -1274,6 +1539,11 @@ class MatchingWorkspace(QWidget):
                       self.result.status in ("model_target_met", "model_improved"))
         if self.tracking_panel:
             self.verify_button.setEnabled(usable and self.model is not None)
+            self.blackbox_panel.controls.setEnabled(not busy)
+            if self.blackbox_panel.prfd:
+                self.vm_buttons(busy)
+            else:
+                self.blackbox_panel.run.setEnabled(usable and self.model is not None)
         self.apply_button.setEnabled(usable and not pending)
         self.restore_button.setEnabled(bool(self.execution and self.execution.get("attempted") and
             self.execution.get("status") != "restored" and not busy))
@@ -1460,6 +1730,9 @@ class MatchingWorkspace(QWidget):
                 self.comparison_label.setText("Not yet remeasured")
                 if self.tracking_panel and result.tracking:
                     self.tracking_panel.display(result, historical=True)
+            if self.blackbox_panel and result.blackbox:
+                self.blackbox_panel.feedback.setCurrentIndex(0)
+                self.blackbox_panel.display(result.blackbox, historical=True)
         except Exception as exc:
             self.updating = False; self.error(exc)
 
@@ -1525,8 +1798,14 @@ class MatchingWorkspace(QWidget):
             if self.tracking_active:
                 self.tracking_panel.summary.setText("Cancelling tracking…")
                 return
+            elif self.optimizing:
+                self.blackbox_panel.summary.setText("Cancelling optimization…")
+                return
             self.status.setText("Cancelling after the current model call…")
 
     def shutdown(self):
         self.stop()
-        return not self.worker or not self.worker.isRunning() or self.worker.wait(100)
+        done = not self.worker or not self.worker.isRunning() or self.worker.wait(100)
+        if done:
+            self.release_vm()
+        return done

@@ -17,12 +17,15 @@ def optimize_currents(evaluate, low, high, initial, max_evaluations, *,
 
 def optimize_bo(evaluate, low, high, initial, max_evaluations, *,
                 initial_samples=None, acquisition='ei', exploration=0.01,
-                kappa=2.0, random_seed=0, constraint_bounds=(), seed_observations=()):
+                kappa=2.0, random_seed=0, constraint_bounds=(), seed_observations=(),
+                prepare_point=None):
     """Minimize a scalar objective with EI, LCB, or feasibility-weighted EI.
 
     With bounds, evaluate returns (objective, constraint_values) instead of a
     scalar. Seed triples (point, objective, constraint_values) train the models
     without spending evaluations. Use an empty tuple for unconstrained values.
+    Optional prepare_point receives physical coordinates before each new
+    evaluation. Train on the returned setting, including during initial sampling.
     """
     import warnings
 
@@ -102,7 +105,14 @@ def optimize_bo(evaluate, low, high, initial, max_evaluations, *,
 
     def sample(point):
         nonlocal evaluations
-        output = evaluate(tuple(float(value) for value in physical(point)))
+        setting = tuple(float(value) for value in physical(point))
+        if prepare_point is not None:
+            actual = np.asarray(prepare_point(setting), dtype=float)
+            if actual.shape != low.shape or not np.all((low <= actual) & (actual <= high)):
+                raise ValueError('Prepared BO point is outside optimization bounds.')
+            setting = tuple(map(float, actual))
+            point = normalized(actual)
+        output = evaluate(setting)
         objective, constraint_values = parse_output(output if bounds else (output, ()))
         points.append(np.clip(np.asarray(point, dtype=float), 0.0, 1.0))
         objectives.append(objective)

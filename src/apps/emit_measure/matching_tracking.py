@@ -134,3 +134,55 @@ def verify_tracking(context, model, result, cancelled=lambda: False):
                 record_id=result.record_id, fingerprint=result.model["fingerprint"],
                 vm_run=inputs.pop("vm_run"), inputs=inputs, entrance=entrance,
                 entrance_covariance=first.tolist(), before=before, after=after)
+
+
+def optimize_tracking(context, model, result, options, cancelled=lambda: False, progress=lambda row: None):
+    """Run a read-only local search with a single frozen VM injector observation."""
+    from .algorithms.matching_blackbox import search
+    from .matching import MagnetLimit
+
+    def check():
+        if cancelled():
+            raise Cancelled("Tracking optimization cancelled")
+
+    check()
+    current = {n: m["current"] for n, m in result.magnets.items()}
+    seed = {n: m["suggested"] for n, m in result.magnets.items()}
+    bounds = {n: MagnetLimit(**limit).bounds(current[n]) for n, limit in result.request["magnets"].items()}
+    with tempfile.TemporaryDirectory(prefix="matching_blackbox_") as tmp:
+        folder = Path(tmp)
+        state, ref, inputs = _prepare(context, model, result, folder)
+        section = SimpleNamespace(backend=model.backend, names=state["usedline"])
+        reference = covariance = None
+
+        def evaluate(k1):
+            nonlocal reference, covariance
+            check()
+            model.assert_unchanged(result.model["fingerprint"])
+            for name, value in k1.items():
+                state["lattice"][name]["K1"] = str(value)
+            stage, sigma = _stage(section, state, folder, ref, result, cancelled)
+            if reference is None:
+                reference, covariance = stage, sigma.copy()
+            elif (stage["particles"] != reference["particles"]
+                  or not math.isclose(stage["pc"], reference["pc"], rel_tol=1e-12)
+                  or not np.allclose(sigma, covariance, rtol=1e-9, atol=1e-18)):
+                raise ValueError("Particle beam changed at the matching entrance. Search aborted.")
+            return stage
+
+        def notify(row):
+            check()
+            progress(row)
+
+        try:
+            report = search(options, current, seed, bounds, result.request["envelope_m"], evaluate, notify)
+        except InterruptedError as exc:
+            raise Cancelled("Tracking optimization cancelled") from exc
+        check()
+        model.assert_unchanged(result.model["fingerprint"])
+        report.update(schema="matching_blackbox_v1", created_at=datetime.now(timezone.utc).isoformat(),
+                      record_id=result.record_id, fingerprint=result.model["fingerprint"], inputs=inputs,
+                      particles=reference["particles"], pc=reference["pc"], entrance_covariance=covariance.tolist(),
+                      target=result.request["target"], tolerance=result.request["tolerance"],
+                      target_twiss={p: dict(beta=t.beta, alpha=t.alpha) for p, t in result.target_twiss.items()})
+        return report

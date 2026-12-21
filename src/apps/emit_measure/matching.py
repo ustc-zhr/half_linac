@@ -183,6 +183,7 @@ class MatchingResult:
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     record_id: str = field(default_factory=lambda: uuid.uuid4().hex)
     tracking: dict | None = None
+    blackbox: dict | None = None
 
     @property
     def round_number(self):
@@ -612,9 +613,10 @@ def save_result(path, result, comparison=None):
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"schema": SCHEMA, "result": asdict(result), "comparison": comparison}
     # Keep the solver payload readable by existing emit_matching_v1 readers.
-    tracking = payload["result"].pop("tracking")
-    if tracking is not None:
-        payload["tracking"] = tracking
+    for key in ("tracking", "blackbox"):
+        report = payload["result"].pop(key)
+        if report is not None:
+            payload[key] = report
     temp = path.with_suffix(path.suffix + ".tmp")
     temp.write_text(json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8")
     temp.replace(path)
@@ -643,6 +645,9 @@ def load_result(path):
     if "record_id" not in data:
         data["record_id"] = uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(data, sort_keys=True)).hex
     result = MatchingResult(**data)
+    result.blackbox = payload.get("blackbox")
+    if result.blackbox is not None:
+        _validate_blackbox(result)
     tracking = payload.get("tracking")
     if tracking is not None:
         if (tracking.get("schema") != "matching_tracking_v1"
@@ -663,6 +668,51 @@ def load_result(path):
                 raise ValueError("Incomplete tracking profiles in matching archive")
         result.tracking = tracking
     return result, payload.get("comparison")
+
+
+def _validate_blackbox(result):
+    from .algorithms.matching_blackbox import SearchOptions, assess, quality_limits, validate_metrics
+
+    report = result.blackbox
+    target = {p: asdict(t) for p, t in result.target_twiss.items()}
+    if (report.get("schema") != "matching_blackbox_v1" or report["record_id"] != result.record_id
+            or report["fingerprint"] != result.model["fingerprint"] or report["target_twiss"] != target
+            or report["target"] != result.request["target"] or report["tolerance"] != result.request["tolerance"]):
+        raise ValueError("Black-box report does not match this suggestion")
+    options = SearchOptions(**report["options"])
+    rows = report["history"]
+    if not 2 <= len(rows) <= options.budget+2:
+        raise ValueError("Invalid black-box history length")
+    current = {n: m["current"] for n, m in result.magnets.items()}
+    seed = {n: m["suggested"] for n, m in result.magnets.items()}
+    snapshot = report["inputs"]["segment_k1"]
+    baseline = result.request["measurement"]["overrides"]
+    if (rows[0]["k1"] != current or rows[1]["k1"] != seed
+            or any(snapshot.get(n) != k for n, k in current.items())
+            or any(float(baseline[n]["K1"]) != k for n, k in snapshot.items())):
+        raise ValueError("Black-box starting K1 differs from the suggestion")
+    limits = quality_limits(rows[0], result.request["envelope_m"], options.margin)
+    if limits != report["limits"]:
+        raise ValueError("Black-box quality limits differ from the baseline")
+    for n, k in current.items():
+        lo, hi = MagnetLimit(**result.request["magnets"][n]).bounds(k)
+        if report["bounds"][n] != [max(lo, seed[n]-options.radius), min(hi, seed[n]+options.radius)]:
+            raise ValueError("Black-box search bounds differ from the suggestion")
+    best = None
+    for i, row in enumerate(rows):
+        validate_metrics(row, report["particles"])
+        if row["index"] != i or row["k1"].keys() != current.keys() or (i and any(
+                not report["bounds"][n][0] <= k <= report["bounds"][n][1] for n, k in row["k1"].items())):
+            raise ValueError("Invalid black-box trial K1")
+        if (row["worst"] != max(row[p]["bmag"] for p in "xy")
+                or row["violations"] != assess(row, limits)[1]):
+            raise ValueError("Inconsistent black-box scores")
+        if not row["violations"] and (best is None or row["worst"] < rows[best]["worst"]):
+            best = i
+        if row["best"] != best:
+            raise ValueError("Inconsistent black-box selection")
+    if best != report["best"]:
+        raise ValueError("Inconsistent black-box result")
 
 
 def export_csv(path, result):
