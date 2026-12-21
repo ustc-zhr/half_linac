@@ -14,6 +14,19 @@ SOURCE = Point("QT02")
 SCREEN = "PRF09"
 START = Point("QT01")
 TARGET = Point("QT06", "exit")
+RECONSTRUCTION = "Reconstruction"
+SCAN_MAGNET = "Scan magnet"
+SCAN_OPTICS = "Scan optics"
+MATCHING_ONLY = "Matching only"
+
+
+def quad_roles(model):
+    screen = Point(SCREEN)
+    roles = {q: RECONSTRUCTION for q in model.required_quads([COMMON, SOURCE])}
+    roles.update({q: SCAN_OPTICS for q in model.required_quads([SOURCE, screen])})
+    roles[SOURCE.element] = SCAN_MAGNET
+    roles.update({q: MATCHING_ONLY for q in model.required_quads([screen, TARGET])})
+    return roles
 
 
 def supported(model):
@@ -50,7 +63,7 @@ def check_source(measurement, plane, previous):
     original = restore.get("requested_k1")
     frozen = measurement.overrides.get(SOURCE.element, {}).get("K1")
     if original is not None and frozen is not None and not k1_close(original, frozen):
-        raise ValueError("QT02 scan start differs from the frozen K1. Check the working point.")
+        raise ValueError("QT02 restoration target differs from this scan's pre-scan K1.")
     if previous:
         check_new_measurement(measurement, previous.sources)
     k1 = measurement.overrides.get(COMMON.element, {}).get("K1")
@@ -63,17 +76,17 @@ def check_pair(model, inputs, previous):
     tags = {m.provenance["archive"].get("dual_state_id") for m in inputs.values()}
     if len(tags - {None}) > 1:
         raise ValueError("The two scans belong to different dual-state rounds.")
+    roles = quad_roles(model)
     for p, m in inputs.items():
         check_source(m, p, previous)
-        # Downstream of PRF09 only the reference optics is used in the match.
-        stop = TARGET if p == "x" else Point(SCREEN)
-        missing = [q for q in model.required_quads([COMMON, stop])
-                   if "K1" not in m.overrides.get(q, {})]
+        missing = [q for q, role in roles.items() if role != MATCHING_ONLY
+                   and not (p == "y" and role == SCAN_MAGNET) and "K1" not in m.overrides.get(q, {})]
         if missing:
             raise ValueError(f"{p.upper()} missing K1 · " + ", ".join(missing))
-    changed = [n for n in differences(model, inputs) if n != COMMON.element]
+    changed = [n for n in differences(model, inputs)
+               if n != COMMON.element and roles.get(n) in (RECONSTRUCTION, SCAN_OPTICS)]
     if changed:
-        raise ValueError("Expected only QL27 to differ. Check " + ", ".join(changed))
+        raise ValueError("A and B must have the same K1 for " + ", ".join(changed))
 
 
 class DualRound:

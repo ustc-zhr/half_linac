@@ -38,7 +38,10 @@ class WorkspaceTests(unittest.TestCase):
         self.workspace = MatchingWorkspace(self.context)
 
     def tearDown(self):
-        self.workspace.timer.stop(); self.workspace.close()
+        self.workspace.timer.stop()
+        # Drain Matplotlib's queued draw_idle callbacks while the canvases still exist.
+        self.app.processEvents()
+        self.workspace.close()
         self.writes.stop(); self.reads.stop()
 
     def first_match(self):
@@ -374,6 +377,65 @@ class WorkspaceTests(unittest.TestCase):
                     self.assertEqual(c.inputs[p].overrides["QL27"]["K1"], k)
                 self.assertEqual(c.table.item(0, 3).text(), "Same" if x == y else "Different")
 
+    def test_dual_state_distinct_scan_settings_and_deferred_matching_k1(self):
+        w = self.workspace
+        c = w.combine
+        with tempfile.TemporaryDirectory() as runs, \
+             patch.object(w.model, "transport", side_effect=lambda m, target: (m.planes, m.energy_mev)), \
+             patch.object(w, "run_task", side_effect=lambda op, done, fail=None: done(op(lambda: False))):
+            w.execution_runs = Path(runs)
+            c.dual.click()
+            a = dict(self.dual_scan("x", "a"), k1_from=1.15, restore=dict(requested_k1=.5))
+            b = dict(self.dual_scan("y", "b"), k1_from=.60, restore=dict(requested_k1=.75))
+            a["model_snapshot"]["fields"] = [f for f in a["model_snapshot"]["fields"]
+                                            if f["element_id"] not in ("QT05", "QT06")]
+            for f in b["model_snapshot"]["fields"]:
+                if f["element_id"] == "QT02":
+                    f["value"] = .75
+            c.scan_finished(a)
+            c.scan_finished(b)
+            rows = {c.table.item(i, 0).text(): i for i in range(c.table.rowCount())}
+            self.assertFalse(c.table.isColumnHidden(4))
+            self.assertEqual(c.table.item(rows["QT02"], 2).text(), "Scan")
+            self.assertEqual(c.table.item(rows["QT02"], 3).text(), "Per scan")
+            self.assertEqual(c.table.item(rows["QT05"], 3).text(), "Optional")
+            for q in ("QT05", "QT06"):
+                self.assertEqual(c.table.item(rows[q], 4).text(), "Matching only")
+                self.assertEqual(c.table.item(rows[q], 2).text(), "—")
+                self.assertFalse(c.table.item(rows[q], 2).flags() & Qt.ItemIsEditable)
+            c.confirm.click()
+            c.calculate.click()
+            self.assertIsNotNone(c.result, c.preview.text())
+            self.assertIn("QT05, QT06", c.preview.text())
+            self.assertNotIn("QT05", w.measurement().overrides)
+            with self.assertRaisesRegex(ValueError, "QT05, QT06"):
+                c.check_ready()
+            self.assertEqual(w.input_tabs.currentIndex(), 1)
+            self.assertEqual(w.table.item(w.table.currentRow(), 1).text(), "QT05")
+            current = {w.table.item(i, 1).text(): w.table.item(i, 2) for i in range(w.table.rowCount())}
+            current["QT05"].setText("1.1")
+            current["QT06"].setText("-1.2")
+            c.check_ready()
+            self.assertEqual(w.measurement().overrides["QT05"]["K1"], 1.1)
+            self.assertEqual(w.measurement().overrides["QT02"]["K1"], .5)
+            current["QT02"].setText(".75")
+            with self.assertRaisesRegex(ValueError, "QT02 differs"):
+                c.check_ready()
+            # Legacy B without a pre-scan QT02 still works. Its QT05–06 may differ.
+            b["model_snapshot"]["fields"] = [f for f in b["model_snapshot"]["fields"]
+                                            if f["element_id"] != "QT02"]
+            c.set_source("y", b)
+            c.table.item(rows["QT05"], 1).setText("1.1")
+            c.table.item(rows["QT06"], 1).setText("-1.2")
+            c.confirm.click()
+            c.calculate.click()
+            c.check_ready()
+            current["QT06"].setText("1")
+            with self.assertRaisesRegex(ValueError, "QT06 differs"):
+                c.check_ready()
+            c.dual.click()
+            self.assertTrue(c.table.isColumnHidden(4))
+
     def test_dual_state_rejects_wrong_plane_failed_restore_and_inconsistent_k1(self):
         w = self.workspace
         c = w.combine
@@ -385,8 +447,10 @@ class WorkspaceTests(unittest.TestCase):
                 c.set_source("x", dict(a, dual_scan_plane="y"))
             with self.assertRaisesRegex(ValueError, "QT02 / PRF09"):
                 c.set_source("x", dict(a, flag="PRF08"))
-            with self.assertRaisesRegex(ValueError, "QT02 scan start"):
+            with self.assertRaisesRegex(ValueError, "QT02 restoration target"):
                 c.set_source("x", dict(a, restore={"requested_k1": .7}))
+            with self.assertRaisesRegex(ValueError, "QT02 restoration target"):
+                c.set_source("y", dict(self.dual_scan("y", "b"), restore={"requested_k1": .8}))
             c.scan_finished(a)
             c.scan_finished(dict(a, restore={"write_completed": False}))
             self.assertNotIn("x", c.inputs)
@@ -394,7 +458,7 @@ class WorkspaceTests(unittest.TestCase):
             c.scan_finished(self.dual_scan("y", "b", current=.51))
             c.confirm.click()
             c.calculate.click()
-            self.assertIn("only QL27", c.preview.text())
+            self.assertIn("same K1 for QT01, QT03, QT04", c.preview.text())
             c.set_source("y", dict(self.dual_scan("y", "b"), dual_state_id="older"))
             c.confirm.click()
             c.calculate.click()

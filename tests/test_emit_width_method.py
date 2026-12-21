@@ -282,15 +282,24 @@ class WidthMethodTests(unittest.TestCase):
             names = ['QL27', 'QT01', 'QT02', 'QT03', 'QT04', 'QT05', 'QT06']
             for p, restored, fresh in (('x', True, True), ('y', True, True),
                                        ('y', False, True), ('y', True, False)):
-                fields = [dict(element_id=q, field_name='K1', value=-.5) for q in names]
-                fields[0]['value'] = -.58 if p == 'x' else -.21
-                snapshot.return_value.as_metadata.return_value = dict(fields=fields)
+                ql27 = -.58 if p == 'x' else -.21
+                def capture(context, requests):
+                    if requests == [('QT05', 'K1')]:
+                        raise main.MachineProfileError("QT05 unavailable")
+                    fields = [dict(element_id=q, field_name=k, value=ql27 if q == 'QL27' else -.5)
+                              for q, k in requests]
+                    return SimpleNamespace(as_metadata=lambda: dict(fields=fields))
+                snapshot.reset_mock()
+                snapshot.side_effect = capture
                 c.capture_buttons[p].click()
                 w.startScan()
                 self.assertIsNone(c.capture_group.checkedButton())
                 self.assertNotIn(p, c.inputs)
                 self.assertEqual(w.pending_scan_metadata['dual_scan_plane'], p)
-                self.assertEqual(snapshot.call_args.args[1], [(q, 'K1') for q in names])
+                requested = [q for call in snapshot.call_args_list for q, k in call.args[1]]
+                self.assertEqual(requested, names if p == 'x' else names[:5])
+                if p == 'x':
+                    self.assertIn('QT05', w.pending_scan_metadata['model_snapshot']['optional_k1_errors'])
                 c.capture_buttons['y' if p == 'x' else 'x'].click()
                 data = dict(w.pending_scan_metadata, fit_summary={
                     axis+'plane': dict(status='valid', beta=3, alpha=1, emittance=.01) for axis in 'xy'})
@@ -302,8 +311,10 @@ class WidthMethodTests(unittest.TestCase):
                 w._on_scan_finished()
                 self.assertEqual(p in c.inputs, restored and fresh)
                 self.assertEqual(c.inputs['x'].overrides['QL27']['K1'], -.58)
+                self.assertNotIn('QT05', c.inputs['x'].overrides)
+                self.assertIn('QT06', c.inputs['x'].overrides)
                 if p in c.inputs:
-                    self.assertEqual(c.inputs[p].overrides['QL27']['K1'], fields[0]['value'])
+                    self.assertEqual(c.inputs[p].overrides['QL27']['K1'], ql27)
 
     def test_scan_completion_respects_other_workspaces_and_stops(self):
         w = self.window

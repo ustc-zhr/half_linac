@@ -29,8 +29,8 @@ class CombineWorkspace(QScrollArea):
         layout.setContentsMargins(0, 6, 6, 0)
         self.round = None
         self.dual = QCheckBox("Dual-state · QT02 / PRF09")
-        self.dual.setToolTip("Include QL27 and QT01–06 K1 in new QT02 / PRF09 scans. "
-                             "The operator switches QL27 and starts each scan.")
+        self.dual.setToolTip("Capture K1 through PRF09 for both scans. A also records QT05–06 when available. "
+                             "Select the plane and start each scan manually.")
         self.round_label = QLabel()
         self.round_label.setWordWrap(True)
         self.next = QPushButton("Next round")
@@ -101,9 +101,10 @@ class CombineWorkspace(QScrollArea):
         row.addWidget(self.common, 1)
         row.addWidget(QLabel("Output"))
         row.addWidget(self.output, 1)
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Quad", "A · K1", "B · K1", "Status"])
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["Quad", "A · K1", "B · K1", "Status", "Role"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeToContents)
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setMinimumSectionSize(23)
         self.table.verticalHeader().setDefaultSectionSize(25)
@@ -162,6 +163,7 @@ class CombineWorkspace(QScrollArea):
             action.setVisible(not self.round)
         self.use.setVisible(not self.round)
         self.path_options.setVisible(not self.round)
+        self.table.setColumnHidden(4, not self.round)
         self.inputs = {}
         self.manual = {"x": {}, "y": {}}
         self.output.blockSignals(True)
@@ -264,7 +266,10 @@ class CombineWorkspace(QScrollArea):
         paras.dual_state_id = self.round.id
         paras.dual_scan_id = uuid4().hex
         paras.dual_scan_plane = plane
-        paras.dual_state_quads = w.model.required_quads([dual.COMMON, dual.TARGET])
+        roles = dual.quad_roles(w.model)
+        paras.dual_state_quads = [q for q, role in roles.items() if role != dual.MATCHING_ONLY]
+        paras.dual_optional_quads = [q for q, role in roles.items()
+                                     if plane == "x" and role == dual.MATCHING_ONLY]
 
     def prepare_capture(self, metadata):
         """A failed or interrupted rescan must not leave the old fit selected."""
@@ -304,10 +309,22 @@ class CombineWorkspace(QScrollArea):
                 or [w.table.item(i, 1).text() for i in range(w.table.rowCount())
                     if w.table.item(i, 0).checkState() == Qt.Checked] != names):
             raise ValueError("Dual-state requires QT01–06 and the QT06 exit target.")
+        roles = dual.quad_roles(w.model)
         actual = w.overrides()
+        missing = [q for q in names if not math.isfinite(actual.get(q, {}).get("K1", math.nan))]
+        if missing:
+            w.input_tabs.setCurrentIndex(1)
+            row = next(i for i in range(w.table.rowCount()) if w.table.item(i, 1).text() == missing[0])
+            w.table.setCurrentCell(row, 2)
+            w.table.scrollToItem(w.table.item(row, 2))
+            w.table.setFocus()
+            raise ValueError("Enter the A working point in Magnets & limits → Current K1 for "
+                             + ", ".join(missing) + ".")
         for q in names:
-            k = actual.get(q, {}).get("K1")
-            if k is None or not k1_close(k, self.result.overrides[q]["K1"]):
+            frozen = self.result.overrides.get(q, {}).get("K1")
+            if frozen is None and roles[q] == dual.MATCHING_ONLY:
+                continue
+            if frozen is None or not k1_close(actual[q]["K1"], frozen):
                 raise ValueError(f"{q} differs from the A snapshot. Recheck the dual-state measurements.")
 
     def compare_previous(self):
@@ -394,17 +411,19 @@ class CombineWorkspace(QScrollArea):
         model = self.workspace.model
         common = self.common.currentData()
         self.confirm.setText(f"Same beam at {common or 'common'} entrance and RF, snapshots verified")
-        required = {p: model.required_quads([Point(common), m.point]) if common else []
-                    for p, m in self.inputs.items()}
-        if self.round:
-            for p in self.inputs:
-                end = dual.TARGET if p == "x" else Point(dual.SCREEN)
-                required[p] = model.required_quads([dual.COMMON, end])
-        names = set(differences(model, self.inputs)) if self.inputs else set()
-        for path in required.values():
-            names.update(path)
-        for values in self.manual.values():
-            names.update(q for q, text in values.items() if text)
+        roles = dual.quad_roles(model) if self.round and self.inputs else {}
+        if roles:
+            names = set(roles)
+            required = {"x": names, "y": {q for q, role in roles.items()
+                                          if role in (dual.RECONSTRUCTION, dual.SCAN_OPTICS)}}
+        else:
+            required = {p: model.required_quads([Point(common), m.point]) if common else []
+                        for p, m in self.inputs.items()}
+            names = set(differences(model, self.inputs)) if self.inputs else set()
+            for path in required.values():
+                names.update(path)
+            for values in self.manual.values():
+                names.update(q for q, text in values.items() if text)
         self.table.blockSignals(True)
         self.table.setRowCount(0)
         for q in model.names if model else ():
@@ -412,17 +431,30 @@ class CombineWorkspace(QScrollArea):
                 continue
             row = self.table.rowCount()
             self.table.insertRow(row)
-            for col, p in enumerate((None, "x", "y", None)):
+            role = roles.get(q)
+            for col, label in ((0, q), (3, ""), (4, role or "")):
+                item = QTableWidgetItem(label)
+                item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                self.table.setItem(row, col, item)
+            for col, p in enumerate(("x", "y"), 1):
                 m = self.inputs.get(p)
                 value = m.overrides.get(q, {}).get("K1") if m else None
                 editable = value is None and m is not None and (q in required[p] or q in self.manual[p])
                 text = f"{float(value):.8g}" if value is not None else "—"
                 if editable:
                     text = self.manual[p].get(q, "")
-                item = QTableWidgetItem(q if col == 0 else text)
-                if value is not None:
+                item = QTableWidgetItem(text)
+                if p == "y" and role == dual.MATCHING_ONLY:
+                    item.setText("—")
+                    item.setToolTip("Downstream of PRF09. Only A is used for matching.")
+                elif p == "y" and role == dual.SCAN_MAGNET and m:
+                    item.setText("Scan")
+                    item.setToolTip(f"B pre-scan K1 · {text}. Each scan restores its own working point.")
+                elif value is not None:
                     item.setToolTip(str(value))
                     item.setData(Qt.UserRole, str(value))
+                elif editable and role == dual.MATCHING_ONLY:
+                    item.setToolTip("Optional for reconstruction. Supply A K1 here or later in Magnets & limits.")
                 if not editable:
                     item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                 self.table.setItem(row, col, item)
@@ -434,16 +466,25 @@ class CombineWorkspace(QScrollArea):
     def row_status(self, row):
         cells = [self.table.item(row, col) for col in (1, 2)]
         a, b = (cell.data(Qt.UserRole) or cell.text().strip() for cell in cells)
-        if not a or not b:
+        role = self.table.item(row, 4).text()
+        if role == dual.MATCHING_ONLY and not a:
+            text = "Optional"
+        elif not a or not b:
             text = "Missing"
-        elif "—" in (a, b):
+        elif a == "—" or (b == "—" and role != dual.MATCHING_ONLY):
             text = "—"
         else:
             try:
-                x, y = float(a), float(b)
-                if not math.isfinite(x) or not math.isfinite(y):
+                if not math.isfinite(float(a)):
                     raise ValueError
-                text = "Same" if k1_close(x, y) else "Different"
+                if role == dual.MATCHING_ONLY:
+                    text = "A only"
+                elif role == dual.SCAN_MAGNET:
+                    text = "Per scan"
+                elif not math.isfinite(float(b)):
+                    raise ValueError
+                else:
+                    text = "Same" if k1_close(a, b) else "Different"
             except ValueError:
                 text = "Invalid"
         self.table.item(row, 3).setText(text)
@@ -502,6 +543,11 @@ class CombineWorkspace(QScrollArea):
         for p in "xy":
             t = result.planes[p]
             lines.append(f"{p.upper()} · β {t.beta:.7g} m · α {t.alpha:.7g} · ε {t.emittance*1e6:.6g} mm mrad")
+        if self.round:
+            missing = [q for q, role in dual.quad_roles(self.workspace.model).items()
+                       if role == dual.MATCHING_ONLY and "K1" not in result.overrides.get(q, {})]
+            if missing:
+                lines.append("Before matching, enter A K1 in Magnets & limits for " + ", ".join(missing) + ".")
         self.preview.setText("\n".join(lines))
         for button in (self.use, self.twiss, self.save):
             button.setEnabled(True)

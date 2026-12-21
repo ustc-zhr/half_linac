@@ -3738,6 +3738,14 @@ class myWindow(QWidget,Ui_Form):
         if getattr(paras, "dual_state_quads", None):
             fields = [(q, "K1") for q in paras.dual_state_quads]
             metadata = build_model_snapshot(self.app_context, fields).as_metadata()
+            # Downstream magnets are only needed when matching the A working point.
+            for q in getattr(paras, "dual_optional_quads", ()):
+                try:
+                    extra = build_model_snapshot(self.app_context, [(q, "K1")]).as_metadata()
+                except MachineProfileError as exc:
+                    metadata.setdefault("optional_k1_errors", {})[q] = str(exc)
+                else:
+                    metadata["fields"].extend(extra["fields"])
         else:
             metadata = self._build_emit_model_snapshot_metadata_for_path(
                 paras.quad_name, paras.flag_name, model_line=paras.model_line)
