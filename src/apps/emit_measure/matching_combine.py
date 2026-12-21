@@ -4,7 +4,7 @@ from dataclasses import asdict, replace
 import math
 
 from .matching import Cancelled, Point, check_snapshot, positive
-from .matching_import import NoValidMeasurement, import_measurement
+from .matching_import import NoValidMeasurement, import_measurement, measurement_from_dict
 
 
 def k1_close(a, b):
@@ -118,6 +118,58 @@ def differences(model, inputs):
     x, y = inputs["x"].overrides, inputs["y"].overrides
     return [n for n in model.names if "K1" in x.get(n, {}) and "K1" in y.get(n, {})
             and not k1_close(x[n]["K1"], y[n]["K1"])]
+
+
+def manual_k1(measurement):
+    """Only explicitly entered values still present in this baseline qualify."""
+    provenance = measurement.provenance
+    info = provenance.get("combination")
+    if "manual_k1" not in provenance and info:
+        provenance = info["inputs"][info["output"]]["provenance"]
+    return {q: k for q, k in provenance.get("manual_k1", {}).items()
+            if measurement.overrides.get(q, {}).get("K1") == k}
+
+
+def refine_manual_k1(model, measurement, updates, previous, cancelled):
+    """Rebuild affected optics on a copy. Leave scan archives and the old suggestion intact."""
+    from . import matching_dual_state as dual
+
+    def refine(m, q, change):
+        if manual_k1(m).get(q) != change["entered"]:
+            raise ValueError(f"{q} manual K1 changed. Recalculate from the current inputs.")
+        m.overrides[q]["K1"] = change["readback"]
+        m.provenance.setdefault("manual_k1", {}).pop(q, None)
+        m.provenance.setdefault("k1_readbacks", {})[q] = deepcopy(change)
+
+    result = deepcopy(measurement)
+    result.provenance["manual_k1"] = manual_k1(result)
+    for q, change in updates.items():
+        refine(result, q, change)
+    info = result.provenance.get("combination")
+    if not info:
+        return result
+    inputs = {p: measurement_from_dict(data) for p, data in info["inputs"].items()}
+    selected = inputs[info["output"]]
+    guided = result.provenance.get("dual_state")
+    roles = dual.quad_roles(model) if guided else {}
+    for q, change in updates.items():
+        if roles.get(q) == dual.SCAN_MAGNET:
+            continue  # Keep the pre-scan setting independent of the QT02 working point.
+        if manual_k1(selected).get(q) != change["entered"]:
+            continue
+        refine(selected, q, change)
+        if (q != dual.COMMON.element and roles.get(q) in (dual.RECONSTRUCTION, dual.SCAN_OPTICS)
+                and manual_k1(inputs["y"]).get(q) == change["entered"]):
+            # Only an explicitly shared, manually entered setting can be refined on both sides.
+            refine(inputs["y"], q, change)
+    if guided:
+        dual.check_pair(model, inputs, previous)
+    rebuilt = combine_measurements(model, inputs, Point(**info["common"]), info["output"],
+                                   confirmed=info["confirmed"], cancelled=cancelled)
+    result.planes = rebuilt.planes
+    result.provenance["combination"] = rebuilt.provenance["combination"]
+    result.provenance["entered_values"] = {p: asdict(t) for p, t in result.planes.items()}
+    return result
 
 
 def combine_measurements(model, inputs, common, output, *, confirmed, cancelled=lambda: False):

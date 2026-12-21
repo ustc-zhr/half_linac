@@ -6,6 +6,9 @@ from pathlib import Path
 import time
 
 
+MANUAL_K1_TOLERANCE = 5e-5
+
+
 def finite(value):
     value = float(value)
     if not math.isfinite(value):
@@ -53,14 +56,34 @@ class K1Execution:
 
     def apply(self, record, targets, expected):
         """Preflight all PVs, journal every attempted write before touching it."""
+        record.pop("precision_updates", None)
         record.update(status="preflight", targets=targets, original={}, attempted=[], verified=[], errors=[])
         try:
             self.check()
+            rounding = {}
             for pv, value in expected.items():
                 self.check()
+                name = record.get("baseline_names", {}).get(pv, pv)
                 actual = self.read(pv)
-                if actual is None or not close(actual, value):
-                    raise ValueError(f"K1 baseline changed or unavailable: {pv}; expected {value}, got {actual}. Recalculate.")
+                if actual is None or not math.isfinite(float(actual)):
+                    raise ValueError(f"{name} · K1 unavailable ({pv}). Expected {value}, got {actual}.")
+                actual = finite(actual)
+                if close(actual, value):
+                    continue
+                delta = abs(actual - value)
+                if record.get("manual_k1", {}).get(name) == value and delta <= MANUAL_K1_TOLERANCE:
+                    rounding[name] = dict(entered=value, readback=actual, difference=delta)
+                    continue
+                raise ValueError(f"{name} · K1 baseline changed ({pv}). Expected {value}, "
+                                 f"readback {actual}, |ΔK1| {delta:.8g}. Recalculate.")
+            if rounding:
+                # These readings may seed a new calculation, never the pending write.
+                self.check()
+                record["precision_updates"] = rounding
+                record["status"] = "recalculate"
+                record["updated_at"] = datetime.now(timezone.utc).isoformat()
+                self.persist(record)
+                return record
             for name, target in targets.items():
                 value = finite(self.read(target["pv"]))
                 if not close(value, target["current"]):

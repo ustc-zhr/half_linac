@@ -47,6 +47,44 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(self.record["status"], "apply_failed")
         self.assertFalse(self.writes)
 
+    def test_only_manual_rounding_offers_recalculation_without_writes(self):
+        expected = dict(self.pvs, FIXED=-.5812, Q1=1.)
+        self.pvs.update(FIXED=-.5812314, Q1=1.00004)
+        record = dict(baseline_names={"FIXED": "QL27"}, manual_k1={"QL27": -.5812, "Q1": 1.})
+        self.executor().apply(record, self.targets, expected)
+        self.assertEqual(record["status"], "recalculate")
+        self.assertEqual(set(record["precision_updates"]), {"QL27", "Q1"})
+        self.assertEqual(record["precision_updates"]["QL27"]["readback"], -.5812314)
+        self.assertAlmostEqual(record["precision_updates"]["QL27"]["difference"], .0000314)
+        self.assertFalse(record["attempted"])
+        self.assertFalse(self.writes)
+        self.assertEqual(self.history[-1], record)
+
+    def test_automatic_snapshot_large_drift_or_missing_readback_cannot_be_refined(self):
+        expected = dict(self.pvs, FIXED=-.5812)
+        self.pvs["Q1"] = 1.00004
+        for reading, manual in ((-.5812314, False), (-.5212314, True), (-.581251, True),
+                                (None, True), (float("nan"), True)):
+            with self.subTest(reading=reading):
+                self.pvs["FIXED"] = reading
+                record = dict(baseline_names={"FIXED": "QL27"}, manual_k1={"Q1": 1.})
+                if manual:
+                    record["manual_k1"]["QL27"] = -.5812
+                self.executor().apply(record, self.targets, expected)
+                self.assertEqual(record["status"], "apply_failed")
+                self.assertIn("QL27", record["errors"][0])
+                self.assertNotIn("precision_updates", record)
+                self.assertFalse(self.writes)
+
+    def test_manual_rounding_does_not_relax_write_verification(self):
+        def rounded_write(pv, value):
+            return self.write(pv, value + .00003)
+        self.record["manual_k1"] = {"Q1": 1.}
+        self.executor(rounded_write).apply(self.record, self.targets, dict(self.pvs))
+        self.assertEqual(self.record["status"], "apply_failed")
+        self.assertEqual(self.record["attempted"], ["Q1"])
+        self.assertFalse(self.record["verified"])
+
     def test_failed_write_may_have_changed_device_and_is_restored(self):
         def uncertain_write(pv, value):
             self.write(pv, value)

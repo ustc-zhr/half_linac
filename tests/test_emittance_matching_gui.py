@@ -3,7 +3,7 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("MPLCONFIGDIR", "/tmp/emittance_matching_test_mpl")
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 import json
 import tempfile
@@ -487,6 +487,102 @@ class WorkspaceTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, q + " differs"):
                     c.check_ready()
                 item.setText(".5")
+
+    def test_snapshot_replaces_manual_origin_and_expires_pending_readbacks(self):
+        w = self.workspace
+        w.populate(MeasurementBaseline(Point("QL13"), 234, {p: Twiss(3, 0, 1e-8) for p in "xy"},
+            "half", "vm", "ALL_MAIN", {"QL07": {"K1": .5}}))
+        self.assertNotIn("manual_k1", w.measurement().provenance)
+        row = next(i for i in range(w.table.rowCount()) if w.table.item(i, 1).text() == "QL07")
+        w.table.item(row, 2).setText("-0.5812")
+        self.assertEqual(w.measurement().provenance["manual_k1"], {"QL07": -.5812})
+        w.result = self.first_match()
+        w.execution_finished(dict(status="recalculate", record_id=w.result.record_id,
+            precision_updates={"QL07": dict(entered=-.5812, readback=-.5812314, difference=.0000314)}))
+        self.assertFalse(w.precision_button.isHidden())
+        w.apply_snapshot({"machine_id": "half", "control_backend": "vm", "fields": [
+            {"element_id": "QL07", "field_name": "K1", "value": -.5812}]})
+        self.assertFalse(w.measurement().provenance.get("manual_k1"))
+        self.assertIsNone(w.precision_record)
+        self.assertTrue(w.precision_button.isHidden())
+
+    def test_manual_ql27_readback_reconstructs_before_a_second_apply(self):
+        w = self.workspace
+        c = w.combine
+
+        def transport(m, target):
+            shift = m.overrides["QL27"]["K1"] * (1 if target.element == "QT02" else -1)
+            return {p: replace(t, alpha=t.alpha + shift) for p, t in m.planes.items()}, m.energy_mev
+
+        def solve(model, request, cancel):
+            result = self.first_match()
+            result.request = asdict(request)
+            result.start = asdict(Point("QT01"))
+            current = request.measurement.overrides["QT02"]["K1"]
+            result.magnets["QT02"].update(current=current, change=.8-current)
+            return result
+
+        with tempfile.TemporaryDirectory() as runs, \
+             patch.object(w.model, "transport", side_effect=transport), \
+             patch.object(w, "run_task", side_effect=lambda op, done, fail=None: done(op(lambda: False))), \
+             patch("half_linac.src.apps.emit_measure.matching_workspace.solve_matching", side_effect=solve), \
+             patch.object(w, "error") as error:
+            w.execution_runs = Path(runs)
+            w.execution_latest = Path(runs)/"latest.json"
+            w.execution = None
+            c.dual.click()
+            a = self.dual_scan("x", "a")
+            a["model_snapshot"]["fields"] = [f for f in a["model_snapshot"]["fields"]
+                                             if f["element_id"] != "QL27"]
+            c.set_source("x", a)
+            c.set_source("y", self.dual_scan("y", "b"))
+            c.table.item(0, 1).setText("-.5812")
+            c.confirm.click()
+            c.reconstruct()
+            for i in range(w.table.rowCount()):
+                if w.table.item(i, 1).text() in w.presets.currentData():
+                    for col, text in enumerate(("-5", "5", "2"), 3):
+                        w.table.item(i, col).setText(text)
+            scan_k1 = c.inputs["x"].overrides["QT02"]["K1"]
+            row = next(i for i in range(w.table.rowCount()) if w.table.item(i, 1).text() == "QT02")
+            w.table.item(row, 2).setText(".61")
+            w.calculate_match()
+            old = w.result
+            original = (c.round.folder/"combined.json").read_bytes()
+            self.assertEqual(old.request["measurement"]["provenance"]["manual_k1"],
+                             {"QL27": -.5812, "QT02": .61})
+            pvs = {resolve_write_target(w.context, q, quantity="K1").pv_name: .5
+                   for q in w.presets.currentData()}
+            pv = resolve_write_target(w.context, "QL27", quantity="K1").pv_name
+            pvs[pv] = -.5812314
+            pvs[resolve_write_target(w.context, "QT02", quantity="K1").pv_name] = .610032
+            with patch("epics.caget", side_effect=lambda pv, **kw: pvs[pv]), \
+                 patch("epics.caput", side_effect=lambda pv, value, **kw: pvs.update({pv: value}) or 1) as write:
+                w.apply_button.click()
+                self.assertIn("QL27", w.execution_label.text())
+                self.assertIn("-0.5812314", w.execution_label.text())
+                self.assertFalse(w.apply_button.isEnabled())
+                self.assertFalse(w.precision_button.isHidden())
+                w.precision_button.click()
+                error.assert_not_called()
+                write.assert_not_called()
+                self.assertTrue(w.precision_button.isHidden())
+                self.assertTrue(w.apply_button.isEnabled())
+                self.assertNotEqual(w.result.record_id, old.record_id)
+                self.assertEqual(old.request["measurement"]["overrides"]["QL27"]["K1"], -.5812)
+                self.assertEqual(w.measurement().overrides["QL27"]["K1"], -.5812314)
+                self.assertEqual(w.measurement().overrides["QT02"]["K1"], .610032)
+                self.assertEqual(c.inputs["x"].overrides["QT02"]["K1"], scan_k1)
+                self.assertFalse(w.measurement().provenance["manual_k1"])
+                self.assertEqual((c.round.folder/"combined.json").read_bytes(), original)
+                self.assertEqual(c.result.planes["x"].alpha, 1.)
+                self.assertAlmostEqual(c.result.planes["y"].alpha, 1. + .21 - .5812314)
+                self.assertEqual(c.inputs["y"].overrides["QL27"]["K1"], -.21)
+                c.check_ready()
+                w.apply_button.click()
+                self.assertEqual(w.execution["status"], "applied")
+                self.assertEqual(write.call_count, 6)
+                self.assertEqual(pvs[pv], -.5812314)
 
     def test_dual_state_rejects_wrong_plane_failed_restore_and_inconsistent_k1(self):
         w = self.workspace

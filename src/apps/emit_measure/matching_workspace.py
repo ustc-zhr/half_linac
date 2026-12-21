@@ -32,7 +32,7 @@ from .algorithms.matching_blackbox import SearchOptions
 from .matching_tracking_panel import TrackingPanel
 from .matching_import import NoValidMeasurement, measurement_from_dict
 from .matching_execution import K1Execution, save_execution
-from .matching_combine import combination_label, import_scan_baseline
+from .matching_combine import combination_label, import_scan_baseline, manual_k1, refine_manual_k1
 from .matching_combine_workspace import CombineWorkspace
 
 
@@ -67,6 +67,8 @@ class MatchingWorkspace(QWidget):
         self.operation_buttons = []
         self.execution = None
         self.active_execution_record = None
+        self.precision_record = None
+        self.manual_quads = set()
         self.active_matching_request = None
         self.result = None
         self.previous = None
@@ -386,6 +388,11 @@ class MatchingWorkspace(QWidget):
         execution_row.addWidget(self.apply_button); execution_row.addWidget(self.restore_button)
         self.execution_label = QLabel("No K1 application. Energy settings remain unchanged.")
         self.execution_label.setWordWrap(True); execution_card.addWidget(self.execution_label)
+        self.precision_button = QPushButton("Recalculate with readbacks")
+        self.precision_button.setToolTip("Recompute the suggestion using the displayed K1 readings. No writes.")
+        self.precision_button.hide()
+        self.precision_button.clicked.connect(self.recalculate_with_readbacks)
+        execution_card.addWidget(self.precision_button)
         comparison_card = self._card(execution_layout, "Verify with remeasurement",
                                      "Requires a calibrated model. Twiss does not certify orbit, losses, dispersion or coupling.")
         acceptance_row = QHBoxLayout(); comparison_card.addLayout(acceptance_row)
@@ -431,7 +438,7 @@ class MatchingWorkspace(QWidget):
         self.target_mode.currentIndexChanged.connect(self.target_mode_changed)
         for edit in [self.energy, self.tolerance, *self.edits.values(), *self.envelopes.values()]:
             edit.textChanged.connect(self.invalidate)
-        self.table.itemChanged.connect(self.invalidate)
+        self.table.itemChanged.connect(self.magnet_edited)
         try:
             backend = build_model_backend(context)
             self.line.blockSignals(True)
@@ -570,9 +577,18 @@ class MatchingWorkspace(QWidget):
         self.status.setText(str(message))
         QMessageBox.warning(self, "Twiss Matching", str(message))
 
+    def magnet_edited(self, item):
+        if not self.updating and item.column() == 2:
+            self.manual_quads.add(self.table.item(item.row(), 1).text())
+        self.invalidate()
+
     def invalidate(self, *_):
         if self.updating:
             return
+        if self.precision_record:
+            self.execution_label.setText("Inputs changed. Calculate a new suggestion.")
+        self.precision_record = None
+        self.precision_button.hide()
         self.revision += 1
         self.stale = True
         if self.tracking_panel:
@@ -737,6 +753,7 @@ class MatchingWorkspace(QWidget):
         return self.match_mode.currentIndex() == 1
 
     def clear_measurement(self):
+        self.manual_quads.clear()
         self.provenance = {"kind": "manual"}
         self.scan_k1_hint.hide()
         self.loaded_measurement = None
@@ -911,9 +928,13 @@ class MatchingWorkspace(QWidget):
         uncertainty = provenance.pop("uncertainty", None)
         if uncertainty and not edited:
             provenance["uncertainty"] = {p: uncertainty[p] for p in planes if p in uncertainty}
+        overrides = self.overrides()
+        if self.manual_quads or "manual_k1" in provenance or provenance.get("combination"):
+            provenance["manual_k1"] = {q: fields["K1"] for q, fields in overrides.items()
+                                       if q in self.manual_quads and "K1" in fields}
         value = MeasurementBaseline(Point(self.source.currentText(), self.source_edge.currentText()),
             float(self.energy.text()), planes, self.context.profile.machine.id,
-            self.context.control_backend.name, self.line.currentData(), self.overrides(), provenance,
+            self.context.control_backend.name, self.line.currentData(), overrides, provenance,
             # Keep the archive/solver field compatible; the GUI assumes matching
             # follows measurement, rather than requesting a manual declaration.
             same_state_declared=True)
@@ -921,7 +942,7 @@ class MatchingWorkspace(QWidget):
         check_combination(model, value)
         return value
 
-    def populate(self, measurement):
+    def populate(self, measurement, *, same_round=False):
         check_combination(self.model, measurement)
         if measurement.machine != self.context.profile.machine.id or measurement.backend != self.context.control_backend.name:
             raise ValueError("Measurement machine/control backend differs from this workspace")
@@ -929,7 +950,8 @@ class MatchingWorkspace(QWidget):
             raise ValueError("Measurement reference is not on this line")
         if len(measurement.planes) < 2 and not (self.iterative and self.previous):
             raise ValueError("Load a previous match before using a single-plane measurement")
-        if self.iterative and self.result and self.previous and self.previous.record_id != self.result.record_id:
+        if (not same_round and self.iterative and self.result and self.previous
+                and self.previous.record_id != self.result.record_id):
             self.begin_iteration(restore=False)
             if not self.previous:
                 raise ValueError("Cannot use this result as the next iteration reference")
@@ -944,6 +966,7 @@ class MatchingWorkspace(QWidget):
             for key in ("beta", "alpha", "emittance"):
                 self.edits[p, key].setText(self.twiss_text(measurement.planes[p], key))
         self.provenance = deepcopy(measurement.provenance)
+        self.manual_quads = set(manual_k1(measurement))
         self.loaded_measurement = deepcopy(measurement)
         if self.provenance.get("dual_state") and self.provenance.get("combination"):
             name = measurement.point.element
@@ -1024,9 +1047,15 @@ class MatchingWorkspace(QWidget):
             self.error("Snapshot contains no usable K1 values")
             return
         self.provenance["supplemental_snapshot"] = deepcopy(metadata)
+        self.updating = True
         for r in range(self.table.rowCount()):
-            value = overrides.get(self.table.item(r, 1).text(), {}).get("K1")
-            if value is not None: self.table.item(r, 2).setText(str(value))
+            name = self.table.item(r, 1).text()
+            value = overrides.get(name, {}).get("K1")
+            if value is not None:
+                self.table.item(r, 2).setText(str(value))
+                self.manual_quads.discard(name)
+        self.updating = False
+        self.invalidate()
         self.status.setText("Current K1 snapshot loaded.")
 
     def current_snapshot(self):
@@ -1053,6 +1082,7 @@ class MatchingWorkspace(QWidget):
         self.input_panel.setEnabled(False)
         self.step_fraction.setEnabled(False)
         self.apply_button.setEnabled(False)
+        self.precision_button.setEnabled(False)
         self.restore_button.setEnabled(False)
         self.calculate.setEnabled(False)
         if self.tracking_panel:
@@ -1139,7 +1169,13 @@ class MatchingWorkspace(QWidget):
             raise ValueError("Select at least one matching quadrupole.")
         return magnets
 
-    def calculate_match(self):
+    def recalculate_with_readbacks(self):
+        record = self.precision_record
+        if not record or not self.result or record["record_id"] != self.result.record_id:
+            return
+        self.calculate_match(readbacks=record["precision_updates"])
+
+    def calculate_match(self, *, readbacks=None):
         try:
             if self.combine.round:
                 self.combine.check_ready()
@@ -1175,6 +1211,8 @@ class MatchingWorkspace(QWidget):
                 step_fraction=self.step_fraction.currentData(),
             )
             self.model.assert_unchanged(self.model.fingerprint)
+            self.precision_record = None
+            self.precision_button.hide()
             self.active_matching_request = request
             self.stale = True
             if self.tracking_panel and self.result_tabs.currentWidget() is self.tracking_panel:
@@ -1183,11 +1221,24 @@ class MatchingWorkspace(QWidget):
                 "Calculating fixed-boundary dual-plane match "
                 f"(adaptive budget {initial_evaluations}→{max_evaluations})…"
             )
-            self.run_task(
-                lambda cancel: solve_matching(self.model, request, cancel),
-                self.show_result,
-                self.matching_failed,
-            )
+            def solve(cancel):
+                if readbacks:
+                    request.measurement = refine_manual_k1(
+                        self.model, measurement, readbacks, request.previous, cancel)
+                return solve_matching(self.model, request, cancel)
+
+            def completed(result):
+                if readbacks:
+                    self.populate(request.measurement, same_round=True)
+                    if self.combine.round:
+                        self.combine.display_readbacks(request.measurement)
+                    self.upstream_confirmed.setChecked(request.upstream_confirmed)
+                    self.execution_label.setText(
+                        "Recalculated with full K1 readbacks. No writes. Review the new suggestion before applying.")
+                    self.result_tabs.setCurrentIndex(0)
+                self.show_result(result)
+
+            self.run_task(solve, completed, self.matching_failed)
         except Exception as exc: self.error(exc)
 
     def show_result(self, result):
@@ -1442,6 +1493,7 @@ class MatchingWorkspace(QWidget):
                 self.table.item(i, 0).setCheckState(Qt.Checked if q in prfd.QT else Qt.Unchecked)
                 if q in prfd.QT:
                     self.table.item(i, 2).setText(str(values[q]))
+                    self.manual_quads.discard(q)
             self.updating = False
             self.target.setCurrentText("QT06")
             self.target_edge.setCurrentText("exit")
@@ -1614,6 +1666,7 @@ class MatchingWorkspace(QWidget):
             else:
                 self.blackbox_panel.run.setEnabled(usable and self.model is not None)
         self.apply_button.setEnabled(usable and not pending)
+        self.precision_button.setEnabled(not busy and not pending)
         self.restore_button.setEnabled(bool(self.execution and self.execution.get("attempted") and
             self.execution.get("status") != "restored" and not busy))
 
@@ -1676,6 +1729,7 @@ class MatchingWorkspace(QWidget):
                 check_combination(self.model, measurement_from_dict(measurement))
                 points.append(Point(**combination["common"]))
             expected = {}
+            baseline_names = {}
             from half_linac.src.shared.machine_profile.model_snapshot import resolve_model_snapshot_field_spec
             for name in self.model.required_quads(points):
                 spec = resolve_model_snapshot_field_spec(self.context, name, "K1")
@@ -1685,7 +1739,9 @@ class MatchingWorkspace(QWidget):
                 if name in targets and pv != targets[name]["pv"]:
                     raise ValueError(f"{name}: model K1 and writable K1 use different channels; automatic application is unavailable")
                 expected[pv] = measurement["overrides"][name]["K1"]
+                baseline_names[pv] = name
             record = {"schema": "matching_k1_execution_v1", "execution_id": uuid.uuid4().hex,
+                      "baseline_names": baseline_names, "manual_k1": measurement["provenance"].get("manual_k1", {}),
                       "machine": self.context.profile.machine.id, "backend": self.context.control_backend.name,
                       "record_id": self.result.record_id,
                       "step_fraction": self.result.request.get("step_fraction", 1.),
@@ -1725,6 +1781,12 @@ class MatchingWorkspace(QWidget):
                   "apply_failed": "Application stopped. Restore remains available for attempted magnets.",
                   "restore_failed": "Restoration incomplete; retry Restore previous K1."}
         message = labels.get(record["status"], record["status"])
+        if record["status"] == "recalculate" and self.result and record["record_id"] == self.result.record_id:
+            self.precision_record = record
+            self.precision_button.show()
+            details = [f"{q} · entered {v['entered']} · readback {v['readback']} · |ΔK1| {v['difference']:.8g}"
+                       for q, v in record["precision_updates"].items()]
+            message = "Possible manual K1 rounding · No writes. Verify the working point before recalculating.\n" + "\n".join(details)
         if record["status"] == "apply_failed" and not record.get("attempted"):
             message = "Preflight failed; no K1 writes were attempted."
         if record.get("errors"):

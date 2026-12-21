@@ -12,6 +12,7 @@ from PyQt5.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QF
     QVBoxLayout, QWidget)
 
 from .matching import Point, measurement_time
+from .matching_import import measurement_from_dict
 from . import matching_dual_state as dual
 from .matching_combine import (combination_label, combine_measurements, differences, k1_close,
                                import_plane, supplement_snapshot)
@@ -511,7 +512,7 @@ class CombineWorkspace(QScrollArea):
         confirmed = self.confirm.isChecked()
         inputs = deepcopy(self.inputs)
         for p, m in inputs.items():
-            manual = {}
+            manual = dict(m.provenance.get("manual_k1", {}))
             for q, text in self.manual[p].items():
                 if not text:
                     continue
@@ -544,6 +545,20 @@ class CombineWorkspace(QScrollArea):
                 self.invalidate()
                 self.preview.setText(str(exc))
                 return
+        self.display_result(result)
+
+    def display_readbacks(self, measurement):
+        """Show the refined reconstruction without replacing the original scan files."""
+        info = measurement.provenance["combination"]
+        self.inputs = {p: measurement_from_dict(data) for p, data in info["inputs"].items()}
+        self.manual = {"x": {}, "y": {}}
+        self.update_sources()
+        self.confirm.setChecked(True)
+        result = deepcopy(measurement)
+        result.overrides = deepcopy(self.inputs[info["output"]].overrides)
+        self.display_result(result)
+
+    def display_result(self, result):
         self.result = result
         lines = [combination_label(result.provenance["combination"]),
                  f"{result.point.element} {result.point.edge} · {result.energy_mev:.9g} MeV"]
