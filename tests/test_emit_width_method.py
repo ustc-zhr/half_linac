@@ -316,6 +316,76 @@ class WidthMethodTests(unittest.TestCase):
                 if p in c.inputs:
                     self.assertEqual(c.inputs[p].overrides['QL27']['K1'], ql27)
 
+    def test_optional_real_full_line_snapshot_precedes_scan_and_loads_into_matching(self):
+        self.assertTrue(self.window.full_line_checkbox.isChecked())
+        self.assertFalse(self.window.full_line_checkbox.isEnabled())
+        with (patch.dict(os.environ, HALF_LINAC_MACHINE_ID='half', HALF_LINAC_CONTROL_BACKEND='real'),
+              patch.object(main.epics, 'caget_many') as batch,
+              patch.object(main.epics, 'PV'),
+              patch.object(main, 'require_workflow_write_allowed'),
+              patch.object(main.scanThread, 'start'),
+              TemporaryDirectory() as directory):
+            w = main.myWindow()
+            self.addCleanup(w.close)
+            w.beam_image_timer.stop()
+            self.assertFalse(w.full_line_checkbox.isChecked())
+            self.assertTrue(w.full_line_checkbox.isEnabled())
+            w.comboBox_4.setCurrentText("PRF09")
+            w.comboBox.setCurrentText("QT02")
+            self.pv.return_value = .62
+            w.refresh_current_beam_image_fit = Mock(return_value=True)
+            w._scan_archive_dir = Mock(return_value=Path(directory))
+            w._scan_latest_dir = Mock(return_value=Path(directory)/'latest')
+            w._warn = Mock()
+            w.startScan()
+            w._warn.assert_not_called()
+            self.assertIsNone(w.scan.capture_line)
+            self.assertFalse(w.full_line_checkbox.isEnabled())
+            w._on_scan_finished()
+            batch.assert_not_called()
+            w.full_line_checkbox.click()
+            w.startScan()
+            worker = w.scan
+            self.assertEqual(worker.capture_line, "ALL_MAIN")
+            local = worker.model_snapshot_metadata
+            local_pvs = {f["source_pv"] for f in local["fields"]}
+            self.assertEqual({f["element_id"] for f in local["fields"]}, {"QT02", "QT03", "QT04"})
+            batch.assert_not_called()
+
+            def extra(pvs, **kwargs):
+                self.assertFalse(local_pvs.intersection(pvs))
+                self.assertEqual(len(pvs), 60)
+                return [None] + [-.5812314] * (len(pvs)-1)
+
+            batch.side_effect = extra
+            worker.scan_strategy = "grid"
+            with patch.object(worker, "_run_grid_scan", side_effect=worker.stop) as scan:
+                worker._run_scan_locked()
+                scan.assert_called_once()
+            batch.assert_called_once()
+            w._warn.assert_not_called()
+            data = json.loads((worker.scan_run_dir/'metadata.json').read_text())
+            full = data["full_line_snapshot"]
+            self.assertEqual(data["model_snapshot"], local)
+            self.assertEqual(len(full["fields"]), 62)
+            self.assertEqual(full["line"], "ALL_MAIN")
+            self.assertIn("62/63", w.full_line_status.text())
+            missing, = full["k1_errors"]
+            self.assertIn(missing, w.full_line_status.toolTip())
+            data["fit_summary"] = {p+"plane": dict(status="valid", beta=3, alpha=1, emittance=.01)
+                                   for p in "xy"}
+            self.pv.reset_mock()
+            matching = w.matching_workspace
+            matching.import_inputs(data)
+            self.assertEqual(matching.overrides()["QL27"]["K1"], -.5812314)
+            self.assertEqual(matching.overrides()["QT02"]["K1"], .62)
+            self.assertNotIn("K1", matching.overrides().get(missing, {}))
+            self.assertFalse(matching.manual_quads)
+            matching.combine.set_source("x", data)
+            self.assertEqual(matching.combine.inputs["x"].overrides["QL27"]["K1"], -.5812314)
+            self.pv.assert_not_called()
+            batch.assert_called_once()
+
     def test_scan_completion_respects_other_workspaces_and_stops(self):
         w = self.window
         with patch.object(w, '_read_scan_metadata', return_value={}):

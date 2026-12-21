@@ -3,7 +3,10 @@ from copy import deepcopy
 from datetime import datetime
 import math
 
-from half_linac.src.shared.machine_profile import build_model_backend, build_model_snapshot
+from half_linac.src.shared.machine_profile import (
+    MachineProfileError, build_model_backend, build_model_snapshot, resolve_channel,
+    resolve_model_snapshot_field_spec,
+)
 from .matching_model import ElegantMatchingModel
 
 
@@ -28,7 +31,36 @@ def read_current(context, model, names=None):
     return data
 
 
-def capture_baseline(context, local, elements, line=None):
+def _extend_real_snapshot(context, data, required, known, read_many):
+    """Batch only extra channels. Use the same conversions as the local scan."""
+    errors = dict(data.get("optional_k1_errors", {}))
+    channels = {}
+    for name in required:
+        if name in known or name in errors:
+            continue
+        try:
+            spec = resolve_model_snapshot_field_spec(context, name, "K1")
+            channels[name] = resolve_channel(context.profile, name, spec["logical_channel"], "real")
+        except (MachineProfileError, KeyError) as exc:
+            errors[name] = str(exc)
+    if channels:
+        pvs = list(dict.fromkeys(channels.values()))
+        values = read_many(pvs, connection_timeout=2.0, timeout=0.2)
+        if len(values) != len(pvs):
+            raise ValueError("Incomplete full-line K1 batch response")
+        readings = dict(zip(pvs, values))
+        for name in channels:
+            try:
+                extra = build_model_snapshot(context, [(name, "K1")], pv_reader=readings.__getitem__)
+            except (MachineProfileError, KeyError) as exc:
+                errors[name] = str(exc)
+            else:
+                data["fields"].extend(extra.as_metadata()["fields"])
+    data.update(capture_scope="full_line", expected_k1_count=len(required), k1_errors=errors,
+                completed_at=datetime.now().astimezone().isoformat())
+
+
+def capture_baseline(context, local, elements, line=None, *, read_many=None):
     """Extend an existing scan without re-reading its quads or blocking on missing fields."""
     from .twiss_tracking import read_observation
     try:
@@ -56,7 +88,12 @@ def capture_baseline(context, local, elements, line=None):
             data["capture_warning"] = "Full line not recorded · local K1 only"
         required = design_k1(model)
         known = {f["element_id"]: f["value"] for f in data["fields"] if f["field_name"] == "K1"}
-        # Reuse the frozen VM input. No additional live machine reads during a scan.
+        # Only a user-requested real Quad-Scan supplies a batch reader.
+        if (context.control_backend.name == "real" and read_many is not None
+                and not data.get("capture_warning")):
+            if not known.keys() <= required.keys():
+                raise ValueError("Local scan K1 outside the selected full line")
+            _extend_real_snapshot(context, data, required, known, read_many)
         if result is not None:
             state = result["input_state"]
             for n in required:

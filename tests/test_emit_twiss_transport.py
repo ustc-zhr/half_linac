@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from scripts.check_emittance_matching import isolated_model, load_app_context
 from half_linac.src.apps.emit_measure import twiss_snapshot as snapshots, twiss_tracking as tracking
@@ -51,6 +51,29 @@ class TwissTests(unittest.TestCase):
             different = snapshots.capture_baseline(self.context, local, ["QL09", "PRF03"])
             self.assertIn("differ", different["capture_warning"])
             self.assertEqual(len(different["fields"]), 1)
+
+    def test_real_batch_is_opt_in_preserves_local_k1_and_handles_unavailable_batch(self):
+        context = load_app_context("emit_measure", machine_id="half", control_backend="real")
+        local = snapshots.build_model_snapshot(context, [("QT02", "K1")],
+                                               pv_reader=lambda pv: .61234567).as_metadata()
+        args = (context, local, ["QT02", "PRF09"], "ALL_DUMP")
+        read = Mock(side_effect=lambda pvs, **kw: [-.5812314] * len(pvs))
+        with patch("epics.caget", side_effect=AssertionError("unexpected read")), \
+             patch("epics.caget_many", side_effect=AssertionError("unexpected batch")):
+            off = snapshots.capture_baseline(*args)
+            self.assertEqual(off["fields"], local["fields"])
+            self.assertNotIn("capture_scope", off)
+            full = snapshots.capture_baseline(*args, read_many=read)
+            self.assertEqual(full["line"], "ALL_DUMP")
+            self.assertEqual(len(full["fields"]), 35)
+            self.assertEqual(full["k1_errors"], {})
+            self.assertEqual(full["fields"][0], local["fields"][0])
+            self.assertEqual(len(local["fields"]), 1)
+            read.assert_called_once()
+            read.side_effect = RuntimeError("batch unavailable")
+            failed = snapshots.capture_baseline(*args, read_many=read)
+            self.assertEqual(failed["fields"], local["fields"])
+            self.assertIn("batch unavailable", failed["capture_warning"])
 
     def test_incompatible_snapshot(self):
         for key in ("machine_id", "control_backend", "line", "fingerprint"):

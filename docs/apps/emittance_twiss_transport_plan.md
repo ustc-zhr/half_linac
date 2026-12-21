@@ -86,7 +86,7 @@ QT_QPA_PLATFORM=offscreen python3 -m unittest tests.test_twiss_particle_tracking
 
 新增 `src/apps/emit_measure/twiss_snapshot.py`，复用 [model_snapshot.py](../../src/shared/machine_profile/model_snapshot.py)。在四极扫描和 [多屏会话](../../src/apps/emit_measure/multi_screen.py) 的创建及存档处接入。
 
-- [x] 按实际线路和边界推导所需四极铁。保留原有局部 `model_snapshot`，VM 测量在扫描前或多屏会话开始时尽量保存 `full_line_snapshot`、采集时间、线路、模型指纹及可用的 VM 运行标识。局部与全线重叠字段取同一批读数。全线额外字段缺失不影响原有局部测量。仅在 VM 已就绪、输入版本和线路相符、重叠 K₁ 一致时使用该次冻结输入补全。真机采集保持原有局部读取范围。
+- [x] 按实际线路和边界推导所需四极铁。保留原有局部 `model_snapshot`，VM 测量在扫描前或多屏会话开始时尽量保存 `full_line_snapshot`、采集时间、线路、模型指纹及可用的 VM 运行标识。局部与全线重叠字段取同一批读数。全线额外字段缺失不影响原有局部测量。仅在 VM 已就绪、输入版本和线路相符、重叠 K₁ 一致时使用该次冻结输入补全。真机默认保持局部读取，Quad-Scan 可选 [扫描前保存全线 K₁](emittance_twiss_matching.md#扫描前保存全线-k₁)。
 - [x] 分开记录扫描前基准、各扫描点和恢复写入状态。恢复记录不证明电流已稳定。基准用于重建，扫描点用于拟合。多屏会话及逐点扫描跨越多个时刻，保存的是起始状态，不能据此推定全程不变。
 - [x] 提供 Measurement、Current、Design、Load 四种来源。导入测量默认 Measurement。只有选择读取当前值或显式刷新时才为 Twiss 分析读取当前后端。一次计算冻结一份快照，B、C 和归档共用。
 - [x] 状态行显示来源、覆盖数和时间。详情列出缺失项、逐磁铁来源、设计值、选定值及 ΔK₁。检查机器、后端、线路、单位和模型指纹，区分不兼容与旧归档缺少证据。

@@ -17,6 +17,14 @@ JSON 自动保存到当前 machine/backend 的 `runtime/.../runs/matching_<times
 
 图表、CSV、Verify Tracking、Apply 和复测预测都使用同一组本步 K₁，手动执行时无需再乘步长。切换比例后必须重新计算。归档的 `request.step_fraction` 记录本轮比例，旧记录按 100% 读取。`diagnostics.full_solution_k1`、优化器迭代诊断和活动边界描述完整解，`magnets`、`candidate`、`after_bmag` 和可用性判定对应本步建议。
 
+## 扫描前保存全线 K₁
+
+真机扫描前，在 **Matching → Measurement → Model line** 选择完整线路，再到 **Quad-Scan → Scan Control** 勾选 **Capture full-line K₁**。每次打开窗口默认关闭。勾选后，每次启动扫描都会在第一次改变扫描磁铁前采集，沿用局部快照中的 K₁，仅批量读取缺少的通道。若选中的线路未覆盖扫描磁铁和观测屏，只有在能唯一确定完整线路时才会改用该线路。VM 仍自动复用可用的冻结输入。
+
+标题栏显示实际线路和已采集数量。看到 `ALL_MAIN · 62/63` 时，将鼠标悬停在数量上查看缺失磁铁。额外读取失败不阻止局部测量，原有必需通道检查保持不变。局部快照保存在 `metadata.json` 的 `model_snapshot`，全线快照保存在 `full_line_snapshot`。两批读数有时间差，采集期间请保持工作点稳定。
+
+导入扫描结果后，Matching 和 Combine X/Y 自动使用归档中的有效读数。跨线路只复用通过核验的共同段。缺值仍需提供同期数据。**Read current K1 snapshot** 会读取当前设备值，加载历史扫描时不要用它替代测量时的快照。
+
 ## HALF VM 粒子跟踪验证
 
 在 **Calculate suggestion** 得到可用建议后，点击 **Verify Tracking**。右侧 **VM Tracking** 显示独立的粒子跟踪结果。此步骤需要本机 Elegant、一次已完成的 HALF VM 计算及其原始 SDDS 粒子和尾场文件。验证在临时目录运行，可用 **Cancel calculation** 取消，不读写 PV，不改变线性解、应用条件或复测记录。修改输入或加载历史建议后需重新计算，才能再次验证或应用。已保存的结果可直接离线查看。

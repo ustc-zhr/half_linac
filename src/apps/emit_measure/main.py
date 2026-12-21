@@ -2031,7 +2031,23 @@ class myWindow(QWidget,Ui_Form):
 
         self.label_9.setParent(self.widget_4)
         self.label_9.setMinimumHeight(HEADER_ACTION_HEIGHT)
-        layout.addWidget(self.label_9)
+        header = QHBoxLayout()
+        header.addWidget(self.label_9)
+        header.addStretch()
+        self.full_line_status = QLabel(self.widget_4)
+        self.full_line_status.setProperty("role", "field")
+        header.addWidget(self.full_line_status)
+        self.full_line_checkbox = QCheckBox("Capture full-line K₁", self.widget_4)
+        self.full_line_checkbox.setToolTip(
+            "Before each scan, save the K₁ readings for the Matching model line covering the "
+            "quadrupole and screen. Missing extra readings do not stop the scan."
+        )
+        self.full_line_checkbox.toggled.connect(self.full_line_status.clear)
+        if self.machine_type == "vm":
+            self.full_line_checkbox.setChecked(True)
+            self.full_line_checkbox.setToolTip("VM scans automatically reuse the frozen VM input when available.")
+        header.addWidget(self.full_line_checkbox)
+        layout.addLayout(header)
         self.label_20.hide()
 
         form = QGridLayout()
@@ -3486,7 +3502,22 @@ class myWindow(QWidget,Ui_Form):
                     strengths.append(f"{element}.{name}={value:.6g}")
         if strengths:
             lines.append("Model strengths: " + " · ".join(strengths))
+        full = metadata.get("full_line_snapshot") or {}
+        if full.get("capture_scope") == "full_line" or full.get("capture_warning"):
+            summary, detail = self._full_line_summary(full)
+            lines.append(f"Full-line K₁ · {summary}")
+            if detail:
+                lines.append(detail)
         return "\n".join(lines)
+
+    @staticmethod
+    def _full_line_summary(snapshot):
+        if snapshot.get("capture_scope") != "full_line":
+            return "Local K₁ only", snapshot.get("capture_warning") or "Full-line K₁ unavailable"
+        errors = snapshot.get("k1_errors", {})
+        total = snapshot["expected_k1_count"]
+        detail = "Missing K₁ · " + ", ".join(errors) if errors else ""
+        return f"{snapshot['line']} · {total - len(errors)}/{total}", detail
 
     @staticmethod
     def _format_twiss_plane_label(plane):
@@ -4304,6 +4335,7 @@ class myWindow(QWidget,Ui_Form):
         self.load_points_button.setEnabled(can_select_source)
         self.beam_size_source_combo.setEnabled(can_select_source)
         self.save_raw_frames_checkbox.setEnabled(can_select_source)
+        self.full_line_checkbox.setEnabled(can_select_source and self.machine_type == "real")
         self.beam_width_method_combo.setEnabled(not running)
         self.psf_checkbox.setEnabled(can_select_source and self._psf_supported())
         self.psf_fwhm.setEnabled(self.psf_checkbox.isEnabled() and self.psf_checkbox.isChecked())
@@ -6057,9 +6089,13 @@ class myWindow(QWidget,Ui_Form):
         try:
             self.matching_workspace.combine.scan_started(self.paras)
             self._prepare_emit_model_snapshot(self.paras)
-            self.paras.full_line_snapshot = twiss_snapshot.capture_baseline(
-                self.app_context, getattr(self.paras, "model_snapshot_metadata", None),
-                (self.paras.quad_name, self.paras.flag_name), self.paras.model_line)
+            self.paras.capture_line = None
+            if self.machine_type == "real" and self.full_line_checkbox.isChecked():
+                self.paras.capture_line = self.matching_workspace.line.currentData() or self.paras.model_line
+            else:
+                self.paras.full_line_snapshot = twiss_snapshot.capture_baseline(
+                    self.app_context, getattr(self.paras, "model_snapshot_metadata", None),
+                    (self.paras.quad_name, self.paras.flag_name), self.paras.model_line)
             if getattr(self.paras, "dual_state_id", None):
                 self.matching_workspace.combine.prepare_capture(
                     {"model_snapshot": self.paras.model_snapshot_metadata,
@@ -6080,6 +6116,9 @@ class myWindow(QWidget,Ui_Form):
         self.paras.scan_latest_dir = self._scan_latest_dir()
         self.paras.scan_archive_dir = self._scan_archive_dir()
         self.pending_scan_metadata = dict(self.paras.scan_metadata)
+        if self.paras.capture_line:
+            self.full_line_status.setText("Reading K₁…")
+            self.full_line_status.setToolTip("")
         self.scan_mode = "scan"
         self._begin_scan_progress(self.paras)
         self.scan_progress.setToolTip("Grid shows exact K₁ progress. Adaptive shows consumed point budget.")
@@ -6587,7 +6626,17 @@ class myWindow(QWidget,Ui_Form):
             self._warn_twiss(str(exc))
 
     def display(self,dict):
+        if "full_line_snapshot" in dict:
+            snapshot = dict["full_line_snapshot"]
+            if self.pending_scan_metadata is not None:
+                self.pending_scan_metadata["full_line_snapshot"] = snapshot
+            summary, detail = self._full_line_summary(snapshot)
+            self.full_line_status.setText(summary)
+            self.full_line_status.setToolTip(detail)
+            return
         if "error" in dict:
+            if self.scan_mode == "scan" and "full_line_snapshot" not in (self.pending_scan_metadata or {}):
+                self.full_line_status.clear()
             self._psf_inputs = None
             self._fitted_rows = None
             self._update_scan_fit_notice()
@@ -7028,6 +7077,7 @@ class scanThread(QThread):
         self.scan_strategy = paras.scan_strategy
         self.adaptive_config = getattr(paras, "adaptive_config", None)
         self.model_line = paras.model_line
+        self.capture_line = getattr(paras, "capture_line", None)
         self.app_context = paras.app_context
         self.control_lease = getattr(paras, "control_lease", None)
         self.explicit_k1_values = getattr(paras, "explicit_k1_values", None)
@@ -7430,6 +7480,14 @@ class scanThread(QThread):
                     "emit_measure",
                     "Emit measurement scan",
                 )
+                if self.capture_line:
+                    snapshot = twiss_snapshot.capture_baseline(
+                        self.app_context, self.model_snapshot_metadata, (self.quad_name, self.flag_name),
+                        self.capture_line, read_many=epics.caget_many)
+                    self.scan_metadata["full_line_snapshot"] = snapshot
+                    self.trigger.emit({"full_line_snapshot": snapshot})
+                    if not self.is_running:
+                        return
                 self.k1l =[]
                 self.sigxl = []
                 self.sigyl = []

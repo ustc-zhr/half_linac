@@ -81,10 +81,12 @@ def supplement_snapshot(model, measurement, payload):
 
 
 def import_scan_baseline(model, payload, *, allow_partial=False):
-    """Use frozen VM K1 on the scan's verified route or its shared upstream path."""
+    """Use archived scan K1 on the verified route or its shared upstream path."""
     measurement = import_measurement(payload, line=model.backend.line_name, allow_partial=allow_partial)
-    full = payload.get("full_line_snapshot")
-    if (measurement.backend != "vm" or measurement.provenance.get("kind") != "quad_scan"
+    full = payload.get("full_line_snapshot") or {}
+    real_scan = (measurement.backend == "real" and full.get("capture_scope") == "full_line"
+                 and full.get("source") == "live_from_real")
+    if ((measurement.backend != "vm" and not real_scan) or measurement.provenance.get("kind") != "quad_scan"
             or not full or full.get("capture_warning") or not full.get("fingerprint")
             or not full.get("line") or (full["line"] != measurement.line and not payload.get("flag"))):
         return measurement
