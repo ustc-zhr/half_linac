@@ -340,7 +340,19 @@ class WorkspaceTests(unittest.TestCase):
             w.show_result(result)
             self.assertEqual(w.archive_path, first.folder/"matching.json")
             self.assertFalse(c.confirm.isEnabled())
-            record = dict(status="applied", record_id=result.record_id, verified_k1={"QT01": .8})
+            names = list(result.magnets)
+            record = dict(status="applied", record_id=result.record_id, execution_id="a"*32,
+                          machine="half", backend="vm", model_fingerprint=w.model.fingerprint,
+                          targets={q: dict(pv=resolve_write_target(w.context, q, quantity="K1").pv_name,
+                                           **result.magnets[q]) for q in names},
+                          verified_k1=dict.fromkeys(names, .8), attempted=names, verified=names)
+            w.execution = record
+            for invalid in (dict(status="restored"), dict(record_id="other"), dict(verified=names[:-1]),
+                            dict(verified_k1={"QT01": .8}), dict(model_fingerprint="different"),
+                            dict(backend="real"), dict(verified_k1=dict.fromkeys(names, .81))):
+                w.execution = dict(record, **invalid)
+                self.assertIsNone(w.applied_point())
+            w.execution = record
             w.execution_finished(record)
             self.assertEqual(json.loads((first.folder/"execution.json").read_text()), record)
             c.next.click()
@@ -354,22 +366,96 @@ class WorkspaceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Reference QL27 changed"):
                 c.set_source("x", self.dual_scan("x", "changed", current=.8, ql27=0.))
             for p in "xy":
-                c.scan_finished(self.dual_scan(p, "second-"+p, current=.8))
+                scan = self.dual_scan(p, "second-"+p, current=.8)
+                for f in scan["model_snapshot"]["fields"]:
+                    if f["element_id"] == "QT02":
+                        f["value"] = 1.58 if p == "x" else .85
+                c.scan_finished(scan)
             c.confirm.click()
             c.calculate.click()
             qt02 = next(w.table.item(i, 2) for i in range(w.table.rowCount())
                         if w.table.item(i, 1).text() == "QT02")
+            self.assertEqual(float(qt02.text()), .8)
+            self.assertEqual(w.comparison["basis"], "applied")
+            self.assertEqual(w.comparison["scan_optics"]["qt02"], 1.58)
+            self.assertEqual(c.result.overrides["QT02"]["K1"], 1.58)
+            self.assertEqual(json.loads((c.round.folder/"working_point.json").read_text())["k1"]["QT02"], .8)
+            self.assertEqual(json.loads((c.round.folder/"comparison.json").read_text())["reference_k1"]["QT02"], .8)
+            self.assertEqual(w.previous.progress[-1]["recheck_basis"], "applied")
+            self.assertFalse(w.optics_comparison.isHidden())
+            self.assertEqual(float(w.optics_comparison.item(2, 3).text()),
+                             float(f"{w.comparison['planes']['x']['bmag']:.6g}"))
+            self.assertIn("1.58", w.scan_comparison.text())
             qt02.setText(".9")
-            with patch.object(w, "error") as error:
-                c.compare.click()
-                self.assertIn("QT02 Current K1", str(error.call_args.args[0]))
-                self.assertIsNone(w.comparison)
-            qt02.setText(".8")
             c.compare.click()
+            self.assertEqual(w.comparison["executed_k1"]["QT02"], .8)
+            self.assertEqual(w.measurement().overrides["QT02"]["K1"], .9)
+            self.assertEqual(w.measurement().provenance["working_point"]["source"], "manual")
+            self.assertEqual(w.comparison["executed_minus_suggested"]["QT02"], 0)
             self.assertFalse(w.comparison["both_within_tolerance"])
             self.assertEqual(w.previous.progress[-1]["recheck_kind"], "combined_transport")
             self.assertEqual(w.progress.settings.item(0, 3).text(), "0.8")
             self.assertEqual(load_result(w.archive_path)[1]["executed_k1"]["QT01"], .8)
+            w.execution_finished(dict(record, status="restored"))
+            self.assertIsNone(c.round.applied)
+            self.assertIsNone(c.result)
+            self.assertIsNone(w.comparison)
+            self.assertFalse(w.previous.progress[-1]["recheck"])
+            c.confirm.click()
+            c.calculate.click()
+            self.assertEqual(qt02.text(), "")
+            with self.assertRaisesRegex(ValueError, "QT02"):
+                c.check_ready()
+            qt02.setText(".78")
+            c.compare.click()
+            self.assertEqual(w.comparison["basis"], "working")
+            self.assertEqual(w.comparison["reference_k1"]["QT02"], .78)
+            self.assertFalse(w.comparison["executed_k1"])
+            self.assertIn("unverified", w.progress.recheck.text())
+
+            # Reopen the original match with its sibling execution file. It must
+            # not become the live Restore target, even if it can seed a comparison.
+            w.execution = None
+            with patch("PyQt5.QtWidgets.QFileDialog.getOpenFileName",
+                       return_value=(str(first.folder/"matching.json"), "")):
+                w.open_archive(as_previous=True)
+            c.dual.click()
+            self.assertEqual(c.round.applied["record_id"], result.record_id)
+            self.assertIsNone(w.execution)
+            self.assertFalse(w.restore_button.isEnabled())
+            journal = Path(runs)/("matching_execution_" + record["execution_id"])
+            journal.mkdir()
+            (journal/"execution.json").write_text(json.dumps(dict(record, status="restored")))
+            self.assertIsNone(w.applied_point())
+
+    def test_dual_capture_is_read_only_and_preserves_scan_and_optimization_baselines(self):
+        w = self.workspace
+        c = w.combine
+        with tempfile.TemporaryDirectory() as runs, \
+             patch.object(w.model, "transport", side_effect=lambda m, target: (m.planes, m.energy_mev)), \
+             patch.object(w, "run_task", side_effect=lambda op, done, fail=None: done(op(lambda: False))), \
+             patch.object(w, "error") as error:
+            w.execution_runs = Path(runs)
+            c.dual.click()
+            pvs = {resolve_write_target(w.context, q, quantity="K1").pv_name: k
+                   for q, k in dict(dict.fromkeys(w.presets.currentData(), .5), QL27=-.58, QT02=1.402247).items()}
+            with patch("epics.caget", side_effect=lambda pv, **kw: pvs[pv]) as read, patch("epics.caput") as write:
+                c.capture_working.click()
+                error.assert_not_called()
+                self.assertEqual(read.call_count, 7)
+                write.assert_not_called()
+            for p in "xy":
+                c.scan_finished(self.dual_scan(p, "scan-"+p))
+            c.confirm.click()
+            c.calculate.click()
+            self.assertEqual(w.measurement().overrides["QT02"]["K1"], 1.402247)
+            self.assertEqual(c.result.overrides["QT02"]["K1"], .5)
+            self.assertEqual(json.loads((c.round.folder/"combined.json").read_text())["overrides"]["QT02"]["K1"], .5)
+            self.assertEqual(w.measurement().provenance["working_point"]["source"], "captured")
+            self.assertNotIn("QT02", w.manual_quads)
+            row = next(i for i in range(c.table.rowCount()) if c.table.item(i, 0).text() == "QT02")
+            self.assertEqual(c.table.item(row, 5).text(), "1.402247")
+            self.assertFalse(c.table.item(row, 5).flags() & Qt.ItemIsEditable)
 
     def test_dual_state_legacy_archives_use_selected_side_regardless_of_ql27(self):
         w = self.workspace
@@ -404,7 +490,7 @@ class WorkspaceTests(unittest.TestCase):
             c.scan_finished(b)
             rows = {c.table.item(i, 0).text(): i for i in range(c.table.rowCount())}
             self.assertFalse(c.table.isColumnHidden(4))
-            self.assertEqual(c.table.item(rows["QT02"], 2).text(), "Scan")
+            self.assertEqual(c.table.item(rows["QT02"], 2).text(), "0.75")
             self.assertEqual(c.table.item(rows["QT02"], 3).text(), "Per scan")
             self.assertEqual(c.table.item(rows["QT05"], 3).text(), "Optional")
             for q in ("QT05", "QT06"):
@@ -572,6 +658,8 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertEqual(old.request["measurement"]["overrides"]["QL27"]["K1"], -.5812)
                 self.assertEqual(w.measurement().overrides["QL27"]["K1"], -.5812314)
                 self.assertEqual(w.measurement().overrides["QT02"]["K1"], .610032)
+                self.assertEqual(w.result.request["measurement"]["provenance"]["working_point"]["k1"]["QT02"],
+                                 .610032)
                 self.assertEqual(c.inputs["x"].overrides["QT02"]["K1"], scan_k1)
                 self.assertFalse(w.measurement().provenance["manual_k1"])
                 self.assertEqual((c.round.folder/"combined.json").read_bytes(), original)
@@ -767,6 +855,7 @@ class WorkspaceTests(unittest.TestCase):
         from half_linac.src.apps.emit_measure.matching import IterationReference
         second = deepcopy(first)
         second.request["previous"] = asdict(IterationReference.from_result(first))
+        second.request["target_twiss"]["x"]["beta"] += 1e-13  # Cross-platform replay rounding.
         second.diagnostics["before_bmag"] = dict(x=1.2, y=2.1)
         panel.display(second)
         self.assertIn("worsened", panel.hint.text())

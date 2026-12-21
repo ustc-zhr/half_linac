@@ -222,6 +222,8 @@ def progress_rows(result, comparison=None):
                      magnets=deepcopy(result.magnets), executed=check.get("executed_k1", {}),
                      recheck={p: v.get("bmag") for p, v in check.get("planes", {}).items()},
                      recheck_kind=check.get("kind"),
+                     recheck_basis=check.get("basis"),
+                     reference_k1=check.get("reference_k1", {}),
                      goal={p: asdict(t) for p, t in result.target_twiss.items()},
                      fraction=result.request.get("step_fraction", 1.0), status=result.status,
                      sources={p: {k: s[k] for k in ("source", "round_number")}

@@ -28,6 +28,7 @@ from .matching_progress import MatchingProgress
 from .matching_tracking import optimize_tracking, verify_tracking
 from .matching_blackbox_panel import BlackBoxPanel
 from . import matching_prfd as prfd
+from . import matching_dual_state as dual
 from .algorithms.matching_blackbox import SearchOptions
 from .matching_tracking_panel import TrackingPanel
 from .matching_import import NoValidMeasurement, measurement_from_dict
@@ -66,6 +67,7 @@ class MatchingWorkspace(QWidget):
         self.worker = None
         self.operation_buttons = []
         self.execution = None
+        self.archive_execution = None
         self.active_execution_record = None
         self.precision_record = None
         self.manual_quads = set()
@@ -283,7 +285,7 @@ class MatchingWorkspace(QWidget):
         self.presets = QComboBox(); preset_row.addWidget(self.presets, 1)
         preset = QPushButton("Select group"); preset.setProperty("compact", "true"); preset.clicked.connect(self.select_group); preset_row.addWidget(preset)
         self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["Use", "Quad", "Current K1", "Lower", "Upper", "Max |Δ|"])
+        self.table.setHorizontalHeaderLabels(["Use", "Quad", "Working K1", "Lower", "Upper", "Max |Δ|"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.setMinimumHeight(230)
         self.table.verticalHeader().hide()
@@ -311,7 +313,7 @@ class MatchingWorkspace(QWidget):
         self.canvas.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
         optics_card.addWidget(self.canvas, 1)
         self.results_table = QTableWidget(0, 4)
-        self.results_table.setHorizontalHeaderLabels(["Quad", "Current K1", "Suggested K1", "ΔK1"])
+        self.results_table.setHorizontalHeaderLabels(["Quad", "Working K1", "Suggested K1", "ΔK1"])
         self.results_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.results_table.setMinimumHeight(140)
         self.results_table.setMaximumHeight(210)
@@ -401,6 +403,23 @@ class MatchingWorkspace(QWidget):
                                      ("Compare edited inputs", self.compare_inputs)])
         self.comparison_label = QLabel("No remeasurement. Acceptance tolerance is user-defined.")
         self.comparison_label.setWordWrap(True); comparison_card.addWidget(self.comparison_label)
+        self.optics_comparison = QTableWidget(6, 4)
+        self.optics_comparison.setHorizontalHeaderLabels(["QT06 exit", "Before", "Predicted", "Reconstructed"])
+        self.optics_comparison.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.optics_comparison.verticalHeader().hide()
+        self.optics_comparison.verticalHeader().setDefaultSectionSize(26)
+        self.optics_comparison.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.optics_comparison.setAlternatingRowColors(True)
+        self.optics_comparison.hide()
+        comparison_card.addWidget(self.optics_comparison)
+        self.scan_details = QCheckBox("Show A scan optics")
+        self.scan_comparison = QLabel()
+        self.scan_comparison.setWordWrap(True)
+        self.scan_details.toggled.connect(self.scan_comparison.setVisible)
+        self.scan_details.hide()
+        self.scan_comparison.hide()
+        comparison_card.addWidget(self.scan_details)
+        comparison_card.addWidget(self.scan_comparison)
         execution_layout.addStretch()
         split.setChildrenCollapsible(False)
         split.setStretchFactor(0, 2)
@@ -580,6 +599,8 @@ class MatchingWorkspace(QWidget):
     def magnet_edited(self, item):
         if not self.updating and item.column() == 2:
             self.manual_quads.add(self.table.item(item.row(), 1).text())
+            if self.combine.result:
+                self.combine.update_working()
         self.invalidate()
 
     def invalidate(self, *_):
@@ -932,6 +953,9 @@ class MatchingWorkspace(QWidget):
         if self.manual_quads or "manual_k1" in provenance or provenance.get("combination"):
             provenance["manual_k1"] = {q: fields["K1"] for q, fields in overrides.items()
                                        if q in self.manual_quads and "K1" in fields}
+        if (self.combine.round and self.combine.result
+                and provenance.get("dual_state", {}).get("id") == self.combine.round.id):
+            provenance["working_point"] = self.combine.current_point()
         value = MeasurementBaseline(Point(self.source.currentText(), self.source_edge.currentText()),
             float(self.energy.text()), planes, self.context.profile.machine.id,
             self.context.control_backend.name, self.line.currentData(), overrides, provenance,
@@ -974,7 +998,7 @@ class MatchingWorkspace(QWidget):
             scan_k1 = reference["overrides"].get(name, {}).get("K1")
             if scan_k1 is not None:
                 self.scan_k1_hint.setText(
-                    f"{name} · A pre-scan K1 {scan_k1} m⁻². Matching uses Current K1 ± Max |ΔK1| "
+                    f"{name} · A pre-scan K1 {scan_k1} m⁻². Matching uses Working K1 ± Max |ΔK1| "
                     "within Lower / Upper.")
                 self.scan_k1_hint.show()
         self.extra_overrides = {name: {k: v for k, v in fields.items() if k != "K1"}
@@ -1056,11 +1080,15 @@ class MatchingWorkspace(QWidget):
                 self.manual_quads.discard(name)
         self.updating = False
         self.invalidate()
+        self.combine.update_working()
         self.status.setText("Current K1 snapshot loaded.")
 
     def current_snapshot(self):
         if not self.model: return
-        fields = [(self.table.item(r, 1).text(), "K1") for r in range(self.table.rowCount())]
+        self.read_snapshot([self.table.item(r, 1).text() for r in range(self.table.rowCount())], self.apply_snapshot)
+
+    def read_snapshot(self, names, completed):
+        fields = [(q, "K1") for q in names]
         def read_snapshot(cancel):
             from epics import caget
 
@@ -1074,7 +1102,7 @@ class MatchingWorkspace(QWidget):
                 pv_reader=read,
             ).as_metadata()
 
-        self.run_task(read_snapshot, self.apply_snapshot)
+        self.run_task(read_snapshot, completed)
 
     def run_task(self, operation, completed, failed=None):
         if self.worker and self.worker.isRunning():
@@ -1122,7 +1150,7 @@ class MatchingWorkspace(QWidget):
         magnets = {}
         problems = []
         first_invalid = None
-        labels = {2: "Current K1", 3: "Lower", 4: "Upper", 5: "Max |ΔK1|"}
+        labels = {2: "Working K1", 3: "Lower", 4: "Upper", 5: "Max |ΔK1|"}
         for row in range(self.table.rowCount()):
             if self.table.item(row, 0).checkState() != Qt.Checked:
                 continue
@@ -1164,7 +1192,7 @@ class MatchingWorkspace(QWidget):
                 shown.append(f"… and {len(problems) - 12} more fields.")
             raise ValueError("Complete the selected quadrupole settings [K1: m⁻²]:\n" +
                              "\n".join(shown) +
-                             "\nLower / Upper bound K1; Max |ΔK1| limits the change from Current K1.")
+                             "\nLower / Upper bound K1; Max |ΔK1| limits the change from Working K1.")
         if not magnets:
             raise ValueError("Select at least one matching quadrupole.")
         return magnets
@@ -1191,6 +1219,8 @@ class MatchingWorkspace(QWidget):
             targets = self.custom_target()
             magnets = self.selected_magnet_limits()
             measurement = self.measurement()
+            if self.combine.round:
+                self.combine.round.save_point(measurement.provenance["working_point"])
             envelope = {p: float(edit.text()) * 1e-3 if edit.text().strip() else None for p, edit in self.envelopes.items()}
             workflow = self.context.emit_measure_workflow
             initial_evaluations = (
@@ -1243,6 +1273,10 @@ class MatchingWorkspace(QWidget):
 
     def show_result(self, result):
         self.result = result; self.comparison = None; self.stale = False
+        self.archive_execution = None
+        self.optics_comparison.hide()
+        self.scan_details.setChecked(False)
+        self.scan_details.hide()
         self.archive_path = None
         if self.tracking_panel:
             self.release_vm()
@@ -1679,6 +1713,38 @@ class MatchingWorkspace(QWidget):
             if target["pv"] != expected:
                 raise ValueError(f"{name}: K1 channel mapping changed; cannot restore automatically")
 
+    def applied_point(self):
+        """An archive can supply comparison evidence, never a device restore operation."""
+        record = self.execution
+        if not record or record.get("record_id") != self.result.record_id:
+            record = self.archive_execution
+        if not record:
+            return None
+        try:
+            self.validate_execution_identity(record)
+            # Restore can happen after Next round, when the old round copy is no longer updated.
+            journal = self.execution_runs / ("matching_execution_" + record["execution_id"]) / "execution.json"
+            if journal.is_file():
+                latest = json.loads(journal.read_text())
+                if latest.get("execution_id") != record["execution_id"]:
+                    return None
+                self.validate_execution_identity(latest)
+                record = latest
+            return dual.applied_point(self.model, self.result, record)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            return None
+
+    def clear_dual_comparison(self):
+        if not self.comparison or not self.previous or self.previous.record_id != self.result.record_id:
+            return
+        self.comparison = None
+        self.previous = IterationReference.from_result(self.result)
+        self.progress.display(self.result)
+        self.comparison_label.setText("Reconstruct this pair to compare with the previous round.")
+        self.optics_comparison.hide()
+        self.scan_details.setChecked(False)
+        self.scan_details.hide()
+
     def persist_execution(self, record):
         identifier = uuid.UUID(hex=record["execution_id"]).hex
         path = self.execution_runs / ("matching_execution_" + identifier) / "execution.json"
@@ -1796,6 +1862,12 @@ class MatchingWorkspace(QWidget):
                 self.combine.round.save("execution.json", record)
             except OSError as exc:
                 message += f"\nRound copy failed · {exc}"
+        active = self.combine.round
+        if (active and active.applied and record.get("execution_id") == active.applied["execution_id"]
+                and record["status"] != "applied"):
+            active.applied = None
+            self.combine.refresh()
+            message += "\nExecution no longer active. Recheck the working point and reconstruct."
         self.execution_label.setText(message)
         self.status.setText(message)
         self.update_execution_buttons()
@@ -1858,6 +1930,18 @@ class MatchingWorkspace(QWidget):
             self.updating = False
             self.result = result
             self.comparison = comparison
+            self.archive_execution = None
+            sibling = Path(path).with_name("execution.json")
+            if sibling.is_file():
+                try:
+                    record = json.loads(sibling.read_text())
+                    if isinstance(record, dict) and record.get("record_id") == result.record_id:
+                        self.archive_execution = record
+                except (OSError, ValueError):
+                    pass  # A match without usable execution evidence remains loadable.
+            self.scan_details.setChecked(False)
+            self.scan_details.hide()
+            self.optics_comparison.hide()
             self.archive_path = None
             self.draw_result()
             if iterate:
@@ -1893,8 +1977,32 @@ class MatchingWorkspace(QWidget):
                 self.combine.check_ready(comparison=True)
             measurement = self.measurement()
             tolerance = float(self.acceptance.text())
-            self.run_task(lambda cancel: compare_measurement(self.model, self.result, measurement, tolerance), self.show_comparison)
+            if self.combine.round:
+                applied = self.combine.round.applied
+                self.run_task(lambda cancel: dual.compare_optics(self.model, self.result, measurement,
+                                                                applied, tolerance), self.show_comparison)
+            else:
+                self.run_task(lambda cancel: compare_measurement(self.model, self.result, measurement, tolerance), self.show_comparison)
         except Exception as exc: self.error(exc)
+
+    def display_optics_comparison(self, comparison):
+        table = self.optics_comparison
+        for index, p in enumerate("xy"):
+            plane = comparison["planes"][p]
+            for offset, (label, key) in enumerate((("β (m)", "beta"), ("α", "alpha"), ("Bmag", None))):
+                if key:
+                    values = [plane[stage][key] for stage in ("before", "predicted", "measured")]
+                else:
+                    values = [plane["bmag"] + plane["improvement"],
+                              self.result.diagnostics["after_bmag"][p], plane["bmag"]]
+                row = 3 * index + offset
+                table.setItem(row, 0, QTableWidgetItem(f"{p.upper()} · {label}"))
+                for col, value in enumerate(values, 1):
+                    item = QTableWidgetItem(f"{value:.6g}")
+                    item.setTextAlignment(Qt.AlignCenter)
+                    item.setToolTip(str(value))
+                    table.setItem(row, col, item)
+        table.setFixedHeight(table.verticalHeader().length() + table.horizontalHeader().height() + 4)
 
     def show_comparison(self, comparison, persist=True):
         self.comparison = comparison
@@ -1904,12 +2012,27 @@ class MatchingWorkspace(QWidget):
         lines = ["Direct remeasurement" if comparison["kind"] == "measured" else "Remeasurement transported using executed snapshot"]
         if comparison["kind"] == "combined_transport":
             lines = [combination_label(comparison["measurement"]["provenance"]["combination"])]
+        scan = comparison.get("scan_optics")
+        self.optics_comparison.setVisible(bool(scan))
+        self.scan_details.setChecked(False)
+        self.scan_details.setVisible(bool(scan))
+        if scan:
+            self.display_optics_comparison(comparison)
+            label = "Verified execution" if comparison["basis"] == "applied" else "Working point · Execution unverified"
+            lines.append(f"{label} · QT02 K1 {comparison['reference_k1']['QT02']:.9g}")
+            self.scan_comparison.setText(f"A pre-scan QT02 K1 {scan['qt02']:.9g}\n" + " · ".join(
+                f"{p.upper()} Bmag {row['bmag']:.6g}" for p, row in scan["planes"].items()))
         target = comparison["target"]
         mode = "Custom" if self.result.request.get("target_twiss") is not None else "Design"
         lines.append(f"{mode} target at {target['element']} {target['edge']} · " + " · ".join(
             f"{p.upper()} β={t.beta:.6g} m, α={t.alpha:.6g}" for p, t in self.result.target_twiss.items()))
         for p, v in comparison["planes"].items():
             measured = v["measured"]
+            if scan:
+                state = "within tolerance" if v["within_tolerance"] else "outside tolerance"
+                lines.append(f"{p.upper()} · {state} · Bmag improvement {v['improvement']:+.5g} · "
+                             f"Δβ {v['prediction_error']['beta']:+.4g} m · Δα {v['prediction_error']['alpha']:+.4g}")
+                continue
             if measured is None:
                 lines.append(f"{p.upper()}: Not measured")
                 continue
@@ -1934,7 +2057,14 @@ class MatchingWorkspace(QWidget):
             differences = comparison["executed_minus_suggested"]
             lines.append("Executed − suggested K1: " + ", ".join(f"{q} {v:+.3g}" for q, v in differences.items()))
         self.comparison_label.setText("\n".join(lines))
-        if persist: self.archive()
+        if persist:
+            if not scan or getattr(self, "archive_path", None):
+                self.archive()
+            if scan and self.combine.round:
+                try:
+                    self.combine.round.save("comparison.json", comparison)
+                except OSError as exc:
+                    self.status.setText(f"Could not save round comparison · {exc}")
         if self.tracking_panel and self.result.tracking:
             self.tracking_panel.display(self.result, comparison, historical=self.stale)
 

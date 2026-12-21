@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QHeaderView,
-    QHBoxLayout, QLabel, QMenu, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem,
+    QHBoxLayout, QLabel, QLayout, QMenu, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget)
 
 from .matching import Point, measurement_time
@@ -28,6 +28,7 @@ class CombineWorkspace(QScrollArea):
         self.setWidget(panel)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 6, 6, 0)
+        layout.setSizeConstraint(QLayout.SetMinimumSize)
         self.round = None
         self.dual = QCheckBox("Dual-state · QT02 / PRF09")
         self.dual.setToolTip("Capture K1 through PRF09 for both scans. A also records QT05–06 when available. "
@@ -41,6 +42,15 @@ class CombineWorkspace(QScrollArea):
         header.addWidget(self.next)
         layout.addLayout(header)
         layout.addWidget(self.round_label)
+        working = QHBoxLayout()
+        self.working_label = QLabel()
+        self.working_label.setWordWrap(True)
+        self.capture_working = QPushButton("Capture current K1")
+        self.capture_working.setToolTip("Read QL27 and QT01–06 before changing the scan settings. No writes.")
+        self.capture_working.clicked.connect(self.capture_point)
+        working.addWidget(self.working_label, 1)
+        working.addWidget(self.capture_working)
+        layout.addLayout(working)
         self.capture = QWidget()
         row = QHBoxLayout(self.capture)
         row.setContentsMargins(0, 0, 0, 0)
@@ -102,10 +112,12 @@ class CombineWorkspace(QScrollArea):
         row.addWidget(self.common, 1)
         row.addWidget(QLabel("Output"))
         row.addWidget(self.output, 1)
-        self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["Quad", "A · K1", "B · K1", "Status", "Role"])
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["Quad", "A · K1", "B · K1", "Status", "Role", "Match · K1"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().moveSection(5, 3)
+        for col in (0, 3, 4):
+            self.table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeToContents)
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setMinimumSectionSize(23)
         self.table.verticalHeader().setDefaultSectionSize(25)
@@ -165,6 +177,7 @@ class CombineWorkspace(QScrollArea):
         self.use.setVisible(not self.round)
         self.path_options.setVisible(not self.round)
         self.table.setColumnHidden(4, not self.round)
+        self.table.setColumnHidden(5, not self.round)
         self.inputs = {}
         self.manual = {"x": {}, "y": {}}
         self.output.blockSignals(True)
@@ -175,10 +188,12 @@ class CombineWorkspace(QScrollArea):
     def invalidate(self, *_, reset=True):
         if self.round and self.result:
             self.workspace.invalidate()
+            self.workspace.clear_dual_comparison()
         self.result = None
         if reset:
             self.confirm.setChecked(False)
         self.preview.clear()
+        self.preview.setMinimumHeight(0)
         self.calculate.setEnabled(self.confirm.isChecked() and len(self.inputs) == 2
                                   and bool(self.common.currentData()))
         for button in (self.use, self.twiss, self.save):
@@ -200,6 +215,9 @@ class CombineWorkspace(QScrollArea):
     def begin_round(self):
         w = self.workspace
         self.round = dual.DualRound(w.execution_runs, w.previous, self.round)
+        if w.previous:
+            self.round.applied = w.applied_point()
+            w.clear_dual_comparison()
         self.clear_pair()
         w.new_manual_input()
         names = w.model.required_quads([dual.START, dual.TARGET])
@@ -215,6 +233,91 @@ class CombineWorkspace(QScrollArea):
         w.status.setText("Dual-state · Select A/X or B/Y before each scan, or load both archives. "
                          "No automatic QL27 changes.")
 
+    def capture_point(self):
+        w = self.workspace
+        if not self.round or self.solved():
+            return
+        names = list(dual.quad_roles(w.model))
+        try:
+            w.check_other_operations()
+            w.read_snapshot(names, self.set_captured_point)
+        except Exception as exc:
+            w.error(exc)
+
+    def set_captured_point(self, snapshot):
+        w = self.workspace
+        try:
+            values = {f["element_id"]: float(f["value"]) for f in snapshot["fields"]}
+            if set(values) != set(dual.quad_roles(w.model)) or not all(map(math.isfinite, values.values())):
+                raise ValueError("Incomplete working point. Read QL27 and QT01–06 again.")
+            point = dict(source="captured", k1=values, captured_at=snapshot["created_at"])
+            if self.result:
+                dual.check_working_point(w.model, self.result, point)
+            self.round.save("working_point.json", dict(point, round_id=self.round.id, applied=self.round.applied))
+            self.round.captured = point
+            if self.result:
+                w.populate(dual.matching_input(w.model, self.result, point), same_round=True)
+                self.update_working()
+            else:
+                self.refresh()
+            w.status.setText("Working point captured · QL27 and QT01–06. No writes.")
+        except Exception as exc:
+            w.error(exc)
+
+    def current_point(self):
+        """The editable optimization baseline is independent of the verified comparison."""
+        w = self.workspace
+        point = deepcopy(self.round.working_point or {"source": "scan_a"})
+        if not self.result:
+            if "k1" not in point:
+                a = self.inputs.get("x")
+                point["k1"] = {q: a.overrides[q]["K1"] for q in dual.quad_roles(w.model)
+                               if a and "K1" in a.overrides.get(q, {}) and not (w.previous and q == "QT02")}
+            return point
+        values = {}
+        roles = dual.quad_roles(w.model)
+        for i in range(w.table.rowCount()):
+            q = w.table.item(i, 1).text()
+            if q in roles:
+                try:
+                    value = float(w.table.item(i, 2).text())
+                    if math.isfinite(value):
+                        values[q] = value
+                except ValueError:
+                    pass
+        if w.manual_quads.intersection(roles):
+            point = dict(source="manual")
+        elif "supplemental_snapshot" in w.provenance:
+            point = dict(source="snapshot")
+        elif w.provenance.get("k1_readbacks"):
+            point = dict(source="readback")
+        point["k1"] = values
+        return point
+
+    def update_working(self):
+        if not self.round:
+            return
+        point = self.current_point()
+        values = point["k1"]
+        label = {"applied": f"Round {point.get('round')} execution", "captured": "Captured",
+                 "manual": "Manual edits", "snapshot": "Current snapshot", "readback": "Preflight readbacks",
+                 "scan_a": "A pre-scan fallback" if not self.workspace.previous else "No verified execution"}[point["source"]]
+        self.working_label.setText("Working point · " + label)
+        self.working_label.setToolTip("\n".join(f"{q}   {v}" for q, v in values.items()))
+        if self.result:
+            scan = self.result.overrides["QT02"]["K1"]
+            self.workspace.scan_k1_hint.setText(
+                f"Working point · {label}\nQT02 · A pre-scan K1 {scan} · Working K1 {values.get('QT02', '—')}")
+        self.table.blockSignals(True)
+        for i in range(self.table.rowCount()):
+            q = self.table.item(i, 0).text()
+            value = values.get(q)
+            item = QTableWidgetItem("—" if value is None else f"{value:.8g}")
+            item.setToolTip("" if value is None else str(value))
+            item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+            self.table.setItem(i, 5, item)
+        self.table.blockSignals(False)
+
     def update_round(self):
         w = self.workspace
         active = self.round is not None
@@ -225,6 +328,8 @@ class CombineWorkspace(QScrollArea):
         if locked:
             self.calculate.setEnabled(False)
         self.round_label.setVisible(active)
+        self.working_label.setVisible(active)
+        self.capture_working.setVisible(active and not locked)
         self.capture.setVisible(active and not locked)
         self.next.setVisible(locked)
         self.compare.setVisible(bool(active and w.previous and not locked))
@@ -310,7 +415,8 @@ class CombineWorkspace(QScrollArea):
                 or [w.table.item(i, 1).text() for i in range(w.table.rowCount())
                     if w.table.item(i, 0).checkState() == Qt.Checked] != names):
             raise ValueError("Dual-state requires QT01–06 and the QT06 exit target.")
-        roles = dual.quad_roles(w.model)
+        if comparison and (not w.previous or w.previous.record_id != w.result.record_id):
+            raise ValueError("Start the next round and reconstruct a fresh pair before comparing.")
         actual = w.overrides()
         missing = [q for q in names if not math.isfinite(actual.get(q, {}).get("K1", math.nan))]
         if missing:
@@ -319,21 +425,9 @@ class CombineWorkspace(QScrollArea):
             w.table.setCurrentCell(row, 2)
             w.table.scrollToItem(w.table.item(row, 2))
             w.table.setFocus()
-            raise ValueError("Enter the working point in Magnets & limits → Current K1 for "
+            raise ValueError("Enter the working point in Magnets & limits → Working K1 for "
                              + ", ".join(missing) + ".")
-        for q in names:
-            frozen = self.result.overrides.get(q, {}).get("K1")
-            # The reconstructed Twiss is at the entrance of the scan magnet.
-            # Its field sets the downstream optimization baseline only.
-            if roles[q] == dual.SCAN_MAGNET and frozen is not None:
-                if comparison and not k1_close(actual[q]["K1"], frozen):
-                    raise ValueError("Compare previous requires the measured A working point. "
-                                     f"Set {q} Current K1 to {frozen} for comparison.")
-                continue
-            if frozen is None and roles[q] == dual.MATCHING_ONLY:
-                continue
-            if frozen is None or not k1_close(actual[q]["K1"], frozen):
-                raise ValueError(f"{q} differs from the A snapshot. Recheck the dual-state measurements.")
+        dual.check_working_point(w.model, self.result, self.current_point())
 
     def compare_previous(self):
         w = self.workspace
@@ -419,7 +513,7 @@ class CombineWorkspace(QScrollArea):
         model = self.workspace.model
         common = self.common.currentData()
         self.confirm.setText(f"Same beam at {common or 'common'} entrance and RF, snapshots verified")
-        roles = dual.quad_roles(model) if self.round and self.inputs else {}
+        roles = dual.quad_roles(model) if self.round else {}
         if roles:
             names = set(roles)
             required = {"x": names, "y": {q for q, role in roles.items()
@@ -456,7 +550,6 @@ class CombineWorkspace(QScrollArea):
                     item.setText("—")
                     item.setToolTip("Downstream of PRF09. Only A is used for matching.")
                 elif p == "y" and role == dual.SCAN_MAGNET and m:
-                    item.setText("Scan")
                     item.setToolTip(f"B pre-scan K1 · {text}. Each scan restores its own working point.")
                 elif value is not None:
                     item.setToolTip(str(value))
@@ -468,6 +561,7 @@ class CombineWorkspace(QScrollArea):
                 self.table.setItem(row, col, item)
             self.row_status(row)
         self.table.blockSignals(False)
+        self.update_working()
         self.table.setMaximumHeight(222 if self.round else 180)
         self.table.setMinimumHeight(216 if self.round and names else 112)
 
@@ -477,6 +571,8 @@ class CombineWorkspace(QScrollArea):
         role = self.table.item(row, 4).text()
         if role == dual.MATCHING_ONLY and not a:
             text = "Optional"
+        elif role == dual.SCAN_MAGNET and a:
+            text = "Per scan"
         elif not a or not b:
             text = "Missing"
         elif a == "—" or (b == "—" and role != dual.MATCHING_ONLY):
@@ -487,8 +583,6 @@ class CombineWorkspace(QScrollArea):
                     raise ValueError
                 if role == dual.MATCHING_ONLY:
                     text = "A only"
-                elif role == dual.SCAN_MAGNET:
-                    text = "Per scan"
                 elif not math.isfinite(float(b)):
                     raise ValueError
                 else:
@@ -531,16 +625,36 @@ class CombineWorkspace(QScrollArea):
             except ValueError as exc:
                 self.preview.setText(str(exc))
                 return
+        w = self.workspace
+        applied = self.round.applied if self.round else None
+        previous = w.result
+        tolerance = w.acceptance.text()
         self.preview.setText("Reconstructing…")
-        self.workspace.run_task(
-            lambda cancel: combine_measurements(model, inputs, common, output, confirmed=confirmed, cancelled=cancel),
-            self.show_result, lambda failure: self.preview.setText(failure["message"]))
 
-    def show_result(self, result):
+        def reconstruct(cancel):
+            result = combine_measurements(model, inputs, common, output, confirmed=confirmed, cancelled=cancel)
+            comparison = None
+            if applied and not cancel():
+                reference = dual.matching_input(model, result, applied)
+                comparison = dual.compare_optics(model, previous, reference, applied, float(tolerance))
+            return result, comparison
+
+        w.run_task(reconstruct, lambda pair: self.show_result(*pair),
+                   lambda failure: self.preview.setText(failure["message"]))
+
+    def show_result(self, result, comparison=None):
         if self.round:
             try:
                 self.round.save_combined(result)
-                self.workspace.populate(result)
+                w = self.workspace
+                baseline = dual.matching_input(w.model, result, self.round.working_point)
+                if w.previous and not self.round.working_point:
+                    baseline.overrides.pop(dual.SOURCE.element, None)
+                w.populate(baseline)
+                if comparison:
+                    comparison["measurement"]["provenance"]["dual_state"] = result.provenance["dual_state"]
+                    w.show_comparison(comparison)
+                    w.result_tabs.setCurrentIndex(1)
             except Exception as exc:
                 self.invalidate()
                 self.preview.setText(str(exc))
@@ -566,11 +680,17 @@ class CombineWorkspace(QScrollArea):
             t = result.planes[p]
             lines.append(f"{p.upper()} · β {t.beta:.7g} m · α {t.alpha:.7g} · ε {t.emittance*1e6:.6g} mm mrad")
         if self.round:
-            missing = [q for q, role in dual.quad_roles(self.workspace.model).items()
-                       if role == dual.MATCHING_ONLY and "K1" not in result.overrides.get(q, {})]
+            self.update_working()
+            point = self.current_point()
+            try:
+                self.round.save_point(point)
+            except OSError as exc:
+                self.workspace.status.setText(f"Could not save working point · {exc}")
+            missing = [q for q in dual.quad_roles(self.workspace.model) if q not in point["k1"]]
             if missing:
-                lines.append("Before matching, enter A K1 in Magnets & limits for " + ", ".join(missing) + ".")
+                lines.append("Enter Working K1 in Magnets & limits for " + ", ".join(missing) + ".")
         self.preview.setText("\n".join(lines))
+        self.preview.setMinimumHeight(self.preview.heightForWidth(max(280, self.preview.width())))
         for button in (self.use, self.twiss, self.save):
             button.setEnabled(True)
         self.update_round()

@@ -1,4 +1,6 @@
 """Read-only, plane-aware progress for the current matching chain."""
+import math
+
 from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (QAbstractItemView, QFrame, QHeaderView, QLabel, QTableWidget,
                              QTableWidgetItem, QVBoxLayout)
@@ -63,7 +65,7 @@ class MatchingProgress(QFrame):
         self.recheck.setWordWrap(True)
         layout.addWidget(self.recheck)
         self.settings = QTableWidget(0, 4)
-        self.settings.setHorizontalHeaderLabels(["Quad", "Current K1", "Suggested K1", "Remeasured K1"])
+        self.settings.setHorizontalHeaderLabels(["Quad", "Working K1", "Suggested K1", "Recheck K1"])
         self.settings.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.settings.verticalHeader().hide()
         self.settings.setStyleSheet("QTableWidget { font-size: 13px; }")
@@ -83,6 +85,10 @@ class MatchingProgress(QFrame):
         kind = {"combined_transport": "Combined estimate", "measured": "Measured",
                 "remeasurement_transport": "Transported estimate"}.get(row.get("recheck_kind"))
         text = kind or "No remeasurement"
+        if row.get("recheck_basis") == "applied":
+            text = "Reconstructed at verified K1"
+        elif row.get("recheck_basis") == "working":
+            text = "Working point · Execution unverified"
         if kind:
             for p in "xy":
                 value = row["recheck"].get(p)
@@ -91,7 +97,8 @@ class MatchingProgress(QFrame):
         magnets = row.get("magnets", {})
         self.settings.setRowCount(len(magnets))
         for i, (q, k) in enumerate(magnets.items()):
-            for col, value in enumerate((q, k["current"], k["suggested"], row["executed"].get(q))):
+            reference = row.get("reference_k1") or row["executed"]
+            for col, value in enumerate((q, k["current"], k["suggested"], reference.get(q))):
                 item = QTableWidgetItem(str(value) if col == 0 else "—" if value is None else f"{float(value):.8g}")
                 item.setTextAlignment(Qt.AlignCenter)
                 item.setToolTip("" if value is None else str(value))
@@ -102,7 +109,11 @@ class MatchingProgress(QFrame):
         target = rows[-1]["target"]
         # Do not present earlier rounds for a different boundary or Twiss as a common series.
         for index in range(len(rows) - 2, -1, -1):
-            if rows[index]["target"] != target or rows[index]["goal"] != rows[-1]["goal"]:
+            # A replay on another platform can shift design optics in the last few digits.
+            if rows[index]["target"] != target or any(
+                    not math.isclose(rows[index]["goal"][p][key], rows[-1]["goal"][p][key],
+                                     rel_tol=1e-12, abs_tol=1e-12)
+                    for p in "xy" for key in ("alpha", "beta")):
                 rows = rows[index + 1:]
                 break
         advice = guidance(rows, result.request["tolerance"])

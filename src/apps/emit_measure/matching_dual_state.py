@@ -1,12 +1,13 @@
 """Offline checks and round files for HALF QT02/PRF09 dual-state matching."""
+from copy import deepcopy
 from dataclasses import asdict
 import json
 import math
 from pathlib import Path
 import uuid
 
-from .matching import Point, check_new_measurement
-from .matching_combine import differences, k1_close
+from .matching import Point, check_new_measurement, compare_measurement
+from .matching_combine import differences, k1_close, manual_k1
 
 
 COMMON = Point("QL27")
@@ -89,6 +90,90 @@ def check_pair(model, inputs, previous):
         raise ValueError("A and B must have the same K1 for " + ", ".join(changed))
 
 
+def applied_point(model, result, record):
+    """Accept only the complete, verified execution of this particular suggestion."""
+    if not record or record.get("status") != "applied" or record.get("record_id") != result.record_id:
+        return None
+    m = result.request["measurement"]
+    names = model.required_quads([START, TARGET])
+    if (record.get("machine") != m["machine"] or record.get("backend") != m["backend"]
+            or result.start != asdict(START) or result.request["target"] != asdict(TARGET)
+            or record.get("model_fingerprint") != model.fingerprint
+            or result.model["fingerprint"] != model.fingerprint
+            or m["line"] != model.backend.line_name or record.get("restored") or record.get("errors")
+            or record.get("attempted") != names or record.get("verified") != names
+            or set(result.magnets) != set(names) or set(record.get("targets", {})) != set(names)):
+        return None
+    values = {COMMON.element: m["overrides"].get(COMMON.element, {}).get("K1")}
+    for q in names:
+        value = record.get("verified_k1", {}).get(q)
+        if (value is None or not math.isfinite(value)
+                or not k1_close(value, result.magnets[q]["suggested"])
+                or not k1_close(value, record["targets"][q]["suggested"])):
+            return None
+        values[q] = float(value)
+    if any(v is None or not math.isfinite(v) for v in values.values()):
+        return None
+    return dict(source="applied", k1=values, record_id=result.record_id,
+                execution_id=record["execution_id"], round=result.round_number,
+                captured_at=record.get("updated_at"))
+
+
+def check_working_point(model, scan, point):
+    """QT02 is downstream of the reconstructed entrance. Other known settings must agree."""
+    for q, role in quad_roles(model).items():
+        frozen = scan.overrides.get(q, {}).get("K1")
+        if role == SCAN_MAGNET or (role == MATCHING_ONLY and frozen is None):
+            continue
+        actual = point["k1"].get(q)
+        if actual is None or frozen is None or not k1_close(actual, frozen):
+            raise ValueError(f"{q} differs from the A snapshot. Check the working point and scans.")
+
+
+def matching_input(model, scan, point):
+    """Keep both scan inputs intact, including the original A pre-scan QT02."""
+    result = deepcopy(scan)
+    if point:
+        check_working_point(model, scan, point)
+        manual = manual_k1(scan)
+        for q, value in point["k1"].items():
+            result.overrides.setdefault(q, {})["K1"] = value
+            manual.pop(q, None)
+        result.provenance["manual_k1"] = manual
+        result.provenance["working_point"] = deepcopy(point)
+    return result
+
+
+def compare_optics(model, previous, measurement, applied, tolerance):
+    """Compare at verified K1 even when a different QT02 is being tried for optimization."""
+    scan = measurement.provenance["combination"]["inputs"]["x"]["overrides"]
+    scan_k1 = scan[SOURCE.element]["K1"]
+    reference = deepcopy(measurement)
+    if applied:
+        if applied["record_id"] != previous.record_id:
+            raise ValueError("Execution belongs to another suggestion")
+        for q, value in applied["k1"].items():
+            if q != SOURCE.element and not k1_close(reference.overrides[q]["K1"], value):
+                raise ValueError(f"{q} differs from the previous execution. Check the working point.")
+            reference.overrides[q]["K1"] = value
+        reference.provenance["working_point"] = deepcopy(applied)
+        reference.provenance.get("manual_k1", {}).pop(SOURCE.element, None)
+    comparison = compare_measurement(model, previous, reference, tolerance)
+    comparison["basis"] = "applied" if applied else "working"
+    comparison["record_id"] = previous.record_id
+    comparison["reference_k1"] = comparison["executed_k1"]
+    if not applied:
+        # A manually supplied or captured reference is not proof of execution.
+        comparison["executed_k1"] = {}
+        comparison["executed_minus_suggested"] = {}
+    diagnostic = comparison
+    if reference.overrides[SOURCE.element]["K1"] != scan_k1:
+        reference.overrides[SOURCE.element]["K1"] = scan_k1
+        diagnostic = compare_measurement(model, previous, reference, tolerance)
+    comparison["scan_optics"] = dict(qt02=scan_k1, planes=diagnostic["planes"])
+    return comparison
+
+
 class DualRound:
     """Use fresh directories even if an archived round is resumed on another branch."""
     def __init__(self, runs, previous=None, parent=None):
@@ -96,6 +181,12 @@ class DualRound:
         self.session = parent.session if parent and previous else uuid.uuid4().hex
         self.id = uuid.uuid4().hex
         self.folder = Path(runs)/("dual_state_"+self.session)/f"round_{self.number:02d}_{self.id[:8]}"
+        self.applied = None
+        self.captured = None
+
+    @property
+    def working_point(self):
+        return self.captured or self.applied
 
     def save(self, name, data):
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -106,6 +197,10 @@ class DualRound:
 
     def save_input(self, plane, m):
         self.save("A_X.json" if plane == "x" else "B_Y.json", asdict(m))
+
+    def save_point(self, point):
+        self.save("working_point.json", dict(point, round_id=self.id,
+                                            captured=self.captured, applied=self.applied))
 
     def save_combined(self, measurement):
         measurement.provenance["dual_state"] = dict(session=self.session, round=self.number, id=self.id)

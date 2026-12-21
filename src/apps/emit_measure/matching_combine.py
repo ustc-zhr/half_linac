@@ -147,6 +147,12 @@ def refine_manual_k1(model, measurement, updates, previous, cancelled):
     result.provenance["manual_k1"] = manual_k1(result)
     for q, change in updates.items():
         refine(result, q, change)
+    point = result.provenance.get("working_point")
+    if point:
+        for q, change in updates.items():
+            if q in point["k1"]:
+                point["k1"][q] = change["readback"]
+                point["source"] = "readback"
     info = result.provenance.get("combination")
     if not info:
         return result
