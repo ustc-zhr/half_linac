@@ -17,6 +17,17 @@ JSON 自动保存到当前 machine/backend 的 `runtime/.../runs/matching_<times
 
 图表、CSV、Verify Tracking、Apply 和复测预测都使用同一组本步 K₁，手动执行时无需再乘步长。切换比例后必须重新计算。归档的 `request.step_fraction` 记录本轮比例，旧记录按 100% 读取。`diagnostics.full_solution_k1`、优化器迭代诊断和活动边界描述完整解，`magnets`、`candidate`、`after_bmag` 和可用性判定对应本步建议。
 
+## 确认目标 Twiss
+
+在 **Matching result** 顶部核对线路、目标元件和入口／出口。点击 **Target settings…** 可直接定位到 **Measurement → Matching target**。先选目标位置，再选目标模式。更换位置会切回 **Design**。
+
+- **Design** 使用当前模型模板的入口 Twiss、参考动量和设计磁铁设置，从线路起点按线性光学计算到目标位置。现场 K₁ 快照决定本轮起点，扫描范围和拟合值都不会改写设计目标。
+- **Custom** 以设计值为初值，允许修改 X、Y 的 β（m）和 α。确认四个值后重新计算。图中 Design 曲线仍表示设计光学，菱形标出自定义目标。
+
+表格首行显示目标，目标自身的 Bmag 为 1。**Before** 是调整前的模型估计，**Step** 是所选步长下的预测。完成复测对比后，**Measured** 表示在目标位置直接复测，**Transported** 表示从其他位置推算，**Reconstructed** 表示 Combine X/Y 重建。缺测平面显示 `—`。**Execution unverified** 表示按工作点对比，尚无已校验的执行记录。
+
+修改输入后，**Previous result** 保留原轮次的目标和预测。新目标在重新计算后生效。历史归档中，`result.request.target_twiss` 为空时，目标取自 `result.design.x` 和 `result.design.y` 的末行。
+
 ## 扫描前保存全线 K₁
 
 真机扫描前，在 **Matching → Measurement → Model line** 选择完整线路，再到 **Quad-Scan → Scan Control** 勾选 **Capture full-line K₁**。每次打开窗口默认关闭。勾选后，每次启动扫描都会在第一次改变扫描磁铁前采集，沿用局部快照中的 K₁，仅批量读取缺少的通道。若选中的线路未覆盖扫描磁铁和观测屏，只有在能唯一确定完整线路时才会改用该线路。VM 仍自动复用可用的冻结输入。

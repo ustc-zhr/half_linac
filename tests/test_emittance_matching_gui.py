@@ -383,8 +383,10 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(json.loads((c.round.folder/"comparison.json").read_text())["reference_k1"]["QT02"], .8)
             self.assertEqual(w.previous.progress[-1]["recheck_basis"], "applied")
             self.assertFalse(w.optics_comparison.isHidden())
-            self.assertEqual(float(w.optics_comparison.item(2, 3).text()),
-                             float(f"{w.comparison['planes']['x']['bmag']:.6g}"))
+            for table in (w.optics_comparison, w.target_table):
+                self.assertEqual(table.item(3, 0).text(), "Reconstructed")
+                self.assertEqual(float(table.item(3, 3).text()),
+                                 float(f"{w.comparison['planes']['x']['bmag']:.6g}"))
             self.assertIn("1.58", w.scan_comparison.text())
             qt02.setText(".9")
             c.compare.click()
@@ -400,6 +402,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertIsNone(c.round.applied)
             self.assertIsNone(c.result)
             self.assertIsNone(w.comparison)
+            self.assertEqual(w.target_table.rowCount(), 3)
             self.assertFalse(w.previous.progress[-1]["recheck"])
             c.confirm.click()
             c.calculate.click()
@@ -412,6 +415,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(w.comparison["reference_k1"]["QT02"], .78)
             self.assertFalse(w.comparison["executed_k1"])
             self.assertIn("unverified", w.progress.recheck.text())
+            self.assertIn("Execution unverified", w.target_heading.text())
 
             # Reopen the original match with its sibling execution file. It must
             # not become the live Restore target, even if it can seed a comparison.
@@ -773,6 +777,9 @@ class WorkspaceTests(unittest.TestCase):
         w.show_comparison(comparison, persist=False)
         self.assertIn("Y: Not measured", w.comparison_label.text())
         self.assertIn("incomplete", w.comparison_label.text())
+        self.assertEqual(w.target_table.item(3, 0).text(), "Transported")
+        self.assertEqual(w.target_table.item(3, 1).text(), "20")
+        self.assertEqual([w.target_table.item(3, i).text() for i in (4, 5, 6)], ["—"] * 3)
         w.stale = False
         w.plane_sources["y"].setCurrentText("Measured")
         self.assertTrue(w.stale)
@@ -787,6 +794,28 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(w.edits["y", "beta"].text(), "4")
         self.assertTrue(w.plane_sources["x"].isHidden())
         self.assertFalse(w.edits["y", "beta"].isReadOnly())
+
+    def test_target_summary_uses_step_prediction_and_direct_remeasurement(self):
+        w = self.workspace
+        result = self.first_match()
+        result.request["step_fraction"] = .5
+        result.candidate = deepcopy(result.current)
+        result.candidate["x"][-1]["beta"] = 19.
+        with patch.object(w, "archive"):
+            w.show_result(result)
+        table = w.target_table
+        self.assertEqual(table.rowCount(), 3)
+        self.assertEqual(table.item(2, 0).text(), "Step 50%")
+        self.assertEqual([table.item(i, 1).text() for i in range(3)], ["20", "3", "19"])
+        self.assertEqual([table.item(i, 3).text() for i in range(3)], ["1", "2", "1"])
+        measured = MeasurementBaseline(Point("QL12", "exit"), 234,
+            {p: Twiss(18, .3, 1e-8) for p in "xy"}, "half", "vm", "ALL_MAIN",
+            {q: {"K1": .8} for q in result.magnets}, same_state_declared=True)
+        with patch.object(w.model, "transport", return_value=(measured.planes, measured.energy_mev)):
+            w.show_comparison(compare_measurement(w.model, result, measured), persist=False)
+        self.assertEqual(table.item(3, 0).text(), "Measured")
+        self.assertEqual(table.item(3, 1).text(), "18")
+        self.assertEqual(table.item(3, 5).text(), "0.3")
 
     def test_iteration_archive_reload_and_next_round(self):
         w = self.workspace
@@ -903,13 +932,21 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(all(edit.isReadOnly() for edit in w.target_edits.values()))
         self.assertIsNone(w.custom_target())
         self.assertEqual(w.target_edits["x", "beta"].text(), "18.6")
+        self.assertIn("QL12 exit · ALL_MAIN", w.target_heading.text())
+        self.assertEqual(w.target_table.rowCount(), 1)
+        self.assertEqual(w.target_table.item(0, 1).text(), "18.6")
+        w.input_tabs.setCurrentWidget(w.combine)
+        w.target_settings.click()
+        self.assertIs(w.input_tabs.currentWidget(), w.measurement_scroll)
         w.target_mode.setCurrentText("Custom")
+        self.assertEqual(w.target_table.item(0, 0).text(), "Custom")
         self.assertEqual(w.custom_target(), values)
         self.assertTrue(all(not edit.isReadOnly() for edit in w.target_edits.values()))
         for key, bad in (("beta", "0"), ("beta", "-1"), ("alpha", "nan"), ("alpha", "")):
             edit = w.target_edits["y", key]
             old = edit.text()
             edit.setText(bad)
+            self.assertEqual(w.target_table.item(0, 6).text(), "—")
             with patch.object(w, "error") as error, patch.object(w, "run_task") as run:
                 w.calculate_match()
                 self.assertIn("Target Y", str(error.call_args.args[0]))
@@ -917,6 +954,7 @@ class WorkspaceTests(unittest.TestCase):
             edit.setText(old)
         w.stale = False
         w.target_edits["x", "alpha"].setText("-1.2")
+        self.assertEqual(w.target_table.item(0, 2).text(), "-1.2")
         self.assertTrue(w.stale)
         w.populate(MeasurementBaseline(Point("QL07"), 114,
             {p: Twiss(3, 0, 1e-8) for p in "xy"}, "half", "vm", "ALL_MAIN",
@@ -929,6 +967,8 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(w.active_matching_request.target_twiss["y"], values["y"])
         w.target_edge.setCurrentText("entrance")
         self.assertEqual(w.target_mode.currentText(), "Design")
+        self.assertIn("QL12 entrance", w.target_heading.text())
+        self.assertEqual(w.target_table.item(0, 1).text(), "1")
         self.assertEqual(w.target_edits["x", "beta"].text(), "1")
         self.assertTrue(w.target_edits["x", "alpha"].isReadOnly())
 
@@ -958,12 +998,18 @@ class WorkspaceTests(unittest.TestCase):
                 w.target_edits["x", "beta"].setText("22")
                 self.assertFalse(w.apply_button.isEnabled())
                 self.assertEqual(w.result.target_twiss, targets)
+                self.assertIn("Previous result", w.target_heading.text())
+                self.assertEqual(w.target_table.item(0, 0).text(), "Custom")
+                self.assertEqual(w.target_table.item(0, 1).text(), "20")
+                self.assertEqual(w.target_table.item(0, 5).text(), "-0.25")
                 result.request.pop("target_twiss")
                 save_result(path, result)
                 w.open_archive()
                 error.assert_not_called()
                 self.assertIsNone(w.custom_target())
                 self.assertEqual(w.target_edits["x", "beta"].text(), "3")
+                self.assertEqual(w.target_table.item(0, 0).text(), "Design")
+                self.assertEqual(w.target_table.item(0, 1).text(), "3")
 
     def test_construct_groups_and_manual_si_input(self):
         w = self.workspace

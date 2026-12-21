@@ -8,6 +8,70 @@ from PyQt5.QtWidgets import (QAbstractItemView, QFrame, QHeaderView, QLabel, QTa
 from .matching import progress_rows
 
 
+def compact_result_table(table):
+    table.setStyleSheet("QTableWidget { font-size: 13px; } QTableWidget::item { padding: 1px 3px; }")
+    table.verticalHeader().hide()
+    table.verticalHeader().setMinimumSectionSize(22)
+    table.verticalHeader().setDefaultSectionSize(22)
+    table.horizontalHeader().setFixedHeight(24)
+    table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+    table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    table.setSelectionBehavior(QAbstractItemView.SelectRows)
+    table.setAlternatingRowColors(True)
+
+
+class TargetOpticsTable(QTableWidget):
+    """Compare both planes at one boundary, using the target frozen in the result."""
+
+    def __init__(self):
+        super().__init__(0, 7)
+        self.setHorizontalHeaderLabels(["Target", "X β [m]", "X α", "X Bmag", "Y β [m]", "Y α", "Y Bmag"])
+        compact_result_table(self)
+        self.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+
+    def _display(self, heading, rows):
+        self.horizontalHeaderItem(0).setText(heading)
+        self.setRowCount(len(rows))
+        for row, (label, values) in enumerate(rows):
+            for col, value in enumerate([label, *values]):
+                text = label if col == 0 else "—" if value is None else f"{value:.6g}"
+                item = QTableWidgetItem(text)
+                item.setTextAlignment(Qt.AlignCenter)
+                item.setToolTip("" if value is None else str(value))
+                if row == 0:
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                self.setItem(row, col, item)
+        self.setFixedHeight(self.verticalHeader().length() + self.horizontalHeader().height() + 4)
+
+    def preview(self, mode, values):
+        cells = []
+        for p in "xy":
+            beta, alpha = values[p, "beta"], values[p, "alpha"]
+            cells.extend([beta, alpha, 1. if beta is not None and alpha is not None else None])
+        self._display("Target", [(mode, cells)])
+
+    def display(self, result, row, comparison):
+        mode = "Custom" if result.request.get("target_twiss") is not None else "Design"
+        rows = []
+        for label, planes, bmag in (
+            (mode, row["goal"], dict.fromkeys("xy", 1.)),
+            ("Before", {p: result.current[p][-1] for p in "xy"}, row["before"]),
+            (f"Step {row['fraction']:.0%}", {p: result.candidate[p][-1] for p in "xy"}, row["after"]),
+        ):
+            rows.append((label, [v for p in "xy" for v in (planes[p]["beta"], planes[p]["alpha"], bmag[p])]))
+        if comparison:
+            label = {"measured": "Measured", "combined_transport": "Reconstructed"}.get(
+                comparison["kind"], "Transported")
+            values = []
+            for p in "xy":
+                measured = comparison["planes"][p]["measured"] or {}
+                values.extend([measured.get("beta"), measured.get("alpha"), row["recheck"].get(p)])
+            rows.append((label, values))
+        self._display(f"Round {row['round']}", rows)
+
+
 def source_label(source):
     if source["source"] == "previous":
         return f"From R{source['round_number']}"

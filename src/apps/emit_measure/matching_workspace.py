@@ -24,7 +24,7 @@ from .matching import (Point, Twiss, TwissTarget, MeasurementBaseline, MagnetLim
                        IterationReference, check_combination,
                        solve_matching, compare_measurement, save_result, save_failure, load_result, export_csv)
 from .matching_model import ElegantMatchingModel
-from .matching_progress import MatchingProgress
+from .matching_progress import MatchingProgress, TargetOpticsTable, compact_result_table
 from .matching_tracking import optimize_tracking, verify_tracking
 from .matching_blackbox_panel import BlackBoxPanel
 from . import matching_prfd as prfd
@@ -94,7 +94,7 @@ class MatchingWorkspace(QWidget):
         split = QSplitter(Qt.Horizontal)
         layout.addWidget(split, 1)
         scroll = QScrollArea()
-        self.input_scroll = scroll
+        self.measurement_scroll = scroll
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.NoFrame)
         panel = QWidget()
@@ -209,6 +209,7 @@ class MatchingWorkspace(QWidget):
                 edit.setStyleSheet("font-size: 13px; padding: 4px;")
                 edit.setReadOnly(True)
                 edit.textChanged.connect(self.invalidate)
+                edit.textChanged.connect(self.preview_target)
                 self.target_edits[plane, key] = edit
                 target_optics.addWidget(edit, row, column)
         twiss_grid = QGridLayout()
@@ -305,8 +306,16 @@ class MatchingWorkspace(QWidget):
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(6, 0, 0, 0)
         right_layout.setSpacing(8)
-        optics_card = self._card(right_layout, "Optics & proposed K1",
-                                 "Compare calculated optics and proposed K1 changes.")
+        self.target_heading = QLabel("Target Twiss")
+        self.target_settings = QPushButton("Target settings…")
+        self.target_settings.setProperty("compact", "true")
+        self.target_settings.setToolTip("Go to Measurement to select Design or enter a Custom target.")
+        self.target_settings.clicked.connect(self.open_target_settings)
+        self.operation_buttons.append(self.target_settings)
+        optics_card = self._card(right_layout, self.target_heading, action=self.target_settings)
+        optics_card.setSpacing(6)
+        self.target_table = TargetOpticsTable()
+        optics_card.addWidget(self.target_table)
         self.figure = Figure(figsize=(7, 3.5), tight_layout={"pad": 0.65, "rect": (0, 0, 1, 0.89)})
         self.canvas = FigureCanvasQTAgg(self.figure)
         self.canvas.setMinimumHeight(200)
@@ -314,13 +323,9 @@ class MatchingWorkspace(QWidget):
         optics_card.addWidget(self.canvas, 1)
         self.results_table = QTableWidget(0, 4)
         self.results_table.setHorizontalHeaderLabels(["Quad", "Working K1", "Suggested K1", "ΔK1"])
-        self.results_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.results_table.setMinimumHeight(140)
-        self.results_table.setMaximumHeight(210)
-        self.results_table.verticalHeader().hide()
-        self.results_table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.results_table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.results_table.setAlternatingRowColors(True)
+        compact_result_table(self.results_table)
+        self.results_table.setMinimumHeight(120)
+        self.results_table.setMaximumHeight(160)
         self.results_table.setToolTip("K1 and ΔK1 in m⁻²")
         optics_card.addWidget(self.results_table)
         self._buttons(optics_card, [("Save JSON", self.save), ("Export K1 CSV", self.export),
@@ -403,13 +408,7 @@ class MatchingWorkspace(QWidget):
                                      ("Compare edited inputs", self.compare_inputs)])
         self.comparison_label = QLabel("No remeasurement. Acceptance tolerance is user-defined.")
         self.comparison_label.setWordWrap(True); comparison_card.addWidget(self.comparison_label)
-        self.optics_comparison = QTableWidget(6, 4)
-        self.optics_comparison.setHorizontalHeaderLabels(["QT06 exit", "Before", "Predicted", "Reconstructed"])
-        self.optics_comparison.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.optics_comparison.verticalHeader().hide()
-        self.optics_comparison.verticalHeader().setDefaultSectionSize(26)
-        self.optics_comparison.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.optics_comparison.setAlternatingRowColors(True)
+        self.optics_comparison = TargetOpticsTable()
         self.optics_comparison.hide()
         comparison_card.addWidget(self.optics_comparison)
         self.scan_details = QCheckBox("Show A scan optics")
@@ -511,19 +510,25 @@ class MatchingWorkspace(QWidget):
                 for text in legend.get_texts(): text.set_color(palette["plot_text"])
         self.canvas.draw_idle()
 
-    def _card(self, layout, title, description=None):
+    def _card(self, layout, title, description=None, *, action=None):
         card = QFrame(self)
         card.setObjectName("plotCard")
         content = QVBoxLayout(card)
         content.setContentsMargins(12, 10, 12, 12)
         content.setSpacing(8)
-        heading = QLabel(title)
+        heading = title if isinstance(title, QLabel) else QLabel(title)
         heading.setObjectName("panelTitle")
         font = heading.font()
         font.setBold(True)
         font.setPointSize(font.pointSize() + 1)
         heading.setFont(font)
-        content.addWidget(heading)
+        if action is None:
+            content.addWidget(heading)
+        else:
+            row = QHBoxLayout()
+            row.addWidget(heading, 1)
+            row.addWidget(action)
+            content.addLayout(row)
         if description:
             hint = QLabel(description)
             hint.setProperty("role", "field")
@@ -619,6 +624,7 @@ class MatchingWorkspace(QWidget):
                                       if self.blackbox_panel.prfd and self.vm_snapshot else None)
         self.update_execution_buttons()
         if self.result:
+            self.set_result_heading()
             self.status.setText("Suggestion is stale: inputs changed. Recalculate before exporting K1.")
 
     def check_model(self):
@@ -664,6 +670,36 @@ class MatchingWorkspace(QWidget):
             edit.setCursorPosition(0)
             edit.setPlaceholderText("Unavailable" if edit.isReadOnly() else "Required")
             edit.blockSignals(False)
+        self.preview_target()
+
+    def open_target_settings(self):
+        self.input_tabs.setCurrentWidget(self.measurement_scroll)
+        self.target_mode.setFocus()
+        self.measurement_scroll.ensureWidgetVisible(self.target_mode, 0, 90)
+
+    def preview_target(self):
+        # Never relabel an existing prediction with a newly edited target.
+        if self.result:
+            return
+        self.target_heading.setText(
+            f"Target Twiss · {self.target.currentText()} {self.target_edge.currentText()} · {self.line.currentText()}")
+        values = {}
+        for field, edit in self.target_edits.items():
+            try:
+                value = float(edit.text())
+                values[field] = value if math.isfinite(value) and (field[1] != "beta" or value > 0) else None
+            except ValueError:
+                values[field] = None
+        self.target_table.preview(self.target_mode.currentText(), values)
+
+    def set_result_heading(self):
+        target = self.result.request["target"]
+        line = self.result.request["measurement"]["line"]
+        prefix = "Previous result" if self.stale else "Target Twiss"
+        heading = f"{prefix} · {target['element']} {target['edge']} · {line}"
+        if self.comparison and self.comparison.get("basis") == "working":
+            heading += " · Execution unverified"
+        self.target_heading.setText(heading)
 
     def target_changed(self):
         if self.updating:
@@ -681,6 +717,8 @@ class MatchingWorkspace(QWidget):
             edit.setPlaceholderText("Unavailable" if design else "Required")
         if design:
             self.fill_target()
+        else:
+            self.preview_target()
         self.invalidate()
 
     def custom_target(self):
@@ -1363,10 +1401,18 @@ class MatchingWorkspace(QWidget):
         self.input_summary.setText(summary)
         return summary + "\n"
 
+    def refresh_progress(self):
+        self.set_result_heading()
+        advice = self.progress.display(self.result, self.comparison)
+        self.target_table.display(self.result, self.progress.rows[-1], self.comparison)
+        if self.comparison and self.comparison.get("scan_optics"):
+            self.optics_comparison.display(self.result, self.progress.rows[-1], self.comparison)
+        return advice
+
     def draw_result(self):
         result = self.result
         fraction = result.request.get("step_fraction", 1.)
-        advice = self.progress.display(result, self.comparison)
+        advice = self.refresh_progress()
         self.step_summary.setText(f"Step {fraction:.0%} · {advice}")
         self.apply_button.setText(f"Apply suggested K1 ({fraction:.0%})")
         custom = result.request.get("target_twiss") is not None
@@ -1417,6 +1463,7 @@ class MatchingWorkspace(QWidget):
         for r, (q, value) in enumerate(result.magnets.items()):
             for c, text in enumerate((q, value["current"], value["suggested"], value["change"])):
                 item = QTableWidgetItem(f"{text:.8g}" if c else str(text))
+                item.setTextAlignment(Qt.AlignCenter)
                 item.setToolTip(str(text))
                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                 self.results_table.setItem(r, c, item)
@@ -1739,7 +1786,7 @@ class MatchingWorkspace(QWidget):
             return
         self.comparison = None
         self.previous = IterationReference.from_result(self.result)
-        self.progress.display(self.result)
+        self.refresh_progress()
         self.comparison_label.setText("Reconstruct this pair to compare with the previous round.")
         self.optics_comparison.hide()
         self.scan_details.setChecked(False)
@@ -1985,28 +2032,9 @@ class MatchingWorkspace(QWidget):
                 self.run_task(lambda cancel: compare_measurement(self.model, self.result, measurement, tolerance), self.show_comparison)
         except Exception as exc: self.error(exc)
 
-    def display_optics_comparison(self, comparison):
-        table = self.optics_comparison
-        for index, p in enumerate("xy"):
-            plane = comparison["planes"][p]
-            for offset, (label, key) in enumerate((("β (m)", "beta"), ("α", "alpha"), ("Bmag", None))):
-                if key:
-                    values = [plane[stage][key] for stage in ("before", "predicted", "measured")]
-                else:
-                    values = [plane["bmag"] + plane["improvement"],
-                              self.result.diagnostics["after_bmag"][p], plane["bmag"]]
-                row = 3 * index + offset
-                table.setItem(row, 0, QTableWidgetItem(f"{p.upper()} · {label}"))
-                for col, value in enumerate(values, 1):
-                    item = QTableWidgetItem(f"{value:.6g}")
-                    item.setTextAlignment(Qt.AlignCenter)
-                    item.setToolTip(str(value))
-                    table.setItem(row, col, item)
-        table.setFixedHeight(table.verticalHeader().length() + table.horizontalHeader().height() + 4)
-
     def show_comparison(self, comparison, persist=True):
         self.comparison = comparison
-        self.progress.display(self.result, comparison)
+        self.refresh_progress()
         if self.previous and self.previous.record_id == self.result.record_id:
             self.previous = IterationReference.from_result(self.result, comparison)
         lines = ["Direct remeasurement" if comparison["kind"] == "measured" else "Remeasurement transported using executed snapshot"]
@@ -2017,7 +2045,6 @@ class MatchingWorkspace(QWidget):
         self.scan_details.setChecked(False)
         self.scan_details.setVisible(bool(scan))
         if scan:
-            self.display_optics_comparison(comparison)
             label = "Verified execution" if comparison["basis"] == "applied" else "Working point · Execution unverified"
             lines.append(f"{label} · QT02 K1 {comparison['reference_k1']['QT02']:.9g}")
             self.scan_comparison.setText(f"A pre-scan QT02 K1 {scan['qt02']:.9g}\n" + " · ".join(
