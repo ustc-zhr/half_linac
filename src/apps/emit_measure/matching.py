@@ -137,9 +137,11 @@ class IterationReference:
     energy_mev: float
     planes: dict[str, Twiss]
     sources: dict
+    progress: list[dict] = field(default_factory=list)
+    snapshot_k1: dict[str, float] = field(default_factory=dict)
 
     @classmethod
-    def from_result(cls, result: MatchingResult):
+    def from_result(cls, result: MatchingResult, comparison=None):
         measurement = result.request["measurement"]
         if result.start.get("edge") != "entrance" or set(result.initial.get("planes", {})) != {"x", "y"}:
             raise ValueError("Previous match requires a complete dual-plane entrance")
@@ -147,11 +149,15 @@ class IterationReference:
         required = {"record_id", "round_number", "measured_at", "inherited_rounds", "point"}
         if set(sources) != {"x", "y"} or any(not required.issubset(s) for s in sources.values()):
             raise ValueError("Previous plane history is incomplete")
+        k1 = {n: values["K1"] for n, values in measurement["overrides"].items() if "K1" in values}
+        if len(measurement["planes"]) < 2:
+            # Retain known upstream evidence across sparse snapshots, never as solver input.
+            k1 = {**(result.request.get("previous") or {}).get("snapshot_k1", {}), **k1}
         return cls(result.record_id, result.round_number, measurement["machine"], measurement["backend"],
                    measurement["line"], result.model["fingerprint"], Point(**result.start),
                    positive(result.initial["energy_mev"], "previous entrance energy"),
                    {p: Twiss(**t) for p, t in result.initial["planes"].items()},
-                   deepcopy(sources))
+                   deepcopy(sources), progress_rows(result, comparison), k1)
 
 
 @dataclass
@@ -166,6 +172,7 @@ class MatchingRequest:
     target_twiss: dict[str, TwissTarget] | None = None
     previous: IterationReference | None = None
     upstream_confirmed: bool = False
+    step_fraction: float = 1.0
 
 
 @dataclass
@@ -202,6 +209,25 @@ class MatchingResult:
         if custom is None:
             return design_targets(self.design)
         return {p: TwissTarget(**custom[p]) for p in ("x", "y")}
+
+
+def progress_rows(result, comparison=None):
+    """Flat summaries of calculated rounds. Do not imply a K1 change was executed."""
+    rows = deepcopy((result.request.get("previous") or {}).get("progress", []))
+    before = result.diagnostics.get("before_bmag")
+    if before is None:
+        before = {p: mismatch(endpoint(result.current[p]), result.target_twiss[p]) for p in "xy"}
+    check = comparison or {}
+    rows.append(dict(round=result.round_number, target=result.request["target"],
+                     magnets=deepcopy(result.magnets), executed=check.get("executed_k1", {}),
+                     recheck={p: v.get("bmag") for p, v in check.get("planes", {}).items()},
+                     recheck_kind=check.get("kind"),
+                     goal={p: asdict(t) for p, t in result.target_twiss.items()},
+                     fraction=result.request.get("step_fraction", 1.0), status=result.status,
+                     sources={p: {k: s[k] for k in ("source", "round_number")}
+                              for p, s in result.plane_sources.items()},
+                     before=before, after=result.diagnostics["after_bmag"]))
+    return rows
 
 
 def measurement_time(provenance, plane):
@@ -284,6 +310,14 @@ def prepare_matching_initial(model, measurement, start, previous=None, *, upstre
         check_new_measurement(measurement, previous.sources)
         if len(measurement.planes) < 2 and not upstream_confirmed:
             raise ValueError("Confirm stable upstream conditions before inheriting a plane")
+        if len(measurement.planes) < 2:
+            for name in model.names[:model.position(start)]:
+                old = previous.snapshot_k1.get(name)
+                new = measurement.overrides.get(name, {}).get("K1")
+                if old is not None and new is not None and not math.isclose(
+                        float(old), float(new), abs_tol=1e-6, rel_tol=1e-6):
+                    raise ValueError(f"{name} K1 changed upstream of {start.element}. "
+                                     "Use Combine X/Y or a new dual-plane baseline.")
     initial, energy = model.transport(measurement, start)
     consistency = {}
     if previous is not None:
@@ -305,6 +339,8 @@ def solve_matching(model, request: MatchingRequest, cancelled: Callable[[], bool
                                 any(type(t) is not TwissTarget for t in targets.values())):
         raise ValueError("Custom target requires beta and alpha for both X and Y")
     positive(request.tolerance, "matching tolerance")
+    if request.step_fraction not in (.25, .5, 1.):
+        raise ValueError("Step fraction must be 25%, 50% or 100%")
     if request.max_evaluations < 1:
         raise ValueError("Maximum evaluation budget must be positive")
     if request.initial_evaluations is not None and request.initial_evaluations < 1:
@@ -354,6 +390,12 @@ def solve_matching(model, request: MatchingRequest, cancelled: Callable[[], bool
     calls = 0
     cache = {}
 
+    def profile(values):
+        overrides = deepcopy(baseline.overrides)
+        for q, k in zip(names, values):
+            overrides[q]["K1"] = float(k)
+        return model.profile(start, request.target, initial, start_energy, overrides)
+
     def evaluate(values):
         nonlocal calls
         check()
@@ -361,10 +403,7 @@ def solve_matching(model, request: MatchingRequest, cancelled: Callable[[], bool
         if key not in cache:
             if calls >= request.max_evaluations:
                 raise RuntimeError("Matching evaluation budget exhausted")
-            overrides = deepcopy(baseline.overrides)
-            for q, k in zip(names, values):
-                overrides[q]["K1"] = float(k)
-            cache[key] = model.profile(start, request.target, initial, start_energy, overrides)
+            cache[key] = profile(values)
             calls += 1
         return cache[key]
 
@@ -475,6 +514,13 @@ def solve_matching(model, request: MatchingRequest, cancelled: Callable[[], bool
             max(budget_limit + 1, budget_limit * 2),
         )
     assert fit is not None
+    # Keep the full optimizer solution and its diagnostics independent of step size.
+    # Recompute optics at the actual proposed K1, including interior envelope maxima.
+    proposed = fit.x
+    if request.step_fraction != 1.:
+        check()
+        proposed = original + request.step_fraction * (fit.x - original)
+        candidate = profile(proposed)
     # Exclude regularization/constraint rows: they must not mask optical rank loss.
     jac = np.asarray(fit.jac[:4]) * scales[np.newaxis, :]
     singular = np.linalg.svd(jac, compute_uv=False)
@@ -482,7 +528,7 @@ def solve_matching(model, request: MatchingRequest, cancelled: Callable[[], bool
     before = {p: mismatch(endpoint(current[p]), targets[p]) for p in ("x", "y")}
     after = {p: mismatch(endpoint(candidate[p]), targets[p]) for p in ("x", "y")}
     violations = []
-    for q, k, old in zip(names, fit.x, original):
+    for q, k, old in zip(names, proposed, original):
         lim = request.magnets[q]
         if not lim.lower - 1e-10 <= k <= lim.upper + 1e-10 or abs(k-old) > lim.max_change + 1e-10:
             violations.append(f"{q}: K1 constraint")
@@ -524,15 +570,17 @@ def solve_matching(model, request: MatchingRequest, cancelled: Callable[[], bool
     if previous:
         for p in set(previous.planes) - sources.keys():
             old = previous.sources[p]
-            sources[p] = dict(old, source="previous", inherited_rounds=old["inherited_rounds"] + 1)
+            sources[p] = dict(old, source="previous", origin_source=old.get("origin_source", old["source"]),
+                              inherited_rounds=old["inherited_rounds"] + 1)
     return MatchingResult(
         record_id=record_id, request=payload, model=deepcopy(model.snapshot), start=asdict(start),
         initial={"energy_mev": start_energy, "planes": {p: asdict(t) for p, t in initial.items()},
                  "sources": sources},
         design=design_profiles, current=current, candidate=candidate,
         magnets={q: {"current": float(old), "suggested": float(new), "change": float(new-old)}
-                 for q, old, new in zip(names, original, fit.x)}, status=status,
+                 for q, old, new in zip(names, original, proposed)}, status=status,
         diagnostics={
+            "full_solution_k1": dict(zip(names, map(float, fit.x))),
             "entrance_bmag": consistency,
             "before_bmag": before,
             "after_bmag": after,
@@ -600,7 +648,8 @@ def compare_measurement(model, result: MatchingResult, measurement: MeasurementB
     return {"measurement": asdict(measurement), "target": asdict(target), "energy_mev": energy,
             "kind": kind,
             "tolerance": tolerance, "planes": comparisons,
-            "both_within_tolerance": all(v["within_tolerance"] is True for v in comparisons.values()),
+            "both_within_tolerance": kind != "combined_transport" and all(
+                v["within_tolerance"] is True for v in comparisons.values()),
             "executed_k1": {q: measurement.overrides[q]["K1"] for q in result.magnets},
             "executed_minus_suggested": {q: float(measurement.overrides[q]["K1"]) - v["suggested"]
                                          for q, v in result.magnets.items()},

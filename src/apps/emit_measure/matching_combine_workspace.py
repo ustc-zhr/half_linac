@@ -4,13 +4,15 @@ from dataclasses import asdict
 import json
 import math
 from pathlib import Path
+from uuid import uuid4
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHeaderView,
+from PyQt5.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QHeaderView,
     QHBoxLayout, QLabel, QMenu, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget)
 
 from .matching import Point, measurement_time
+from . import matching_dual_state as dual
 from .matching_combine import (combination_label, combine_measurements, differences, k1_close,
                                import_plane, supplement_snapshot)
 
@@ -24,10 +26,41 @@ class CombineWorkspace(QScrollArea):
         panel = QWidget()
         self.setWidget(panel)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 6, 0)
+        layout.setContentsMargins(0, 6, 6, 0)
+        self.round = None
+        self.dual = QCheckBox("Dual-state · QT02 / PRF09")
+        self.dual.setToolTip("Include QL27 and QT01–06 K1 in new QT02 / PRF09 scans. "
+                             "The operator switches QL27 and starts each scan.")
+        self.round_label = QLabel()
+        self.round_label.setWordWrap(True)
+        self.next = QPushButton("Next round")
+        self.next.clicked.connect(workspace.start_next_round)
+        header = QHBoxLayout()
+        header.addWidget(self.dual, 1)
+        header.addWidget(self.next)
+        layout.addLayout(header)
+        layout.addWidget(self.round_label)
+        self.capture = QWidget()
+        row = QHBoxLayout(self.capture)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(QLabel("Next scan"))
+        self.capture_group = QButtonGroup(self.capture)
+        self.capture_buttons = {}
+        for p, state in (("x", "A"), ("y", "B")):
+            button = QPushButton(f"{state} · Measure {p.upper()}")
+            button.setCheckable(True)
+            button.setProperty("twissMetric", True)
+            button.setToolTip("Select the plane for the next QT02 / PRF09 scan. "
+                              "Start it manually in Quad-Scan. QL27 is not changed.")
+            self.capture_group.addButton(button)
+            self.capture_buttons[p] = button
+            row.addWidget(button, 1)
+        layout.addWidget(self.capture)
         sources = workspace._card(layout, "Independent measurements")
+        self.source_card = sources.parentWidget()
         self.labels = {}
         self.supplement = {}
+        self.generic_actions = []
         for p, state in (("x", "A"), ("y", "B")):
             row = QHBoxLayout()
             sources.addLayout(row)
@@ -36,6 +69,8 @@ class CombineWorkspace(QScrollArea):
             for label, method in (("Measurement JSON…", "file"), ("Quad-Scan Result", "scan"),
                                   ("Multi-Screen Result", "multi"), ("From Measurement form", "form")):
                 action = menu.addAction(label)
+                if method in ("form", "multi"):
+                    self.generic_actions.append(action)
                 action.triggered.connect(lambda _, p=p, method=method: self.load(p, method))
                 action.setEnabled(method in ("file", "form") or workspace.owner is not None)
             load.setMenu(menu)
@@ -48,10 +83,17 @@ class CombineWorkspace(QScrollArea):
             extra.clicked.connect(lambda _, p=p: self.load(p, "snapshot"))
             row.addWidget(extra)
             self.supplement[p] = extra
-        card = workspace._card(layout, "Common entrance", "Choose the first changed quad or earlier. "
-                               "Fill blank K1 cells from the corresponding measurement [m⁻²].")
+        card = workspace._card(layout, "Optics & K1 [m⁻²]")
+        self.path_options = QWidget()
+        options = QVBoxLayout(self.path_options)
+        options.setContentsMargins(0, 0, 0, 0)
+        hint = QLabel("Common entrance · Choose the first changed quad or earlier. "
+                      "Fill blank K1 cells from the corresponding snapshot.")
+        hint.setWordWrap(True)
+        options.addWidget(hint)
         row = QHBoxLayout()
-        card.addLayout(row)
+        options.addLayout(row)
+        card.addWidget(self.path_options)
         self.common = QComboBox()
         self.output = QComboBox()
         self.output.addItem("A · X optics", "x")
@@ -63,6 +105,9 @@ class CombineWorkspace(QScrollArea):
         self.table.setHorizontalHeaderLabels(["Quad", "A · K1", "B · K1", "Status"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.verticalHeader().hide()
+        self.table.verticalHeader().setMinimumSectionSize(23)
+        self.table.verticalHeader().setDefaultSectionSize(25)
+        self.table.setStyleSheet("QTableWidget { font-size: 13px; }")
         self.table.setMinimumHeight(112)
         self.table.setMaximumHeight(180)
         card.addWidget(self.table)
@@ -79,6 +124,9 @@ class CombineWorkspace(QScrollArea):
         card.addLayout(actions)
         self.use = QPushButton("Use for Matching")
         self.use.clicked.connect(lambda: self.use_result())
+        self.compare = QPushButton("Compare previous")
+        self.compare.clicked.connect(self.compare_previous)
+        header.addWidget(self.compare)
         self.save = QPushButton("Save JSON…")
         self.save.clicked.connect(self.save_result)
         self.twiss = QPushButton("Use for Twiss")
@@ -96,9 +144,24 @@ class CombineWorkspace(QScrollArea):
         self.table.itemChanged.connect(self.edit_k1)
         self.output.currentIndexChanged.connect(self.invalidate)
         self.confirm.toggled.connect(lambda: self.invalidate(reset=False))
+        self.dual.toggled.connect(self.toggle_dual)
         self.reset()
 
     def reset(self):
+        self.dual.blockSignals(True)
+        self.dual.setChecked(False)
+        self.dual.blockSignals(False)
+        self.round = None
+        w = self.workspace
+        self.dual.setVisible(bool(w.model and w.context.machine.id == "half" and dual.supported(w.model)))
+        self.clear_pair()
+
+    def clear_pair(self):
+        self.clear_capture()
+        for action in self.generic_actions:
+            action.setVisible(not self.round)
+        self.use.setVisible(not self.round)
+        self.path_options.setVisible(not self.round)
         self.inputs = {}
         self.manual = {"x": {}, "y": {}}
         self.output.blockSignals(True)
@@ -107,6 +170,8 @@ class CombineWorkspace(QScrollArea):
         self.update_sources()
 
     def invalidate(self, *_, reset=True):
+        if self.round and self.result:
+            self.workspace.invalidate()
         self.result = None
         if reset:
             self.confirm.setChecked(False)
@@ -115,8 +180,146 @@ class CombineWorkspace(QScrollArea):
                                   and bool(self.common.currentData()))
         for button in (self.use, self.twiss, self.save):
             button.setEnabled(False)
+        self.update_round()
+
+    def toggle_dual(self, checked):
+        w = self.workspace
+        if not checked:
+            self.reset()
+            return
+        if w.iterative and (not w.previous or w.previous.start != dual.START
+                            or w.result.request["target"] != asdict(dual.TARGET)):
+            self.dual.setChecked(False)
+            w.status.setText("Use New match or load a previous QT01 → QT06 exit match.")
+            return
+        self.begin_round()
+
+    def begin_round(self):
+        w = self.workspace
+        self.round = dual.DualRound(w.execution_runs, w.previous, self.round)
+        self.clear_pair()
+        w.new_manual_input()
+        names = w.model.required_quads([dual.START, dual.TARGET])
+        for i in range(w.presets.count()):
+            if list(w.presets.itemData(i)) == names:
+                w.presets.setCurrentIndex(i)
+                w.select_group()
+                break
+        w.source.setCurrentText(dual.SOURCE.element)
+        w.source_edge.setCurrentText("entrance")
+        if not w.previous:
+            w.target_mode.setCurrentText("Design")
+        w.status.setText("Dual-state · Select A/X or B/Y before each scan, or load both archives. "
+                         "No automatic QL27 changes.")
+
+    def update_round(self):
+        w = self.workspace
+        active = self.round is not None
+        locked = self.solved()
+        self.source_card.setEnabled(not locked)
+        self.table.setEnabled(not locked)
+        self.confirm.setEnabled(not locked)
+        if locked:
+            self.calculate.setEnabled(False)
+        self.round_label.setVisible(active)
+        self.capture.setVisible(active and not locked)
+        self.next.setVisible(locked)
+        self.compare.setVisible(bool(active and w.previous and not locked))
+        self.compare.setEnabled(bool(self.result and w.previous and not locked))
+        if hasattr(w, "result_tabs"):
+            title = f"Round {w.result.round_number} result" if active and w.result else "Matching result"
+            w.result_tabs.setTabText(0, title)
+        if active:
+            self.round_label.setText(
+                f"Round {self.round.number} · QT01 → QT06 exit · Output · A\n"
+                "A/X · Reference optics     B/Y · Alternative optics")
+            self.round_label.setToolTip(str(self.round.folder))
+
+    def solved(self):
+        r = self.workspace.result
+        return bool(self.round and r and r.request["measurement"].get("provenance", {})
+                    .get("dual_state", {}).get("id") == self.round.id)
+
+    def clear_capture(self):
+        button = self.capture_group.checkedButton()
+        if button:
+            self.capture_group.setExclusive(False)
+            button.setChecked(False)
+            self.capture_group.setExclusive(True)
+
+    def scan_started(self, paras):
+        """Called only by the normal user-initiated Quad-Scan action."""
+        if not self.round or (paras.quad_name, paras.flag_name) != (dual.SOURCE.element, dual.SCREEN):
+            return
+        if self.solved():
+            raise ValueError("Choose Next round before collecting new dual-state scans.")
+        w = self.workspace
+        if w.worker and w.worker.isRunning():
+            raise ValueError("Wait for the matching operation to finish before scanning.")
+        plane = next((p for p, button in self.capture_buttons.items() if button.isChecked()), None)
+        if not plane:
+            raise ValueError("Select A · Measure X or B · Measure Y in Matching → Combine X/Y before scanning.")
+        w.model.assert_unchanged(w.model.fingerprint)
+        paras.model_line = w.model.backend.line_name
+        paras.dual_state_id = self.round.id
+        paras.dual_scan_id = uuid4().hex
+        paras.dual_scan_plane = plane
+        paras.dual_state_quads = w.model.required_quads([dual.COMMON, dual.TARGET])
+
+    def prepare_capture(self, metadata):
+        """A failed or interrupted rescan must not leave the old fit selected."""
+        p = dual.scan_plane(metadata)
+        self.clear_capture()
+        self.inputs.pop(p, None)
+        self.manual[p].clear()
+        self.update_sources()
+        self.preview.setText(f"Waiting for a valid {p.upper()} scan and QT02 restoration.")
+
+    def scan_finished(self, metadata):
+        if not self.round or metadata.get("dual_state_id") != self.round.id:
+            return
+        w = self.workspace
+        if self.solved() or (w.worker and w.worker.isRunning()):
+            w.status.setText("Scan not imported. Load the archive after the matching operation.")
+            return
+        p = None
+        try:
+            p = dual.scan_plane(metadata)
+            self.set_source(p, metadata)
+            self.workspace.status.setText(f"Round {self.round.number} · {p.upper()} captured. Check both snapshots.")
+        except Exception as exc:
+            if p and not self.solved():
+                self.inputs.pop(p, None)
+                self.manual[p].clear()
+            self.update_sources()
+            self.preview.setText(f"Scan not imported · {exc}")
+            self.workspace.status.setText(self.preview.text())
+
+    def check_ready(self):
+        w = self.workspace
+        if not self.result or w.provenance.get("dual_state", {}).get("id") != self.round.id:
+            raise ValueError("Reconstruct this round in Combine X/Y first.")
+        names = w.model.required_quads([dual.START, dual.TARGET])
+        if (w.target.currentText() != dual.TARGET.element or w.target_edge.currentText() != "exit"
+                or [w.table.item(i, 1).text() for i in range(w.table.rowCount())
+                    if w.table.item(i, 0).checkState() == Qt.Checked] != names):
+            raise ValueError("Dual-state requires QT01–06 and the QT06 exit target.")
+        actual = w.overrides()
+        for q in names:
+            k = actual.get(q, {}).get("K1")
+            if k is None or not k1_close(k, self.result.overrides[q]["K1"]):
+                raise ValueError(f"{q} differs from the A snapshot. Recheck the dual-state measurements.")
+
+    def compare_previous(self):
+        w = self.workspace
+        if w.previous and w.result and w.previous.record_id == w.result.record_id and self.result:
+            w.result_tabs.setCurrentIndex(1)
+            w.compare_inputs()
 
     def load(self, p, method):
+        if self.solved():
+            self.preview.setText("Choose Next round before replacing measurements.")
+            return
         try:
             w = self.workspace
             if method in ("file", "snapshot"):
@@ -138,6 +341,8 @@ class CombineWorkspace(QScrollArea):
 
     def set_source(self, p, payload, supplement=False):
         w = self.workspace
+        if self.solved():
+            raise ValueError("Choose Next round before replacing measurements.")
         if supplement:
             source = supplement_snapshot(w.model, self.inputs[p], payload)
             for q, text in self.manual[p].items():
@@ -148,6 +353,9 @@ class CombineWorkspace(QScrollArea):
         else:
             source = import_plane(w.model, payload, p, w.context.profile.machine.id, w.context.control_backend.name)
             self.manual[p] = {}
+        if self.round:
+            dual.check_source(source, p, w.previous)
+            self.round.save_input(p, source)
         self.inputs[p] = source
         self.update_sources()
 
@@ -174,7 +382,7 @@ class CombineWorkspace(QScrollArea):
                     self.common.addItem(q, q)
             changed = differences(model, self.inputs)
             # A changed scan magnet alone tells us nothing about upstream optics.
-            choice = current
+            choice = dual.COMMON.element if self.round else current
             if not choice and changed and model.names.index(changed[0]) < end:
                 choice = changed[0]
             self.common.setCurrentIndex(max(0, self.common.findData(choice)))
@@ -188,6 +396,10 @@ class CombineWorkspace(QScrollArea):
         self.confirm.setText(f"Same beam at {common or 'common'} entrance and RF, snapshots verified")
         required = {p: model.required_quads([Point(common), m.point]) if common else []
                     for p, m in self.inputs.items()}
+        if self.round:
+            for p in self.inputs:
+                end = dual.TARGET if p == "x" else Point(dual.SCREEN)
+                required[p] = model.required_quads([dual.COMMON, end])
         names = set(differences(model, self.inputs)) if self.inputs else set()
         for path in required.values():
             names.update(path)
@@ -204,18 +416,24 @@ class CombineWorkspace(QScrollArea):
                 m = self.inputs.get(p)
                 value = m.overrides.get(q, {}).get("K1") if m else None
                 editable = value is None and m is not None and (q in required[p] or q in self.manual[p])
-                text = str(value) if value is not None else "—"
+                text = f"{float(value):.8g}" if value is not None else "—"
                 if editable:
                     text = self.manual[p].get(q, "")
                 item = QTableWidgetItem(q if col == 0 else text)
+                if value is not None:
+                    item.setToolTip(str(value))
+                    item.setData(Qt.UserRole, str(value))
                 if not editable:
                     item.setFlags(item.flags() & ~Qt.ItemIsEditable)
                 self.table.setItem(row, col, item)
             self.row_status(row)
         self.table.blockSignals(False)
+        self.table.setMaximumHeight(222 if self.round else 180)
+        self.table.setMinimumHeight(216 if self.round and names else 112)
 
     def row_status(self, row):
-        a, b = (self.table.item(row, col).text().strip() for col in (1, 2))
+        cells = [self.table.item(row, col) for col in (1, 2)]
+        a, b = (cell.data(Qt.UserRole) or cell.text().strip() for cell in cells)
         if not a or not b:
             text = "Missing"
         elif "—" in (a, b):
@@ -258,12 +476,26 @@ class CombineWorkspace(QScrollArea):
                     return
                 m.overrides.setdefault(q, {})["K1"] = manual[q] = value
             m.provenance["manual_k1"] = manual
+        if self.round:
+            try:
+                dual.check_pair(model, inputs, self.workspace.previous)
+            except ValueError as exc:
+                self.preview.setText(str(exc))
+                return
         self.preview.setText("Reconstructing…")
         self.workspace.run_task(
             lambda cancel: combine_measurements(model, inputs, common, output, confirmed=confirmed, cancelled=cancel),
             self.show_result, lambda failure: self.preview.setText(failure["message"]))
 
     def show_result(self, result):
+        if self.round:
+            try:
+                self.round.save_combined(result)
+                self.workspace.populate(result)
+            except Exception as exc:
+                self.invalidate()
+                self.preview.setText(str(exc))
+                return
         self.result = result
         lines = [combination_label(result.provenance["combination"]),
                  f"{result.point.element} {result.point.edge} · {result.energy_mev:.9g} MeV"]
@@ -273,6 +505,7 @@ class CombineWorkspace(QScrollArea):
         self.preview.setText("\n".join(lines))
         for button in (self.use, self.twiss, self.save):
             button.setEnabled(True)
+        self.update_round()
 
     def use_result(self, plane=None):
         try:

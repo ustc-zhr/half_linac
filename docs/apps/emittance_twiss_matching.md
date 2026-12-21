@@ -9,11 +9,13 @@
 3. 提供计算路径上所有四极铁的基线 K1。历史扫描通常只保存扫描段快照，缺少的位置保持空白。可以导入模型快照，或明确点击 Read current K1 snapshot 读取当前控制系统。允许在表格中手动补充值。请核对两平面、能量和快照对应同一运行状态。
 4. 在 Magnets & limits 勾选可调四极铁。QL07–QL12、QT01–QT06 便捷组选择全部六台，目标设为最后一台出口，测量位置保持不变。在 Measurement → Matching target 确认目标元件、入口／出口和 Target Twiss。选入口时，该磁铁自身不能参与匹配。
 5. 为每台可调磁铁填写 K1 下限、上限和最大绝对改变量。仅明确配置的 K1 设备限制可预填；扫描范围不作为设备范围。可选填 X/Y 最大 RMS 包络；空白表示未约束。
-6. Calculate suggestion。显示当前／设计／候选双平面 β、α、RMS 曲线和 K1 表。默认模型容差为两平面 `Bmag - 1 <= 0.01`，可修改。响应不足四个独立自由度或违反约束的结果不标为可用建议。
+6. 选择 **Step fraction**，点击 **Calculate suggestion**。默认 100% 沿用完整建议。也可选 50% 或 25%，按当前 K₁ 加上相应比例的建议变化量计算本步设置。程序用本步 K₁ 重新计算 β、α、RMS 包络和 Bmag。默认模型容差为两平面 `Bmag - 1 <= 0.01`，可修改。响应不足四个独立自由度或违反约束的结果不标为可用建议。
 7. Save JSON 保留完整诊断，Export K1 CSV 导出有效建议。可点击 Apply suggested K1 应用，或通过现有控制系统手动执行，保持能量按钮设置不变。
 8. 载入复测 JSON，或在左侧输入复测参数，填写**实际执行后的** K1 快照，核对状态一致，然后 Compare edited inputs。复测可以位于不同测量点，传输至目标的结果明确标为复测推算。修改左侧输入后，原建议变为过期，但仍可作为历史预测参与复测比较。
 
 JSON 自动保存到当前 machine/backend 的 `runtime/.../runs/matching_<timestamp>/matching.json`，包括测量、声明、快照、模型内容和指纹、限制、入射边界、设计／当前／候选曲线、求解诊断与复测。重新打开历史建议可查看，但需重新计算才能导出 K1。
+
+图表、CSV、Verify Tracking、Apply 和复测预测都使用同一组本步 K₁，手动执行时无需再乘步长。切换比例后必须重新计算。归档的 `request.step_fraction` 记录本轮比例，旧记录按 100% 读取。`diagnostics.full_solution_k1`、优化器迭代诊断和活动边界描述完整解，`magnets`、`candidate`、`after_bmag` 和可用性判定对应本步建议。
 
 ## HALF VM 粒子跟踪验证
 
@@ -66,7 +68,9 @@ JSON 自动保存到当前 machine/backend 的 `runtime/.../runs/matching_<times
 
 ## 不同光学下分别测量 X 和 Y
 
-以 HALF 的 QT02 扫描、PRF09 观测为例。A 为 QL27 正常时测到的 X，B 为 QL27 置零时测到的 Y。两次拟合的参考点均为 **QT02 入口**。以下操作只处理数据，不切换设备状态。
+按界面逐步操作请参阅 [Combine X/Y 使用说明](emit_measurement/combine_xy.md)，包含 QT02＋PRF09 双状态扫描、历史数据导入、下一轮复测和常见问题。
+
+以 HALF 的 QT02 扫描、PRF09 观测为例。A 为参考工作点测到的 X，B 为适合测量 Y 的工作点测到的 Y。两次拟合的参考点均为 **QT02 入口**。以下操作只处理数据，不切换设备状态。
 
 1. 在 Measurement 选择完整线路，进入 **Combine X/Y**。分别通过 **A · Load X** 和 **B · Load Y** 加载测量 JSON、当前四极扫描或多屏重建。手动输入时，在 Measurement 填写该平面的参考点、动能、β、α、几何 ε 和对应 K1，选择 **From Measurement form** 保存到该侧。可通过 **Use Result → Clear for manual input** 清空表单后填写另一侧，已保存的 A、B 独立保留。
 2. 选择共同入口 **QL27**，使所有发生变化的四极铁都在入口处或其下游。核对 A、B 两列的 QL27 和 QT01 实际 K1。旧归档缺值时，双击空格填写，或用 **K1 A… / K1 B…** 分别加载同期快照。程序不会借用另一组或设计值。共同入口上游存在已知 K1 差异时，需将入口移至更上游。
@@ -75,11 +79,28 @@ JSON 自动保存到当前 machine/backend 的 `runtime/.../runs/matching_<times
 
 该方法假设线性、横向解耦传输，依赖模型中的 RF 和能量变化。仅凭两次单平面测量无法验证共同入口束流稳定性。重建平面在匹配和复测界面会明确标记，不能作为独立双平面实测验收。可用 `python3 scripts/validate_matching_independent.py --case combined --output /tmp/half_combined` 复现两种输出光学的离线 Elegant 对照。
 
+### HALF 末端双状态迭代（QT02 → PRF09）
+
+适用于需要分开测量 X、Y 的情形。两次 QL27 的 K₁ 可以都非零或相同，B 取零只是一个示例。每轮使用两次独立扫描，重建 A 参考光学下的 QT02 入口，选用 QT01–QT06 匹配 QT06 出口。程序不自动切换 QL27，不自动开始扫描或执行建议。
+
+1. 进入 **Matching → Combine X/Y**，勾选 **Dual-state · QT02 / PRF09**。新匹配默认使用 Design 目标。核对完整线路、能量、目标、各磁铁上下限和单步变化限值。勾选本身不读取设备。
+2. 在参考工作点核实 QL27，选择 **Next scan → A · Measure X**，在 **Quad-Scan** 手动启动 QT02 / PRF09 扫描。程序在扫描前保存所选方向、QL27 及 QT01–QT06 的实际 K₁，扫描成功且 QT02 恢复写入完成时将有效 X 拟合填入 A。后续轮次 A 的 QL27 须与上轮 A 一致。
+3. 按现场规程选用适合测 Y 的 QL27 工作值，保持其他设置和入射束流稳定，选择 **B · Measure Y**，手动启动同一组扫描。每次启动后方向选择清空。重扫会先清空该侧，失败后需重测或明确重载归档。完成后按现场规程恢复并核实 A 工作点。普通模式及其他扫描组合沿用原有采集范围。
+4. 也可用 **A · Load X / B · Load Y** 导入原始扫描 JSON。带方向标记的归档须与所选侧一致，无标记的归档按导入入口确定方向。旧归档缺值时，用对应的 **K1 A… / K1 B…** 或双击空格补录同期数据。A 需要覆盖 QL27 至 QT06 出口，B 至少覆盖 QL27 至 PRF09。两侧都有记录的四极铁中仅允许 QL27 不同。不要用当前读数代替之前的快照。
+5. 核对两次测量时间、快照、RF 和 QL27 入口束流稳定性，勾选确认后点击 **Reconstruct X/Y**。结果自动填入 Matching，X 保留 A 实测，Y 从 B 回推到 QL27 入口并按 A 传回。选择 **Step fraction** 后点击 **Calculate suggestion**。先检查预测和设备约束，按现有权限与现场流程决定是否手动执行。
+6. 点击 **Next round** 清空两侧输入，按上述步骤在实际执行后的工作点重新测量并重建。先点 **Compare previous**，查看上一轮建议与本轮 A 快照的 K₁ 差值、出口 Bmag 及预测偏差，再决定是否计算下一轮。**Progress** 中选择历史轮次可查看该轮基线、建议及复测 K₁。空值表示没有复测数据。组合复测含模型重建，不能据此判定独立双平面验收通过。
+
+每轮保存在运行目录的 `dual_state_<会话>/round_<轮次>_<标识>/` 下。A、B 的输入分别为 `A_X.json`、`B_Y.json`，重建为 `combined.json`，建议与后续对比保存在该建议的 `matching.json` 中。同轮重算建议会另存带时间戳的文件。使用应用内执行功能时，`execution.json` 记录执行状态和已核对的写入回读值。复测快照与写入回读分别保留。重启后可用 **Load previous match…** 加载上次建议，再开启双状态模式继续。仅有一侧数据时可退出双状态模式，按下面的单平面继承流程核实入口条件。
+
+下图为两轮离线回放。左侧是第二轮扫描，右侧选中第一轮，可对照首轮建议与第二轮复测快照。图中 B 的 QL27 取零和 50% 步长均为回放示例。
+
+![双状态匹配的重建与复测记录](emit_measurement/dual_state_progress.png)
+
 ## 迭代匹配
 
 以 HALF 为例，第一轮用 QL13 扫描、PRF04 观测，得到 **QL13 入口** 的双平面 Twiss。选择 QL07–QL12 组匹配到 QL12 出口。第一轮后若仅 X 拟合有效，可按以下步骤继续。
 
-1. 选择 **Iterative match**。默认使用当前结果，也可用 **Load previous match…** 选择历史 `matching.json`。核对上轮编号与入口，检查继承的磁铁、限制、Design／Custom 目标和容差。新一轮的测量及 K1 输入会清空。
+1. 在当前结果上点击 **Next round** 进入 **Iterative match**，也可在该模式用 **Load previous match…** 选择历史 `matching.json`。核对上一轮编号、匹配入口、磁铁、限制、步长、Design／Custom 目标和容差。新一轮的测量及 K1 输入会清空。
 2. 通过 **Use Result** 或 **Load Measurement…** 导入新扫描或多屏测量。实测行标为 Measured，缺失行自动选择 Previous。手动输入时可逐行选择来源，至少一个平面必须提供本轮数据。若扫描提供自适应验证结果，迭代时跳过未通过验证的平面。两个平面均无效时需重新测量或手动输入。
 3. 核对 X 的测量位置和动能。X 将用本轮快照跨加速段反推到 QL07 入口。Y 行只读，显示上轮保存的 **QL07 入口** β、α、几何发射度，直接用于求解。只有能确认 QL07 入射束流保持稳定时，才勾选上游状态确认。若上游已变化，应重新建立双平面基线。
 4. 在 **Magnets & limits** 中补齐与本轮测量同时的实际 K1。即使上轮只执行了部分调节量，也要使用实际值。确认当前状态与测量相符时可显式点击 **Read current K1 snapshot**。点击 **Calculate suggestion**。求解仍以双平面等权优化，沿用原有约束和手动 Apply／Restore 机制。
@@ -88,7 +109,11 @@ JSON 自动保存到当前 machine/backend 的 `runtime/.../runs/matching_<times
 
 继承要求机器、控制后端、完整匹配线路、模型指纹和匹配入口一致。入口动能校验沿用相对或绝对 `1e-6` MeV 容差。支持更换测量位置及调整目标。切换来源、参考或测量会清除上游确认，修改输入会使建议过期。
 
-每轮单独保存。原始实测平面位于 `request.measurement.planes`，完整入口条件位于 `initial.planes`。当前记录有独立的 `record_id`，`request.previous` 仅保存上一轮入口摘要。`initial.sources` 按平面保留最近实测的记录、轮次、测量位置、时间和连续继承次数。测量时间未知时留空。可继续使用旧版双平面归档。
+**直线末端分开测量时**，若上一轮用 QL27 标称光学建立 QT01 入口，本轮仍在标称光学下只测得 X，可确认上游稳定后继承 Y。若本轮改变 QL27 测 Y，QT01 入口已改变，请重新用 Combine X/Y 将两次测量统一到所选光学。程序在单平面继承前检查两轮快照中已知的入口上游 K₁ 差异。没有记录的上游参数仍需人工核实。
+
+**Progress** 按同一目标位置和目标 Twiss 展示各轮步长、X/Y 来源及出口 Bmag 的当前估计 → 本步预测。Measured、Reconstructed、From R1 分别表示本轮测量、换算重建和沿用第 1 轮入口。各平面仅与最近一次该平面有实测输入的轮次比较，负值表示更接近目标。目标改变后重新显示趋势。当前估计已达容差或平面恶化时提示暂停复核。重建或继承时提示补充验证。提示不触发写入，不会自动进入下一轮。[小步迭代研究](../analysis/half_matching_steps.md)中的 1.04 暂停阈值未设为应用默认值。
+
+每轮单独保存。原始输入位于 `request.measurement.planes`，完整入口条件位于 `initial.planes`。当前记录有独立的 `record_id`，`request.previous` 保存上轮入口、已知 K₁ 和各轮进度摘要。历史 K₁ 只供一致性检查，不补入本轮快照。`initial.sources` 按平面保留来源、轮次、测量位置、时间和连续继承次数。测量时间未知时留空。组合复测即使两平面估计都在容差内，`both_within_tolerance` 也为假，需独立复核。
 
 ## 目标 Twiss
 

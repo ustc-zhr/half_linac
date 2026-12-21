@@ -40,6 +40,7 @@ profile 时看平台与机器，需要 app 细节时进入应用目录，历史�
 - [apps/DISPERSION_CORRECTION.md](apps/DISPERSION_CORRECTION.md): 色散校正应用运行边界和 commissioning 信息
 - [apps/ENERGY_TUNING_PIPELINE.md](apps/ENERGY_TUNING_PIPELINE.md): Energy Spectrum 与 RF 能量自适应扫描的测量层、亮度寻峰和中心锁定
 - [apps/dispersion_correction/](apps/dispersion_correction/): 色散校正的配置、写入路径、能量约定和技术路线细节
+- [Combine X/Y 使用说明](apps/emit_measurement/combine_xy.md) 用 QT02＋PRF09 分别测量 X、Y，重建正常工作点的 Twiss 并进行多轮匹配
 - [apps/emit_measurement/tupost059.pdf](apps/emit_measurement/tupost059.pdf): 发射度测量参考资料
 
 ## 维护清单

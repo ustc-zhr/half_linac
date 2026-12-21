@@ -54,7 +54,7 @@ class AnalyticModel:
 
     def profile(self, start, target, initial, energy, overrides):
         self.inputs.append(deepcopy(initial))
-        values = [overrides[q]["K1"] for q in self.names[:4]]
+        values = [overrides[q]["K1"] for q in self.required_quads([start, target])]
         if self.rank_deficient: values[3] = 0
         return {p: [self.row(2 * math.exp(values[i] + 0.2), values[i+1] + 0.15)]
                 for p, i in (("x", 0), ("y", 2))}
@@ -71,6 +71,56 @@ def fixture():
 
 
 class MatchingTests(unittest.TestCase):
+    def test_fraction_recomputes_optics_limits_and_export(self):
+        model, request = fixture()
+        request.measurement.overrides["Q1"]["K1"] = .2
+        full = solve_matching(model, request)
+        for fraction in (.25, .5):
+            part = solve_matching(model, replace(request, step_fraction=fraction))
+            self.assertEqual(part.status, "model_improved")
+            self.assertEqual(part.diagnostics["evaluations"], full.diagnostics["evaluations"])
+            for q, values in part.magnets.items():
+                self.assertAlmostEqual(values["change"], fraction * full.magnets[q]["change"])
+                self.assertEqual(part.diagnostics["full_solution_k1"][q], full.magnets[q]["suggested"])
+            expected = 2 * math.exp(part.magnets["Q1"]["suggested"] + .2)
+            self.assertAlmostEqual(part.candidate["x"][0]["beta"], expected)
+            alpha = part.magnets["Q2"]["suggested"] + .15
+            self.assertAlmostEqual(part.diagnostics["after_bmag"]["x"],
+                                   mismatch(TwissTarget(expected, alpha), TwissTarget(2, 0)))
+            with tempfile.TemporaryDirectory() as d:
+                path = Path(d) / "result.json"
+                save_result(path, part)
+                loaded, _ = load_result(path)
+                self.assertEqual(loaded.request["step_fraction"], fraction)
+                export_csv(path.with_suffix(".csv"), loaded)
+                first = path.with_suffix(".csv").read_text().splitlines()[1].split(",")
+                self.assertAlmostEqual(float(first[2]), part.magnets["Q1"]["suggested"])
+        request.envelope_m["x"] = .0015
+        self.assertEqual(solve_matching(model, request).status, "model_target_met")
+        limited = solve_matching(model, replace(request, step_fraction=.5))
+        self.assertIn("x: RMS envelope constraint", limited.diagnostics["violations"])
+        self.assertEqual(limited.status, "no_usable_suggestion")
+        for fraction in (0., .1, 1.1, math.nan):
+            with self.assertRaisesRegex(ValueError, "fraction"):
+                solve_matching(model, replace(request, step_fraction=fraction))
+
+    def test_partial_round_rejects_known_upstream_change(self):
+        model, request = fixture()
+        model.names = ["QL27", *model.names]
+        request.measurement.overrides["QL27"] = {"K1": -.58}
+        first = solve_matching(model, request)
+        request.previous = IterationReference.from_result(first)
+        request.measurement.planes.pop("y")
+        request.upstream_confirmed = True
+        request.measurement.overrides.pop("QL27")
+        second = solve_matching(model, request)
+        request.previous = IterationReference.from_result(second)
+        self.assertEqual(len(request.previous.progress), 2)
+        self.assertNotIn("QL27", second.request["measurement"]["overrides"])
+        request.measurement.overrides["QL27"] = {"K1": 0.}
+        with self.assertRaisesRegex(ValueError, "QL27.*Combine X/Y"):
+            solve_matching(model, request)
+
     def test_partial_scan_and_multi_screen_are_opt_in(self):
         item = {"status": "valid", "beta": 2, "alpha": -1, "emittance": 1}
         payload = {"machine_id": "half", "backend": "vm", "quad": "Q1", "energy_mev": 100,
@@ -199,6 +249,25 @@ class MatchingTests(unittest.TestCase):
         self.assertFalse(comparison["both_within_tolerance"])
         shot.planes["y"] = Twiss(5, 1, 2e-6)
         self.assertTrue(compare_measurement(model, result, shot)["both_within_tolerance"])
+
+    def test_combined_remeasurement_is_not_dual_plane_verification(self):
+        model, request = fixture()
+        result = solve_matching(model, request)
+        shot = deepcopy(request.measurement)
+        original = asdict(shot)
+        shot.provenance["combination"] = dict(
+            output="x", inputs={p: original for p in "xy"}, confirmed=True,
+            fingerprint=model.fingerprint, common=original["point"], output_planes=original["planes"])
+        comparison = compare_measurement(model, result, shot)
+        self.assertEqual(comparison["kind"], "combined_transport")
+        self.assertTrue(all(v["within_tolerance"] for v in comparison["planes"].values()))
+        self.assertFalse(comparison["both_within_tolerance"])
+        combined = solve_matching(model, replace(request, measurement=shot))
+        request.previous = IterationReference.from_result(combined)
+        request.measurement.planes.pop("y")
+        request.upstream_confirmed = True
+        partial = solve_matching(model, request)
+        self.assertEqual(partial.plane_sources["y"]["origin_source"], "reconstructed")
 
     def test_custom_targets_drive_solver_and_archived_remeasurement(self):
         model, request = fixture()

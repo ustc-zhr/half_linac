@@ -300,6 +300,106 @@ class WorkspaceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Recalculate"):
             w.measurement()
 
+    def dual_scan(self, plane, stamp, current=.5, ql27=None):
+        w = self.workspace
+        values = {q: current for q in w.presets.currentData()}
+        values["QL27"] = ql27 if ql27 is not None else {"x": -.58, "y": -.21}[plane]
+        return dict(machine_id="half", backend="vm", quad="QT02", flag="PRF09", energy_mev=2200,
+                    created_at=stamp, dual_state_id=w.combine.round.id, dual_scan_plane=plane,
+                    fit_summary={plane+"plane": dict(status="valid", beta=3, alpha=1, emittance=.01)},
+                    model_snapshot={"fields": [dict(element_id=q, field_name="K1", value=v)
+                                               for q, v in values.items()]})
+
+    def test_dual_state_next_round_and_recheck(self):
+        w = self.workspace
+        c = w.combine
+        with tempfile.TemporaryDirectory() as runs, \
+             patch.object(w.model, "transport", side_effect=lambda m, target: (m.planes, m.energy_mev)), \
+             patch.object(w, "run_task", side_effect=lambda op, done, fail=None: done(op(lambda: False))):
+            w.execution_runs = Path(runs)
+            c.dual.click()
+            first = c.round
+            stale = self.dual_scan("x", "first-x")
+            for p in "xy":
+                c.scan_finished(self.dual_scan(p, "first-"+p))
+            self.assertTrue((first.folder/"A_X.json").exists())
+            self.assertTrue((first.folder/"B_Y.json").exists())
+            c.confirm.click()
+            c.calculate.click()
+            c.check_ready()
+            self.assertEqual(w.measurement().overrides["QL27"]["K1"], -.58)
+            self.assertTrue((first.folder/"combined.json").exists())
+            result = self.first_match()
+            result.start = asdict(Point("QT01"))
+            result.request.update(measurement=asdict(w.measurement()), target=asdict(Point("QT06", "exit")))
+            result.initial["energy_mev"] = 2200
+            w.show_result(result)
+            self.assertEqual(w.archive_path, first.folder/"matching.json")
+            self.assertFalse(c.confirm.isEnabled())
+            record = dict(status="applied", record_id=result.record_id, verified_k1={"QT01": .8})
+            w.execution_finished(record)
+            self.assertEqual(json.loads((first.folder/"execution.json").read_text()), record)
+            c.next.click()
+            self.assertEqual(c.round.number, 2)
+            self.assertEqual(c.round.session, first.session)
+            self.assertFalse(c.confirm.isChecked())
+            c.scan_finished(stale)
+            self.assertFalse(c.inputs)
+            with self.assertRaisesRegex(ValueError, "previous measurement"):
+                c.set_source("x", stale)
+            with self.assertRaisesRegex(ValueError, "Reference QL27 changed"):
+                c.set_source("x", self.dual_scan("x", "changed", current=.8, ql27=0.))
+            for p in "xy":
+                c.scan_finished(self.dual_scan(p, "second-"+p, current=.8))
+            c.confirm.click()
+            c.calculate.click()
+            c.compare.click()
+            self.assertFalse(w.comparison["both_within_tolerance"])
+            self.assertEqual(w.previous.progress[-1]["recheck_kind"], "combined_transport")
+            self.assertEqual(w.progress.settings.item(0, 3).text(), "0.8")
+            self.assertEqual(load_result(w.archive_path)[1]["executed_k1"]["QT01"], .8)
+
+    def test_dual_state_legacy_archives_use_selected_side_regardless_of_ql27(self):
+        w = self.workspace
+        c = w.combine
+        with tempfile.TemporaryDirectory() as runs:
+            w.execution_runs = Path(runs)
+            c.dual.click()
+            for x, y in ((0., -.21), (-.58, 0.), (-.58, -.58)):
+                for p, k in (("x", x), ("y", y)):
+                    scan = self.dual_scan(p, p, ql27=k)
+                    del scan["dual_scan_plane"]
+                    c.set_source(p, scan)
+                    self.assertEqual(c.inputs[p].overrides["QL27"]["K1"], k)
+                self.assertEqual(c.table.item(0, 3).text(), "Same" if x == y else "Different")
+
+    def test_dual_state_rejects_wrong_plane_failed_restore_and_inconsistent_k1(self):
+        w = self.workspace
+        c = w.combine
+        with tempfile.TemporaryDirectory() as runs, patch.object(w, "run_task") as run:
+            w.execution_runs = Path(runs)
+            c.dual.click()
+            a = self.dual_scan("x", "a")
+            with self.assertRaisesRegex(ValueError, "Scan plane"):
+                c.set_source("x", dict(a, dual_scan_plane="y"))
+            with self.assertRaisesRegex(ValueError, "QT02 / PRF09"):
+                c.set_source("x", dict(a, flag="PRF08"))
+            with self.assertRaisesRegex(ValueError, "QT02 scan start"):
+                c.set_source("x", dict(a, restore={"requested_k1": .7}))
+            c.scan_finished(a)
+            c.scan_finished(dict(a, restore={"write_completed": False}))
+            self.assertNotIn("x", c.inputs)
+            c.scan_finished(a)
+            c.scan_finished(self.dual_scan("y", "b", current=.51))
+            c.confirm.click()
+            c.calculate.click()
+            self.assertIn("only QL27", c.preview.text())
+            c.set_source("y", dict(self.dual_scan("y", "b"), dual_state_id="older"))
+            c.confirm.click()
+            c.calculate.click()
+            self.assertIn("different dual-state rounds", c.preview.text())
+            run.assert_not_called()
+
     def test_combination_manual_source_can_use_one_plane(self):
         w = self.workspace
         w.source.setCurrentText("QT02")
@@ -357,9 +457,11 @@ class WorkspaceTests(unittest.TestCase):
             self.assertIn("upstream", str(error.call_args.args[0]))
             run.assert_not_called()
             w.upstream_confirmed.setChecked(True)
+            w.step_fraction.setCurrentText("25%")
             w.calculate_match()
             run.assert_called_once()
         request = w.active_matching_request
+        self.assertEqual(request.step_fraction, .25)
         self.assertTrue(request.upstream_confirmed)
         self.assertEqual(request.previous, w.previous)
         self.assertEqual(len(request.magnets), 6)
@@ -405,6 +507,10 @@ class WorkspaceTests(unittest.TestCase):
             with patch.object(w, "archive"):
                 w.show_result(second)
             self.assertIn("Y inherited from round 1", w.input_summary.text())
+            self.assertEqual(w.progress.table.rowCount(), 2)
+            self.assertEqual(w.progress.table.item(1, 4).text(), "From R1")
+            self.assertIn("Y —", w.progress.change.text())
+            self.assertIn("Verify both", w.progress.hint.text())
             self.assertIn("Bmag 1.05", w.consistency_label.text())
             self.assertTrue(w.apply_button.isEnabled())
             w.next_round.click()
@@ -414,10 +520,51 @@ class WorkspaceTests(unittest.TestCase):
             with patch("PyQt5.QtWidgets.QFileDialog.getOpenFileName", return_value=(str(path), "")):
                 w.open_archive()
             self.assertEqual(w.previous.round_number, 2)
+            self.assertEqual(w.progress.table.rowCount(), 2)
             self.assertEqual(w.previous.sources["y"]["record_id"], first.record_id)
             self.assertFalse(w.overrides())
             self.assertTrue(w.stale)
             self.assertEqual(w.custom_target(), first.target_twiss)
+
+    def test_step_selection_and_next_round_from_new_match(self):
+        w = self.workspace
+        result = self.first_match()
+        self.assertEqual(w.step_fraction.currentData(), 1.)
+        result.request["step_fraction"] = .5
+        w.step_fraction.setCurrentText("50%")
+        with patch.object(w, "archive"):
+            w.show_result(result)
+        self.assertFalse(w.next_round.isHidden())
+        self.assertIn("50%", w.apply_button.text())
+        self.assertEqual(w.progress.table.item(0, 1).text(), "50%")
+        w.step_fraction.setCurrentText("25%")
+        self.assertTrue(w.stale)
+        self.assertFalse(w.verify_button.isEnabled())
+        self.assertFalse(w.apply_button.isEnabled())
+        w.next_round.click()
+        self.assertTrue(w.iterative)
+        self.assertEqual(w.step_fraction.currentData(), .5)
+        self.assertFalse(w.overrides())
+        self.assertEqual(w.previous.record_id, result.record_id)
+        self.assertTrue(w.next_round.isHidden())
+
+    def test_progress_pause_and_new_target(self):
+        first = self.first_match()
+        panel = self.workspace.progress
+        from half_linac.src.apps.emit_measure.matching import IterationReference
+        second = deepcopy(first)
+        second.request["previous"] = asdict(IterationReference.from_result(first))
+        second.diagnostics["before_bmag"] = dict(x=1.2, y=2.1)
+        panel.display(second)
+        self.assertIn("worsened", panel.hint.text())
+        self.assertIn("X -0.800000 vs R1", panel.change.text())
+        second.request["target_twiss"]["x"]["beta"] += 2.
+        panel.display(second)
+        self.assertEqual(panel.table.rowCount(), 1)
+        self.assertNotIn("vs R1", panel.change.text())
+        second.diagnostics["before_bmag"] = dict(x=1.001, y=1.002)
+        panel.display(second)
+        self.assertIn("within tolerance", panel.hint.text())
 
     def test_failed_scan_cannot_reuse_the_outgoing_round(self):
         w = self.workspace
@@ -552,6 +699,29 @@ class WorkspaceTests(unittest.TestCase):
         ))
         w.stale = False; w.energy.setText("115")
         self.assertTrue(w.stale)
+
+    def test_scan_import_uses_same_route_archived_vm_k1_without_pvs(self):
+        w = self.workspace
+        local = dict(element_id="QT02", field_name="K1", value=1.25)
+        upstream = dict(element_id="QT01", field_name="K1", value=-1.32)
+        full = dict(machine_id="half", control_backend="vm", line=w.line.currentData(),
+                    fingerprint=w.model.fingerprint, fields=[local, upstream])
+        payload = dict(quad="QT02", energy_mev=2200, machine_id="half", backend="vm",
+                       fit_summary={p+"plane": dict(status="valid", beta=7., alpha=.5,
+                                                  emittance=.01) for p in "xy"},
+                       model_snapshot=dict(fields=[local]), full_line_snapshot=full)
+        w.import_inputs(payload)
+        self.assertEqual(w.overrides()["QT01"]["K1"], -1.32)
+        self.assertEqual(w.overrides()["QT02"]["K1"], 1.25)
+        self.assertIn("archived K1", w.status.text())
+        for changes in (dict(line="another"), dict(fingerprint=None), dict(capture_warning="local only")):
+            w.import_inputs(dict(payload, full_line_snapshot=dict(full, **changes)))
+            self.assertNotIn("K1", w.overrides().get("QT01", {}))
+        for changes in (dict(fingerprint="different"), dict(machine_id="irfel"),
+                        dict(control_backend="real"), dict(fields=[dict(local, value=2.)]),
+                        dict(fields=[dict(upstream, model_unit="A")]), dict(source="design")):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                w.import_inputs(dict(payload, full_line_snapshot=dict(full, **changes)))
 
     def test_snapshot_identity_rejected_without_reading_pvs(self):
         w = self.workspace

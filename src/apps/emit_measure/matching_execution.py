@@ -75,7 +75,8 @@ class K1Execution:
                     raise ValueError(f"{name}: K1 changed during application; stopped")
                 record["attempted"].append(name)
                 self.persist(record)
-                self.write_verified(target["pv"], target["suggested"])
+                readback = self.write_verified(target["pv"], target["suggested"])
+                record.setdefault("verified_k1", {})[name] = readback
                 record["verified"].append(name)
                 self.persist(record)
             record["status"] = "applied"

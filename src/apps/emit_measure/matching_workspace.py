@@ -24,14 +24,15 @@ from .matching import (Point, Twiss, TwissTarget, MeasurementBaseline, MagnetLim
                        IterationReference, check_combination,
                        solve_matching, compare_measurement, save_result, save_failure, load_result, export_csv)
 from .matching_model import ElegantMatchingModel
+from .matching_progress import MatchingProgress
 from .matching_tracking import optimize_tracking, verify_tracking
 from .matching_blackbox_panel import BlackBoxPanel
 from . import matching_prfd as prfd
 from .algorithms.matching_blackbox import SearchOptions
 from .matching_tracking_panel import TrackingPanel
-from .matching_import import NoValidMeasurement, import_measurement, measurement_from_dict
+from .matching_import import NoValidMeasurement, measurement_from_dict
 from .matching_execution import K1Execution, save_execution
-from .matching_combine import combination_label
+from .matching_combine import combination_label, import_scan_baseline
 from .matching_combine_workspace import CombineWorkspace
 
 
@@ -82,7 +83,7 @@ class MatchingWorkspace(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(10, 8, 10, 10)
         layout.setSpacing(8)
-        self.status = QLabel("Load a dual-plane measurement to prepare matching.")
+        self.status = QLabel("Load both planes or use Combine X/Y for separate measurements.")
         self.status.setObjectName("twissStatus")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -121,7 +122,7 @@ class MatchingWorkspace(QWidget):
         self.next_round = QPushButton("Next round")
         self.next_round.setProperty("compact", "true")
         self.next_round.setToolTip("Use this result as the previous match and clear measurement and K1 inputs.")
-        self.next_round.clicked.connect(self.begin_iteration)
+        self.next_round.clicked.connect(self.start_next_round)
         previous_row.addWidget(self.next_round)
         measurement_card.addLayout(previous_row)
         measurement_actions = QHBoxLayout()
@@ -347,6 +348,8 @@ class MatchingWorkspace(QWidget):
             for spin in (self.blackbox_panel.radius, self.blackbox_panel.margin, self.blackbox_panel.budget):
                 spin.valueChanged.connect(self.vm_options_changed)
             self.result_tabs.addTab(self.blackbox_panel, "Black box")
+        self.progress = MatchingProgress()
+        self.result_tabs.addTab(self.progress, "Progress")
         for tabs in (self.input_tabs, self.result_tabs):
             tabs.setElideMode(Qt.ElideNone)
             tabs.setUsesScrollButtons(True)
@@ -357,6 +360,9 @@ class MatchingWorkspace(QWidget):
         self.input_summary.setWordWrap(True)
         self.input_summary.hide()
         execution_card.addWidget(self.input_summary)
+        self.step_summary = QLabel()
+        self.step_summary.setWordWrap(True)
+        execution_card.addWidget(self.step_summary)
         self.consistency_button = QPushButton("Entrance consistency")
         self.consistency_button.setCheckable(True)
         self.consistency_button.hide()
@@ -392,7 +398,17 @@ class MatchingWorkspace(QWidget):
         self.cancel = QPushButton("Cancel calculation")
         self.cancel.setProperty("role", "danger")
         self.cancel.clicked.connect(self.stop); self.cancel.setEnabled(False)
-        actions = QHBoxLayout(); actions.addStretch(); actions.addWidget(self.calculate)
+        actions = QHBoxLayout()
+        self.step_fraction = QComboBox()
+        for fraction in (1., .5, .25):
+            self.step_fraction.addItem(f"{fraction:.0%}", fraction)
+        self.step_fraction.setToolTip("Fraction of each optimized ΔK1. Recalculate to update optics and K1.")
+        self.step_fraction.currentIndexChanged.connect(self.invalidate)
+        actions.addStretch()
+        self.step_label = QLabel("Step fraction")
+        actions.addWidget(self.step_label)
+        actions.addWidget(self.step_fraction)
+        actions.addWidget(self.calculate)
         if self.tracking_panel:
             self.verify_button = QPushButton("Verify Tracking")
             self.verify_button.setToolTip("Replay the matching snapshot and suggestion with HALF VM particles. No PV access.")
@@ -745,9 +761,17 @@ class MatchingWorkspace(QWidget):
             self.begin_iteration()
         else:
             self.previous = None
+            if self.combine.round:
+                self.combine.reset()
             for combo in self.plane_sources.values():
                 combo.setCurrentIndex(0)
             self.sources_changed()
+
+    def start_next_round(self):
+        if self.iterative:
+            self.begin_iteration()
+        else:
+            self.match_mode.setCurrentIndex(1)
 
     def begin_iteration(self, *, restore=True):
         """Use the displayed result as parent, without reusing its measurement or K1."""
@@ -759,7 +783,7 @@ class MatchingWorkspace(QWidget):
             if self.result is None:
                 self.status.setText("Load a previous match to begin an iteration.")
                 return
-            ref = IterationReference.from_result(self.result)
+            ref = IterationReference.from_result(self.result, self.comparison)
             if (ref.machine, ref.backend, ref.line) != (
                     self.context.profile.machine.id, self.context.control_backend.name, self.line.currentData()):
                 raise ValueError("Previous match machine/backend/line differs from this workspace")
@@ -777,6 +801,9 @@ class MatchingWorkspace(QWidget):
         finally:
             self.updating = False
             self.update_iteration_controls()
+        if self.previous and self.combine.round:
+            self.combine.begin_round()
+            self.input_tabs.setCurrentWidget(self.combine)
 
     def update_iteration_controls(self):
         ref = self.previous
@@ -784,11 +811,15 @@ class MatchingWorkspace(QWidget):
         for widget in (self.load_previous, self.previous_label, self.source_heading,
                        self.reference_label, *self.plane_sources.values()):
             widget.setVisible(self.iterative)
-        self.next_round.setVisible(bool(self.iterative and self.result and
+        self.next_round.setVisible(bool(self.result and
                                         (not ref or ref.record_id != self.result.record_id)))
-        self.previous_label.setText(
-            f"Previous · Round {ref.round_number} · {ref.start.element} entrance"
-            if ref else "No previous match selected")
+        if not self.iterative and self.result:
+            self.previous_label.show()
+            self.previous_label.setText(f"Round {self.result.round_number} · {self.result.start['element']} entrance")
+        else:
+            self.previous_label.setText(
+                f"Previous · Round {ref.round_number} · {ref.start.element} entrance"
+                if ref else "No previous match selected")
         self.previous_label.setToolTip(ref.record_id if ref else "")
         descriptions = []
         inherited = False
@@ -799,8 +830,10 @@ class MatchingWorkspace(QWidget):
             if ref and combo.currentIndex() == 1:
                 inherited = True
                 origin = ref.sources[p]
+                kind = origin.get("origin_source", origin["source"])
+                detail = "reconstructed, " if kind == "reconstructed" else ""
                 descriptions.append(f"{p.upper()} · {ref.start.element} entrance · inherited from "
-                                    f"round {origin['round_number']} ({origin['measured_at'] or 'time unknown'})")
+                                    f"round {origin['round_number']} ({detail}{origin['measured_at'] or 'time unknown'})")
             else:
                 descriptions.append(f"{p.upper()} · {self.source.currentText()} {self.source_edge.currentText()} · "
                                     + combo.itemText(0).lower())
@@ -914,17 +947,21 @@ class MatchingWorkspace(QWidget):
             self.table.item(r, 2).setText("" if k1 is None else str(k1))
         self.updating = False
         self.sources_changed()
-        self.status.setText("Measurement loaded. Read current K1 snapshot if required K1 values are missing.")
         if self.provenance.get("combination"):
             self.status.setText(combination_label(self.provenance["combination"]) +
                                 ". Verify the selected optics before matching. No K1 changed.")
+        elif self.provenance.get("k1_supplements"):
+            self.status.setText("Measurement and archived K1 snapshot loaded. Verify the selected optics.")
+        else:
+            self.status.setText("Measurement loaded. Supply any missing K1 from the same measurement state.")
 
     def import_inputs(self, payload, *, comparison=False):
         if (self.iterative or comparison) and payload.get("schema") == "emit_matching_v1":
             raise ValueError("Load matching archives as previous matches. Supply a new scan or measurement here.")
         try:
-            measurement = import_measurement(payload, line=self.line.currentData(),
-                                             allow_partial=self.iterative or comparison)
+            if self.model is None:
+                raise ValueError("Select a model line before importing a measurement")
+            measurement = import_scan_baseline(self.model, payload, allow_partial=self.iterative or comparison)
         except NoValidMeasurement:
             # Do not leave a preceding scan in the form as apparent new feedback.
             self.updating = True
@@ -1000,6 +1037,7 @@ class MatchingWorkspace(QWidget):
         if self.worker and self.worker.isRunning():
             self.error("A matching operation is already running"); return
         self.input_panel.setEnabled(False)
+        self.step_fraction.setEnabled(False)
         self.apply_button.setEnabled(False)
         self.restore_button.setEnabled(False)
         self.calculate.setEnabled(False)
@@ -1028,6 +1066,7 @@ class MatchingWorkspace(QWidget):
         self.vm_paused.clear()
         self.cancel.setEnabled(False)
         self.input_panel.setEnabled(True)
+        self.step_fraction.setEnabled(True)
         self.calculate.setEnabled(self.model is not None)
         for button in self.operation_buttons: button.setEnabled(True)
         if self.active_execution_record is not None and self.worker.isInterruptionRequested():
@@ -1088,6 +1127,8 @@ class MatchingWorkspace(QWidget):
 
     def calculate_match(self):
         try:
+            if self.combine.round:
+                self.combine.check_ready()
             if self.iterative and not self.previous:
                 raise ValueError("Select a compatible previous match before iterating.")
             if self.iterative and any(c.currentIndex() == 1 for c in self.plane_sources.values()):
@@ -1117,6 +1158,7 @@ class MatchingWorkspace(QWidget):
                 target_twiss=targets,
                 previous=self.previous if self.iterative else None,
                 upstream_confirmed=self.upstream_confirmed.isChecked(),
+                step_fraction=self.step_fraction.currentData(),
             )
             self.model.assert_unchanged(self.model.fingerprint)
             self.active_matching_request = request
@@ -1149,6 +1191,9 @@ class MatchingWorkspace(QWidget):
             self.fill_target(result.target_twiss)
         self.comparison_label.setText("Not yet remeasured")
         self.draw_result()
+        self.combine.update_round()
+        if self.combine.solved():
+            self.result_tabs.setCurrentIndex(0)
         self.update_execution_buttons()
         self.archive()
         self.active_matching_request = None
@@ -1200,8 +1245,9 @@ class MatchingWorkspace(QWidget):
         for p, source in result.plane_sources.items():
             label = p.upper()
             if source["source"] == "previous":
+                detail = "reconstructed, " if source.get("origin_source") == "reconstructed" else ""
                 names.append(f"{label} inherited from round {source['round_number']} "
-                             f"({source['measured_at'] or 'time unknown'})")
+                             f"({detail}{source['measured_at'] or 'time unknown'})")
             else:
                 names.append(f"{label} {source['source']}")
             bmag = result.diagnostics["entrance_bmag"][p]
@@ -1220,6 +1266,10 @@ class MatchingWorkspace(QWidget):
 
     def draw_result(self):
         result = self.result
+        fraction = result.request.get("step_fraction", 1.)
+        advice = self.progress.display(result, self.comparison)
+        self.step_summary.setText(f"Step {fraction:.0%} · {advice}")
+        self.apply_button.setText(f"Apply suggested K1 ({fraction:.0%})")
         custom = result.request.get("target_twiss") is not None
         targets = result.target_twiss
         labels = {"model_target_met": "Model target met", "model_improved": "Model improved; target not met",
@@ -1232,7 +1282,7 @@ class MatchingWorkspace(QWidget):
             if bound
         ]
         self.status.setText(self.show_entrance(result) +
-            f"{labels[result.status]} · {'Custom' if custom else 'Design'} target · Bmag X/Y: "
+            f"Step {fraction:.0%} · {labels[result.status]} · {'Custom' if custom else 'Design'} target · Bmag X/Y: "
             f"{diagnostics['after_bmag']['x']:.5g} / {diagnostics['after_bmag']['y']:.5g} · "
             f"response rank {diagnostics['rank']}/4\n"
             f"Diagnosis: {diagnostics.get('outcome_reason', 'legacy_result')} · "
@@ -1277,7 +1327,12 @@ class MatchingWorkspace(QWidget):
             paths = resolve_app_runtime_paths(Path(__file__).resolve().parent, self.context)
             if not getattr(self, "archive_path", None):
                 stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-                self.archive_path = paths["runs_dir"] / ("matching_" + stamp) / "matching.json"
+                if self.combine.solved():
+                    self.archive_path = self.combine.round.folder / "matching.json"
+                    if self.archive_path.exists():
+                        self.archive_path = self.archive_path.with_name(f"matching_{stamp}.json")
+                else:
+                    self.archive_path = paths["runs_dir"] / ("matching_" + stamp) / "matching.json"
             save_result(self.archive_path, self.result, self.comparison)
         except Exception as exc: self.status.setText("Result available; archive failed: " + str(exc))
 
@@ -1334,7 +1389,7 @@ class MatchingWorkspace(QWidget):
 
     def update_vm_layout(self):
         measuring = self.blackbox_panel.prfd and self.result_tabs.currentWidget() is self.blackbox_panel
-        for widget in (self.calculate, self.verify_button, self.snapshot_button):
+        for widget in (self.step_label, self.step_fraction, self.calculate, self.verify_button, self.snapshot_button):
             widget.setVisible(not measuring)
 
     def switch_feedback(self):
@@ -1618,6 +1673,8 @@ class MatchingWorkspace(QWidget):
                 expected[pv] = measurement["overrides"][name]["K1"]
             record = {"schema": "matching_k1_execution_v1", "execution_id": uuid.uuid4().hex,
                       "machine": self.context.profile.machine.id, "backend": self.context.control_backend.name,
+                      "record_id": self.result.record_id,
+                      "step_fraction": self.result.request.get("step_fraction", 1.),
                       "suggestion_created_at": self.result.created_at,
                       "model_fingerprint": self.result.model["fingerprint"],
                       "measurement_energy_mev": measurement["energy_mev"]}
@@ -1658,6 +1715,11 @@ class MatchingWorkspace(QWidget):
             message = "Preflight failed; no K1 writes were attempted."
         if record.get("errors"):
             message += "\n" + "\n".join(record["errors"])
+        if self.combine.solved() and record.get("record_id") == self.result.record_id:
+            try:
+                self.combine.round.save("execution.json", record)
+            except OSError as exc:
+                message += f"\nRound copy failed · {exc}"
         self.execution_label.setText(message)
         self.status.setText(message)
         self.update_execution_buttons()
@@ -1685,6 +1747,7 @@ class MatchingWorkspace(QWidget):
         self.target_mode.setCurrentText("Custom" if result.request.get("target_twiss") is not None else "Design")
         self.fill_target(result.target_twiss)
         self.tolerance.setText(str(result.request["tolerance"]))
+        self.step_fraction.setCurrentIndex(self.step_fraction.findData(result.request.get("step_fraction", 1.)))
         for p, value in result.request["envelope_m"].items():
             self.envelopes[p].setText("" if value is None else str(value * 1e3))
         for r in range(self.table.rowCount()):
@@ -1706,6 +1769,8 @@ class MatchingWorkspace(QWidget):
             line_index = self.line.findData(measurement.line)
             if line_index < 0: raise ValueError("Archive line is unavailable")
             self.invalidate()
+            if self.combine.round:
+                self.combine.reset()
             self.line.setCurrentIndex(line_index)
             # Iterative archives are history and can seed a fresh round. Never
             # re-import their inherited plane or K1 settings as new measurements.
@@ -1748,6 +1813,8 @@ class MatchingWorkspace(QWidget):
     def compare_inputs(self):
         try:
             if not self.result: raise ValueError("Load or calculate a matching result first")
+            if self.combine.round:
+                self.combine.check_ready()
             measurement = self.measurement()
             tolerance = float(self.acceptance.text())
             self.run_task(lambda cancel: compare_measurement(self.model, self.result, measurement, tolerance), self.show_comparison)
@@ -1755,6 +1822,9 @@ class MatchingWorkspace(QWidget):
 
     def show_comparison(self, comparison, persist=True):
         self.comparison = comparison
+        self.progress.display(self.result, comparison)
+        if self.previous and self.previous.record_id == self.result.record_id:
+            self.previous = IterationReference.from_result(self.result, comparison)
         lines = ["Direct remeasurement" if comparison["kind"] == "measured" else "Remeasurement transported using executed snapshot"]
         if comparison["kind"] == "combined_transport":
             lines = [combination_label(comparison["measurement"]["provenance"]["combination"])]

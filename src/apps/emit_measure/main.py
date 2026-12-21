@@ -3735,11 +3735,12 @@ class myWindow(QWidget,Ui_Form):
         return snapshot.as_metadata()
 
     def _prepare_emit_model_snapshot(self, paras):
-        metadata = self._build_emit_model_snapshot_metadata_for_path(
-            paras.quad_name,
-            paras.flag_name,
-            model_line=paras.model_line,
-        )
+        if getattr(paras, "dual_state_quads", None):
+            fields = [(q, "K1") for q in paras.dual_state_quads]
+            metadata = build_model_snapshot(self.app_context, fields).as_metadata()
+        else:
+            metadata = self._build_emit_model_snapshot_metadata_for_path(
+                paras.quad_name, paras.flag_name, model_line=paras.model_line)
         paras.model_snapshot_metadata = metadata
         paras.model_lattice_overrides = model_snapshot_lattice_overrides(metadata)
 
@@ -3807,6 +3808,10 @@ class myWindow(QWidget,Ui_Form):
             metadata["model_snapshot"] = dict(model_snapshot)
         if getattr(paras, "full_line_snapshot", None):
             metadata["full_line_snapshot"] = paras.full_line_snapshot
+        if getattr(paras, "dual_state_id", None):
+            metadata["dual_state_id"] = paras.dual_state_id
+            metadata["dual_scan_id"] = paras.dual_scan_id
+            metadata["dual_scan_plane"] = paras.dual_scan_plane
         background_path = getattr(paras, "background_image_path", None)
         if background_path is not None:
             metadata["background_image_path"] = str(background_path)
@@ -4375,6 +4380,13 @@ class myWindow(QWidget,Ui_Form):
                         self._latest_scan_results_path()
                     )
                     self.loaded_scan_results_path = self._latest_scan_results_path()
+                    pending = self.pending_scan_metadata or {}
+                    if (pending.get("dual_scan_id") and self.loaded_scan_metadata
+                            and self.loaded_scan_metadata.get("dual_scan_id") == pending["dual_scan_id"]
+                            and self.loaded_scan_metadata.get("dual_scan_plane") == pending.get("dual_scan_plane")
+                            and self.scan.terminal_result.get("restored")
+                            and not self.scan.terminal_result.get("error")):
+                        self.matching_workspace.combine.scan_finished(self.loaded_scan_metadata)
                 except RuntimeError as exc:
                     print(f"Warning: could not refresh completed scan metadata: {exc}")
             self.latest_scan_completion = {
@@ -6035,11 +6047,16 @@ class myWindow(QWidget,Ui_Form):
         if not self.refresh_current_beam_image_fit(self.paras):
             return
         try:
+            self.matching_workspace.combine.scan_started(self.paras)
             self._prepare_emit_model_snapshot(self.paras)
             self.paras.full_line_snapshot = twiss_snapshot.capture_baseline(
                 self.app_context, getattr(self.paras, "model_snapshot_metadata", None),
                 (self.paras.quad_name, self.paras.flag_name), self.paras.model_line)
-        except MachineProfileError as exc:
+            if getattr(self.paras, "dual_state_id", None):
+                self.matching_workspace.combine.prepare_capture(
+                    {"model_snapshot": self.paras.model_snapshot_metadata,
+                     "dual_scan_plane": self.paras.dual_scan_plane})
+        except (MachineProfileError, ValueError) as exc:
             self._warn(str(exc))
             return
         self.latest_scan_completion = None

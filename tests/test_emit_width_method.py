@@ -257,6 +257,54 @@ class WidthMethodTests(unittest.TestCase):
         self.assertTrue(switch.isVisible())
         self.assertIs(w.scan_views.currentWidget(), w.tab_2)
 
+    def test_guided_scan_captures_extended_snapshot_and_only_imports_fresh_restored_fit(self):
+        w = self.window
+        c = w.matching_workspace.combine
+        paras = w.get_setting()
+        paras.quad_name, paras.flag_name = 'QT02', 'PRF09'
+        c.scan_started(paras)
+        self.assertNotIn('dual_state_id', w._scan_metadata_from_paras(paras))
+        with (TemporaryDirectory() as directory,
+              patch.object(w, 'get_setting', return_value=paras),
+              patch.object(w, '_require_model_backend_available', return_value=True),
+              patch.object(w, 'refresh_current_beam_image_fit', return_value=True),
+              patch.object(main.twiss_snapshot, 'capture_baseline', return_value=None),
+              patch.object(main.scanThread, 'start') as start,
+              patch.object(w, '_warn') as warn,
+              patch.object(main, 'build_model_snapshot') as snapshot,
+              patch.object(w, '_read_scan_metadata') as read):
+            w.matching_workspace.execution_runs = Path(directory)
+            c.dual.click()
+            w.startScan()
+            self.assertIn('Measure X', warn.call_args.args[0])
+            snapshot.assert_not_called()
+            start.assert_not_called()
+            names = ['QL27', 'QT01', 'QT02', 'QT03', 'QT04', 'QT05', 'QT06']
+            for p, restored, fresh in (('x', True, True), ('y', True, True),
+                                       ('y', False, True), ('y', True, False)):
+                fields = [dict(element_id=q, field_name='K1', value=-.5) for q in names]
+                fields[0]['value'] = -.58 if p == 'x' else -.21
+                snapshot.return_value.as_metadata.return_value = dict(fields=fields)
+                c.capture_buttons[p].click()
+                w.startScan()
+                self.assertIsNone(c.capture_group.checkedButton())
+                self.assertNotIn(p, c.inputs)
+                self.assertEqual(w.pending_scan_metadata['dual_scan_plane'], p)
+                self.assertEqual(snapshot.call_args.args[1], [(q, 'K1') for q in names])
+                c.capture_buttons['y' if p == 'x' else 'x'].click()
+                data = dict(w.pending_scan_metadata, fit_summary={
+                    axis+'plane': dict(status='valid', beta=3, alpha=1, emittance=.01) for axis in 'xy'})
+                if not fresh:
+                    data['dual_scan_id'] = 'another-scan'
+                read.return_value = data
+                w.scan.terminal_result['restored'] = restored
+                w._scan_result_ready = True
+                w._on_scan_finished()
+                self.assertEqual(p in c.inputs, restored and fresh)
+                self.assertEqual(c.inputs['x'].overrides['QL27']['K1'], -.58)
+                if p in c.inputs:
+                    self.assertEqual(c.inputs[p].overrides['QL27']['K1'], fields[0]['value'])
+
     def test_scan_completion_respects_other_workspaces_and_stops(self):
         w = self.window
         with patch.object(w, '_read_scan_metadata', return_value={}):

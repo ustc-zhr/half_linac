@@ -50,6 +50,17 @@ def supplement_snapshot(model, measurement, payload):
     return result
 
 
+def import_scan_baseline(model, payload, *, allow_partial=False):
+    """Use the scan's frozen VM snapshot when it identifies this exact route and model."""
+    measurement = import_measurement(payload, line=model.backend.line_name, allow_partial=allow_partial)
+    full = payload.get("full_line_snapshot")
+    if (measurement.backend != "vm" or measurement.provenance.get("kind") != "quad_scan"
+            or not full or full.get("capture_warning") or not full.get("fingerprint")
+            or full.get("line") != measurement.line):
+        return measurement
+    return supplement_snapshot(model, measurement, full)
+
+
 def import_plane(model, payload, plane, machine, backend):
     if payload.get("schema") == "emit_matching_v1":
         raise ValueError("Load an original measurement, not a matching result")
