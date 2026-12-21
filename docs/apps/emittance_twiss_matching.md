@@ -37,7 +37,7 @@ JSON 自动保存到当前 machine/backend 的 `runtime/.../runs/matching_<times
 
 ![HALF VM 上的 PRFD 测量优化与 QT06 出口对照](emit_measurement/matching_prfd_vm.png)
 
-图中这次 VM 验收的最大 Bmag 从 PRFD 估计的 1.24615 降至 1.01922，从 QT06 跟踪的 1.26607 降至 1.07406，均高于 1.01。PRFD 使用 [V1.1 的局部三点标定](../../src/apps/emit_measure/configs/matching_prfd.json)，按原生像素尺寸对模拟 WATCH 图像计算 RMS。入口束流和标定样本不同可能导致估计偏差。复测使用同一批冻结粒子重新生成图像，不能反映现场脉冲波动。
+图中这次 VM 验收的最大 Bmag 从 PRFD 估计的 1.24615 降至 1.01922，从 QT06 跟踪的 1.26607 降至 1.07406，均高于 1.01。PRFD 使用 [V1.1 的局部三点标定](../analysis/half_matching_dump_joint.md)，按原生像素尺寸对模拟 WATCH 图像计算 RMS。入口束流和标定样本不同可能导致估计偏差。复测使用同一批冻结粒子重新生成图像，不能反映现场脉冲波动。
 
 结果保存在当前 VM 的 `runs/matching_prfd_<时间>/prfd.json`。文件记录工作点、目标、约束、试探及拦截历史、束宽、复测和自动恢复值，供离线核对。它与线性建议的 `matching.json` 分开保存。
 

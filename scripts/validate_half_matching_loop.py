@@ -189,9 +189,8 @@ def reconstruct(model, folder, payloads, method):
     return combined
 
 
-def execute(settings, result, limits, fraction):
-    if not 0 < fraction <= 1:
-        raise ValueError("Execution fraction must be in (0, 1]")
+def execute(settings, result, limits):
+    """Replay the displayed suggestion exactly. The solver already applied the fraction."""
     if result.status not in ("model_target_met", "model_improved") or set(result.magnets) != set(MAGNETS):
         raise ValueError("No usable six-magnet suggestion")
     applied = deepcopy(settings)
@@ -200,7 +199,7 @@ def execute(settings, result, limits, fraction):
         lo, hi = limits[q].bounds(current)
         if values["current"] != current or not lo <= values["suggested"] <= hi:
             raise ValueError(f"{q}: inconsistent suggestion or K1 limit")
-        applied[q]["K1"] = current + fraction * (values["suggested"] - current)
+        applied[q]["K1"] = values["suggested"]
     return applied
 
 
@@ -262,6 +261,7 @@ def run(output, beam, method, jobs):
         if fraction is None:
             break
         request = MatchingRequest(measured, TARGET, limits, tolerance=tolerance,
+                                  step_fraction=fraction,
                                   initial_evaluations=workflow.matching_initial_evaluations,
                                   max_evaluations=workflow.matching_max_evaluations,
                                   previous=IterationReference.from_result(previous) if previous else None)
@@ -271,7 +271,7 @@ def run(output, beam, method, jobs):
         step.update(fraction=fraction, status=previous.status, magnets=previous.magnets,
                     prediction=previous.diagnostics["after_bmag"])
         save(output/"report.json", report)
-        settings = execute(settings, previous, limits, fraction)
+        settings = execute(settings, previous, limits)
         print("apply", fraction, previous.status, step["prediction"], flush=True)
     report["particle_pass"] = max(step["target_bmag"].values()) - 1 <= tolerance
     report["scan_pass"] = max(step["measured_bmag"].values()) - 1 <= tolerance

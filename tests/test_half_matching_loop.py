@@ -63,16 +63,16 @@ class HalfMatchingLoopTests(unittest.TestCase):
         original = deepcopy(baseline)
         limits = {q: loop.MagnetLimit(-2., 2., .5) for q in loop.MAGNETS}
         result = SimpleNamespace(status="model_target_met",
-                                 magnets={q: dict(current=1., suggested=1.4) for q in loop.MAGNETS})
-        after = loop.execute(baseline, result, limits, .5)
+                                 magnets={q: dict(current=1., suggested=1.2) for q in loop.MAGNETS})
+        after = loop.execute(baseline, result, limits)
         self.assertEqual(baseline, original)
         self.assertEqual(after["QL27"]["K1"], -.58)
         self.assertTrue(all(after[q]["K1"] == 1.2 for q in loop.MAGNETS))
         with self.assertRaisesRegex(ValueError, "inconsistent"):
-            loop.execute(after, result, limits, 1.)
+            loop.execute(after, result, limits)
         result.magnets["QT03"]["suggested"] = 1.6
         with self.assertRaisesRegex(ValueError, "limit"):
-            loop.execute(baseline, result, limits, 1.)
+            loop.execute(baseline, result, limits)
         result.status = "no_usable_suggestion"
         with self.assertRaisesRegex(ValueError, "No usable"):
-            loop.execute(baseline, result, limits, 1.)
+            loop.execute(baseline, result, limits)

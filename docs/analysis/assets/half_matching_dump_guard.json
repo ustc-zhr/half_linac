@@ -1,0 +1,470 @@
+{
+  "seeds": [
+    211,
+    212,
+    213,
+    214,
+    215,
+    216,
+    217,
+    218,
+    219,
+    220
+  ],
+  "biases": {
+    "low": -0.005,
+    "nominal": 0.0,
+    "high": 0.005
+  },
+  "image_cap": 96,
+  "confirm": 2,
+  "draws": 500,
+  "limit": 1.01,
+  "noise": 0.01,
+  "margin": 0.05,
+  "tight_peak": 0.04,
+  "stress": [
+    {
+      "bias": -0.01,
+      "baseline": {
+        "lost": 0,
+        "x": {
+          "norm_um": 40.90623503115719,
+          "peak_mm": 0.7096685956596576
+        },
+        "y": {
+          "norm_um": 25.33538819854273,
+          "peak_mm": 0.49642869883171964
+        }
+      },
+      "half": {
+        "lost": 0,
+        "x": {
+          "norm_um": 40.00528248337577,
+          "peak_mm": 0.746962402846823
+        },
+        "y": {
+          "norm_um": 25.3578005994988,
+          "peak_mm": 0.49409796973859715
+        }
+      },
+      "failed": [
+        "X peak RMS"
+      ]
+    },
+    {
+      "bias": -0.005,
+      "baseline": {
+        "lost": 0,
+        "x": {
+          "norm_um": 40.9333710191126,
+          "peak_mm": 0.7103811326088824
+        },
+        "y": {
+          "norm_um": 25.339285848156674,
+          "peak_mm": 0.496610270518489
+        }
+      },
+      "half": {
+        "lost": 0,
+        "x": {
+          "norm_um": 40.02687582417025,
+          "peak_mm": 0.7422120304810537
+        },
+        "y": {
+          "norm_um": 25.361978722216747,
+          "peak_mm": 0.49426343211449275
+        }
+      },
+      "failed": []
+    },
+    {
+      "bias": 0.0,
+      "baseline": {
+        "lost": 0,
+        "x": {
+          "norm_um": 40.96135443142509,
+          "peak_mm": 0.7110935944202278
+        },
+        "y": {
+          "norm_um": 25.343262827239247,
+          "peak_mm": 0.4967895560540576
+        }
+      },
+      "half": {
+        "lost": 0,
+        "x": {
+          "norm_um": 40.04935992555908,
+          "peak_mm": 0.7374291850797892
+        },
+        "y": {
+          "norm_um": 25.366235790593713,
+          "peak_mm": 0.4944256820140396
+        }
+      },
+      "failed": []
+    },
+    {
+      "bias": 0.005,
+      "baseline": {
+        "lost": 0,
+        "x": {
+          "norm_um": 40.9901792091783,
+          "peak_mm": 0.7118059810872277
+        },
+        "y": {
+          "norm_um": 25.347319403183384,
+          "peak_mm": 0.4969664467265292
+        }
+      },
+      "half": {
+        "lost": 0,
+        "x": {
+          "norm_um": 40.072734786630974,
+          "peak_mm": 0.7326140430012992
+        },
+        "y": {
+          "norm_um": 25.370571958765527,
+          "peak_mm": 0.4945845909996372
+        }
+      },
+      "failed": []
+    },
+    {
+      "bias": 0.01,
+      "baseline": {
+        "lost": 0,
+        "x": {
+          "norm_um": 41.019838791857765,
+          "peak_mm": 0.7125182926034309
+        },
+        "y": {
+          "norm_um": 25.35145582486337,
+          "peak_mm": 0.4971408314861521
+        }
+      },
+      "half": {
+        "lost": 0,
+        "x": {
+          "norm_um": 40.097000243075826,
+          "peak_mm": 0.7277667886728256
+        },
+        "y": {
+          "norm_um": 25.374987360185177,
+          "peak_mm": 0.49474002827313895
+        }
+      },
+      "failed": []
+    }
+  ],
+  "results": {
+    "noisy_half": {
+      "scans": 22,
+      "models": {
+        "off": {
+          "visits": 210,
+          "violations": 84,
+          "checks": 0,
+          "shortened": 0,
+          "blocked": 0,
+          "rejected_clean": 0,
+          "rejected_good": 0,
+          "available": 9,
+          "before_pass": 4,
+          "before_wrong": 6,
+          "tight_stopped": 0,
+          "tight_missed": 0,
+          "tight_cost": 0,
+          "admitted_good": 24,
+          "passed": 0.39,
+          "wrong": 0.5944,
+          "hold": 0.0156,
+          "wrong_quality": 0.5944
+        },
+        "low": {
+          "visits": 210,
+          "violations": 0,
+          "checks": 544,
+          "shortened": 113,
+          "blocked": 334,
+          "rejected_clean": 139,
+          "rejected_good": 68,
+          "available": 10,
+          "before_pass": 8,
+          "before_wrong": 2,
+          "tight_stopped": 10,
+          "tight_missed": 0,
+          "tight_cost": 67,
+          "admitted_good": 81,
+          "passed": 0.7904000000000001,
+          "wrong": 0.0368,
+          "hold": 0.1728,
+          "wrong_quality": 0.0,
+          "change_vs_off": {
+            "passed": {
+              "mean": 0.40040000000000003,
+              "interval": [
+                -0.009605000000000002,
+                0.7996000000000001
+              ]
+            },
+            "wrong": {
+              "mean": -0.5576000000000001,
+              "interval": [
+                -0.8785999999999999,
+                -0.23700000000000002
+              ]
+            },
+            "violations": {
+              "mean": -8.4,
+              "interval": [
+                -10.0,
+                -6.7
+              ]
+            }
+          }
+        },
+        "nominal": {
+          "visits": 210,
+          "violations": 0,
+          "checks": 361,
+          "shortened": 73,
+          "blocked": 151,
+          "rejected_clean": 0,
+          "rejected_good": 0,
+          "available": 10,
+          "before_pass": 7,
+          "before_wrong": 3,
+          "tight_stopped": 0,
+          "tight_missed": 0,
+          "tight_cost": 41,
+          "admitted_good": 63,
+          "passed": 0.6728,
+          "wrong": 0.191,
+          "hold": 0.13620000000000002,
+          "wrong_quality": 0.0,
+          "change_vs_off": {
+            "passed": {
+              "mean": 0.2828,
+              "interval": [
+                -0.1262,
+                0.6828000000000001
+              ]
+            },
+            "wrong": {
+              "mean": -0.4034,
+              "interval": [
+                -0.755,
+                -0.031000000000000007
+              ]
+            },
+            "violations": {
+              "mean": -8.4,
+              "interval": [
+                -10.0,
+                -6.7
+              ]
+            }
+          }
+        },
+        "high": {
+          "visits": 210,
+          "violations": 75,
+          "checks": 351,
+          "shortened": 86,
+          "blocked": 141,
+          "rejected_clean": 0,
+          "rejected_good": 0,
+          "available": 10,
+          "before_pass": 2,
+          "before_wrong": 8,
+          "tight_stopped": 0,
+          "tight_missed": 0,
+          "tight_cost": 13,
+          "admitted_good": 37,
+          "passed": 0.2,
+          "wrong": 0.8,
+          "hold": 0.0,
+          "wrong_quality": 0.8,
+          "change_vs_off": {
+            "passed": {
+              "mean": -0.19,
+              "interval": [
+                -0.57,
+                0.2
+              ]
+            },
+            "wrong": {
+              "mean": 0.2056,
+              "interval": [
+                -0.1888,
+                0.6
+              ]
+            },
+            "violations": {
+              "mean": -0.9,
+              "interval": [
+                -2.0,
+                0.3
+              ]
+            }
+          }
+        }
+      }
+    },
+    "noisy_joint_half": {
+      "scans": 30,
+      "models": {
+        "off": {
+          "visits": 290,
+          "violations": 116,
+          "checks": 0,
+          "shortened": 0,
+          "blocked": 0,
+          "rejected_clean": 0,
+          "rejected_good": 0,
+          "available": 10,
+          "before_pass": 5,
+          "before_wrong": 5,
+          "tight_stopped": 0,
+          "tight_missed": 0,
+          "tight_cost": 0,
+          "admitted_good": 40,
+          "passed": 0.5,
+          "wrong": 0.5,
+          "hold": 0.0,
+          "wrong_quality": 0.5
+        },
+        "low": {
+          "visits": 290,
+          "violations": 0,
+          "checks": 781,
+          "shortened": 162,
+          "blocked": 491,
+          "rejected_clean": 198,
+          "rejected_good": 102,
+          "available": 10,
+          "before_pass": 9,
+          "before_wrong": 1,
+          "tight_stopped": 10,
+          "tight_missed": 0,
+          "tight_cost": 98,
+          "admitted_good": 114,
+          "passed": 0.8942,
+          "wrong": 0.0198,
+          "hold": 0.08600000000000001,
+          "wrong_quality": 0.0,
+          "change_vs_off": {
+            "passed": {
+              "mean": 0.3942,
+              "interval": [
+                0.0948,
+                0.6942
+              ]
+            },
+            "wrong": {
+              "mean": -0.48019999999999996,
+              "interval": [
+                -0.7802,
+                -0.1802
+              ]
+            },
+            "violations": {
+              "mean": -11.6,
+              "interval": [
+                -13.7,
+                -9.4
+              ]
+            }
+          }
+        },
+        "nominal": {
+          "visits": 290,
+          "violations": 0,
+          "checks": 590,
+          "shortened": 145,
+          "blocked": 300,
+          "rejected_clean": 0,
+          "rejected_good": 0,
+          "available": 10,
+          "before_pass": 10,
+          "before_wrong": 0,
+          "tight_stopped": 0,
+          "tight_missed": 0,
+          "tight_cost": 119,
+          "admitted_good": 136,
+          "passed": 1.0,
+          "wrong": 0.0,
+          "hold": 0.0,
+          "wrong_quality": 0.0,
+          "change_vs_off": {
+            "passed": {
+              "mean": 0.5,
+              "interval": [
+                0.2,
+                0.8
+              ]
+            },
+            "wrong": {
+              "mean": -0.5,
+              "interval": [
+                -0.8,
+                -0.2
+              ]
+            },
+            "violations": {
+              "mean": -11.6,
+              "interval": [
+                -13.7,
+                -9.4
+              ]
+            }
+          }
+        },
+        "high": {
+          "visits": 290,
+          "violations": 119,
+          "checks": 495,
+          "shortened": 126,
+          "blocked": 205,
+          "rejected_clean": 0,
+          "rejected_good": 0,
+          "available": 10,
+          "before_pass": 3,
+          "before_wrong": 7,
+          "tight_stopped": 0,
+          "tight_missed": 0,
+          "tight_cost": 18,
+          "admitted_good": 48,
+          "passed": 0.3,
+          "wrong": 0.614,
+          "hold": 0.086,
+          "wrong_quality": 0.6,
+          "change_vs_off": {
+            "passed": {
+              "mean": -0.2,
+              "interval": [
+                -0.6,
+                0.2
+              ]
+            },
+            "wrong": {
+              "mean": 0.11400000000000002,
+              "interval": [
+                -0.2,
+                0.42800000000000005
+              ]
+            },
+            "violations": {
+              "mean": 0.3,
+              "interval": [
+                -2.1,
+                2.7
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

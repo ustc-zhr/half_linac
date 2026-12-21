@@ -1,0 +1,401 @@
+{
+  "results": {
+    "tracking_current": {
+      "runs": 5,
+      "median": 1.025770344126693,
+      "minimum": 1.0158676802072026,
+      "maximum": 1.035627708711985,
+      "optical": 0,
+      "quality": 5,
+      "passed": 0,
+      "false_optical": 0,
+      "missed_optical": 0,
+      "initial_pass": 0,
+      "initial_median": 1.042678659328459,
+      "veto_pass": 0,
+      "available": 0,
+      "passes_by_budget": {
+        "8": 0,
+        "12": 0,
+        "16": 0,
+        "20": 0,
+        "26": 0
+      }
+    },
+    "tracking_half": {
+      "runs": 5,
+      "median": 1.0024175261932253,
+      "minimum": 1.000839462026505,
+      "maximum": 1.004189223777752,
+      "optical": 5,
+      "quality": 3,
+      "passed": 3,
+      "false_optical": 0,
+      "missed_optical": 0,
+      "initial_pass": 2,
+      "initial_median": 1.0091714133964391,
+      "veto_pass": 5,
+      "available": 5,
+      "passes_by_budget": {
+        "8": 2,
+        "12": 3,
+        "16": 4,
+        "20": 4,
+        "26": 3
+      }
+    },
+    "tracking_linear": {
+      "runs": 5,
+      "median": 1.0062687142181446,
+      "minimum": 1.001038606485281,
+      "maximum": 1.0145486925413252,
+      "optical": 3,
+      "quality": 0,
+      "passed": 0,
+      "false_optical": 0,
+      "missed_optical": 0,
+      "initial_pass": 0,
+      "initial_median": 1.0265575666379334,
+      "veto_pass": 0,
+      "available": 0,
+      "passes_by_budget": {
+        "8": 0,
+        "12": 0,
+        "16": 0,
+        "20": 0,
+        "26": 0
+      }
+    },
+    "measurement": {
+      "runs": 5,
+      "median": 1.0274258668902405,
+      "minimum": 1.0182356637694738,
+      "maximum": 1.039565141344326,
+      "optical": 0,
+      "quality": 5,
+      "passed": 0,
+      "false_optical": 0,
+      "missed_optical": 0,
+      "initial_pass": 0,
+      "initial_median": 1.042678659328459,
+      "veto_pass": 0,
+      "available": 0,
+      "passes_by_budget": {
+        "8": 0,
+        "12": 0,
+        "16": 0,
+        "20": 0,
+        "26": 0
+      }
+    },
+    "hybrid_half": {
+      "runs": 5,
+      "median": 1.0055486844410488,
+      "minimum": 1.0018165649424304,
+      "maximum": 1.00793032131536,
+      "optical": 5,
+      "quality": 5,
+      "passed": 5,
+      "false_optical": 0,
+      "missed_optical": 0,
+      "initial_pass": 2,
+      "initial_median": 1.0100328096106495,
+      "veto_pass": 5,
+      "available": 5,
+      "passes_by_budget": {
+        "8": 2,
+        "12": 4,
+        "16": 5,
+        "20": 5,
+        "26": 5
+      }
+    },
+    "hybrid_linear": {
+      "runs": 5,
+      "median": 1.0047339052481306,
+      "minimum": 1.003474358804695,
+      "maximum": 1.01081753121478,
+      "optical": 4,
+      "quality": 0,
+      "passed": 0,
+      "false_optical": 1,
+      "missed_optical": 0,
+      "initial_pass": 0,
+      "initial_median": 1.0265575666379334,
+      "veto_pass": 0,
+      "available": 0,
+      "passes_by_budget": {
+        "8": 0,
+        "12": 0,
+        "16": 0,
+        "20": 0,
+        "26": 0
+      }
+    },
+    "joint_linear": {
+      "runs": 5,
+      "median": 1.0077563807592433,
+      "minimum": 1.0013292000300567,
+      "maximum": 1.016953063185909,
+      "optical": 3,
+      "quality": 0,
+      "passed": 0,
+      "false_optical": 0,
+      "missed_optical": 0,
+      "initial_pass": 0,
+      "initial_median": 1.0265575666379334,
+      "veto_pass": 0,
+      "available": 0,
+      "passes_by_budget": {
+        "8": 0,
+        "12": 0,
+        "16": 0,
+        "20": 0,
+        "26": 0
+      }
+    },
+    "noisy_current": {
+      "runs": 5,
+      "median": 1.03199126744072,
+      "minimum": 1.031526426243369,
+      "maximum": 1.0444050366997075,
+      "optical": 0,
+      "quality": 5,
+      "passed": 0,
+      "false_optical": 0,
+      "missed_optical": 0,
+      "initial_pass": 0,
+      "initial_median": 1.042678659328459,
+      "veto_pass": 0,
+      "available": 0,
+      "passes_by_budget": {
+        "8": 0,
+        "12": 0,
+        "16": 0,
+        "20": 0,
+        "26": 0
+      }
+    },
+    "noisy_half": {
+      "runs": 5,
+      "median": 1.0078737568266583,
+      "minimum": 1.0009750553408079,
+      "maximum": 1.011328924546529,
+      "optical": 4,
+      "quality": 4,
+      "passed": 3,
+      "false_optical": 1,
+      "missed_optical": 0,
+      "initial_pass": 2,
+      "initial_median": 1.0091714133964391,
+      "veto_pass": 4,
+      "available": 5,
+      "passes_by_budget": {
+        "8": 2,
+        "12": 3,
+        "16": 3,
+        "20": 3,
+        "26": 3
+      }
+    },
+    "noisy_linear": {
+      "runs": 5,
+      "median": 1.00821557575766,
+      "minimum": 1.0064679947018789,
+      "maximum": 1.0106789580510451,
+      "optical": 4,
+      "quality": 0,
+      "passed": 0,
+      "false_optical": 1,
+      "missed_optical": 0,
+      "initial_pass": 0,
+      "initial_median": 1.0265575666379334,
+      "veto_pass": 0,
+      "available": 0,
+      "passes_by_budget": {
+        "8": 0,
+        "12": 0,
+        "16": 0,
+        "20": 0,
+        "26": 0
+      }
+    },
+    "joint_half": {
+      "runs": 5,
+      "median": 1.0027162793372497,
+      "minimum": 1.0020150453931542,
+      "maximum": 1.0060194666942834,
+      "optical": 5,
+      "quality": 4,
+      "passed": 4,
+      "false_optical": 0,
+      "missed_optical": 0,
+      "initial_pass": 2,
+      "initial_median": 1.0091714133964391,
+      "veto_pass": 5,
+      "available": 5,
+      "passes_by_budget": {
+        "8": 2,
+        "12": 2,
+        "16": 3,
+        "20": 3,
+        "26": 4
+      }
+    },
+    "noisy_joint_half": {
+      "runs": 5,
+      "median": 1.0038178217914027,
+      "minimum": 1.0013666790719924,
+      "maximum": 1.0052778454306264,
+      "optical": 5,
+      "quality": 4,
+      "passed": 4,
+      "false_optical": 0,
+      "missed_optical": 0,
+      "initial_pass": 2,
+      "initial_median": 1.0117405990388022,
+      "veto_pass": 5,
+      "available": 5,
+      "passes_by_budget": {
+        "8": 2,
+        "12": 4,
+        "16": 4,
+        "20": 4,
+        "26": 4
+      }
+    }
+  },
+  "arms": {
+    "tracking_current": [
+      0.0,
+      null,
+      0.0
+    ],
+    "tracking_half": [
+      0.5,
+      null,
+      0.0
+    ],
+    "tracking_linear": [
+      1.0,
+      null,
+      0.0
+    ],
+    "measurement": [
+      0.0,
+      "QDU02_4",
+      0.0
+    ],
+    "hybrid_half": [
+      0.5,
+      "QDU02_4",
+      0.0
+    ],
+    "hybrid_linear": [
+      1.0,
+      "QDU02_4",
+      0.0
+    ],
+    "joint_linear": [
+      1.0,
+      "joint_3",
+      0.0
+    ],
+    "noisy_current": [
+      0.0,
+      "QDU02_4",
+      0.01
+    ],
+    "noisy_half": [
+      0.5,
+      "QDU02_4",
+      0.01
+    ],
+    "noisy_linear": [
+      1.0,
+      "QDU02_4",
+      0.01
+    ],
+    "joint_half": [
+      0.5,
+      "joint_3",
+      0.0
+    ],
+    "noisy_joint_half": [
+      0.5,
+      "joint_3",
+      0.01
+    ]
+  },
+  "seeds": [
+    17,
+    29,
+    43,
+    71,
+    101
+  ],
+  "budget": 26,
+  "radius": 0.02,
+  "rejected_evaluations": 723,
+  "limit": 1.01,
+  "quality": {
+    "lost": 0,
+    "x": {
+      "peak_mm": 0.7466482741412392,
+      "norm_um": 43.00942215299635
+    },
+    "y": {
+      "peak_mm": 0.5216290338567605,
+      "norm_um": 26.61042596860121
+    }
+  },
+  "min_capture": 1.0,
+  "images": 4290,
+  "min_rms_px": 2.501718795056505,
+  "target": {
+    "x": {
+      "beta": 18.803851047578874,
+      "alpha": 10.248529853137482
+    },
+    "y": {
+      "beta": 41.18364917854364,
+      "alpha": 3.0133779105428733
+    }
+  },
+  "fingerprint": "5a65932fd1ecad33b17cbe14d0f3dbd357e8d0d97297e0779d51ce93eb19c199",
+  "particles": 21136,
+  "settings": {
+    "QDU02_4": [
+      [
+        1.0,
+        0.23
+      ],
+      [
+        1.0,
+        0.16
+      ],
+      [
+        1.0,
+        0.0
+      ],
+      [
+        1.0,
+        0.2
+      ]
+    ],
+    "joint_3": [
+      [
+        1.0,
+        0.23
+      ],
+      [
+        0.0,
+        0.56
+      ],
+      [
+        1.1,
+        0.05
+      ]
+    ]
+  }
+}

@@ -1,0 +1,2297 @@
+{
+  "level": 0.9,
+  "limit": 1.01,
+  "offsets": [
+    -0.03,
+    -0.02,
+    -0.01,
+    0.0,
+    0.01,
+    0.02,
+    0.03
+  ],
+  "grid": [
+    1.1428571428571428,
+    1.5714285714285712,
+    2.0,
+    2.4285714285714284,
+    2.8571428571428568
+  ],
+  "methods": [
+    [
+      "single",
+      [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      false,
+      "full"
+    ],
+    [
+      "repeat",
+      [
+        0,
+        1,
+        2,
+        3,
+        4,
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      false,
+      "full"
+    ],
+    [
+      "repeat_fit",
+      [
+        0,
+        1,
+        2,
+        3,
+        4,
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      true,
+      "full"
+    ],
+    [
+      "repeat_limited",
+      [
+        0,
+        1,
+        2,
+        3,
+        4,
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      true,
+      "binned"
+    ],
+    [
+      "paired",
+      [
+        0,
+        1,
+        2,
+        3,
+        4,
+        4,
+        3,
+        2,
+        1,
+        0
+      ],
+      false,
+      "full"
+    ],
+    [
+      "paired_fit",
+      [
+        0,
+        1,
+        2,
+        3,
+        4,
+        4,
+        3,
+        2,
+        1,
+        0
+      ],
+      true,
+      "full"
+    ],
+    [
+      "paired_limited",
+      [
+        0,
+        1,
+        2,
+        3,
+        4,
+        4,
+        3,
+        2,
+        1,
+        0
+      ],
+      true,
+      "binned"
+    ],
+    [
+      "interleaved",
+      [
+        0,
+        4,
+        1,
+        3,
+        2,
+        4,
+        0,
+        3,
+        1,
+        2
+      ],
+      false,
+      "full"
+    ],
+    [
+      "interleaved_fit",
+      [
+        0,
+        4,
+        1,
+        3,
+        2,
+        4,
+        0,
+        3,
+        1,
+        2
+      ],
+      true,
+      "full"
+    ],
+    [
+      "interleaved_limited",
+      [
+        0,
+        4,
+        1,
+        3,
+        2,
+        4,
+        0,
+        3,
+        1,
+        2
+      ],
+      true,
+      "binned"
+    ],
+    [
+      "reference",
+      [
+        2,
+        0,
+        4,
+        2,
+        1,
+        3,
+        2,
+        4,
+        0,
+        2
+      ],
+      false,
+      "full"
+    ],
+    [
+      "reference_fit",
+      [
+        2,
+        0,
+        4,
+        2,
+        1,
+        3,
+        2,
+        4,
+        0,
+        2
+      ],
+      true,
+      "full"
+    ],
+    [
+      "reference_limited",
+      [
+        2,
+        0,
+        4,
+        2,
+        1,
+        3,
+        2,
+        4,
+        0,
+        2
+      ],
+      true,
+      "binned"
+    ]
+  ],
+  "tracks": 8064,
+  "model": "375adc2e863a7e23fb4542ad30ee8b58ea35a3b20089c6c80ae2e508986383de",
+  "reference": "8aaa47d09f91ab507a3c7984f053b47a49601b30b1baf7f121a7bbb8f6a56e4f",
+  "radii": {
+    "single": 0.08027086052821125,
+    "repeat": 0.07613650289886775,
+    "repeat_fit": 0.05341487599982486,
+    "repeat_limited": 0.06219458213844409,
+    "paired": 0.03698761879686835,
+    "paired_fit": 0.03636164431751111,
+    "paired_limited": 0.06259563181534189,
+    "interleaved": 0.04125492675927271,
+    "interleaved_fit": 0.04477162059637141,
+    "interleaved_limited": 0.06319411360025057,
+    "reference": 0.052750677284258723,
+    "reference_fit": 0.0523089430701657,
+    "reference_limited": 0.060049944694179735
+  },
+  "stats": {
+    "calibration": {
+      "single": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 328,
+        "width": 0.04658853372115923,
+        "invalid_beams": 2,
+        "true_pass": 98,
+        "point": {
+          "passed": 85,
+          "failed": 251,
+          "review": 0,
+          "false_pass": 19,
+          "false_fail": 32
+        },
+        "decision": {
+          "passed": 5,
+          "failed": 106,
+          "review": 225,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.006392584646533805,
+        "median_fit_um": 2.3557506979979266
+      },
+      "repeat": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 327,
+        "width": 0.04461659824939823,
+        "invalid_beams": 4,
+        "true_pass": 98,
+        "point": {
+          "passed": 89,
+          "failed": 247,
+          "review": 0,
+          "false_pass": 15,
+          "false_fail": 24
+        },
+        "decision": {
+          "passed": 8,
+          "failed": 99,
+          "review": 229,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.0043511601027859115,
+        "median_fit_um": 6.153444733038231
+      },
+      "repeat_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 321,
+        "width": 0.030773876416921864,
+        "invalid_beams": 3,
+        "true_pass": 98,
+        "point": {
+          "passed": 92,
+          "failed": 244,
+          "review": 0,
+          "false_pass": 14,
+          "false_fail": 20
+        },
+        "decision": {
+          "passed": 21,
+          "failed": 139,
+          "review": 176,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.002809875880615209,
+        "median_fit_um": 0.8155809603063457
+      },
+      "repeat_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 329,
+        "width": 0.032866975836061685,
+        "invalid_beams": 46,
+        "true_pass": 98,
+        "point": {
+          "passed": 113,
+          "failed": 223,
+          "review": 0,
+          "false_pass": 30,
+          "false_fail": 15
+        },
+        "decision": {
+          "passed": 2,
+          "failed": 5,
+          "review": 329,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.006268012237853782,
+        "median_fit_um": 0.8144801643676653
+      },
+      "paired": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 317,
+        "width": 0.02115308211942868,
+        "invalid_beams": 0,
+        "true_pass": 98,
+        "point": {
+          "passed": 94,
+          "failed": 242,
+          "review": 0,
+          "false_pass": 10,
+          "false_fail": 14
+        },
+        "decision": {
+          "passed": 44,
+          "failed": 175,
+          "review": 117,
+          "false_pass": 0,
+          "false_fail": 1
+        },
+        "median_error": 0.003086823936712335,
+        "median_fit_um": 4.866016076265716
+      },
+      "paired_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 317,
+        "width": 0.020679389221444966,
+        "invalid_beams": 0,
+        "true_pass": 98,
+        "point": {
+          "passed": 94,
+          "failed": 242,
+          "review": 0,
+          "false_pass": 9,
+          "false_fail": 13
+        },
+        "decision": {
+          "passed": 44,
+          "failed": 176,
+          "review": 116,
+          "false_pass": 0,
+          "false_fail": 1
+        },
+        "median_error": 0.0030029305185621524,
+        "median_fit_um": 0.8179808104606257
+      },
+      "paired_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 330,
+        "width": 0.03320107637880376,
+        "invalid_beams": 46,
+        "true_pass": 98,
+        "point": {
+          "passed": 112,
+          "failed": 224,
+          "review": 0,
+          "false_pass": 29,
+          "false_fail": 15
+        },
+        "decision": {
+          "passed": 2,
+          "failed": 5,
+          "review": 329,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.005988133936064344,
+        "median_fit_um": 0.8250145232970779
+      },
+      "interleaved": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 318,
+        "width": 0.023131026071992022,
+        "invalid_beams": 0,
+        "true_pass": 98,
+        "point": {
+          "passed": 97,
+          "failed": 239,
+          "review": 0,
+          "false_pass": 12,
+          "false_fail": 13
+        },
+        "decision": {
+          "passed": 47,
+          "failed": 165,
+          "review": 124,
+          "false_pass": 0,
+          "false_fail": 1
+        },
+        "median_error": 0.003111808860225551,
+        "median_fit_um": 5.934640652681923
+      },
+      "interleaved_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 321,
+        "width": 0.024984529793609767,
+        "invalid_beams": 0,
+        "true_pass": 98,
+        "point": {
+          "passed": 95,
+          "failed": 241,
+          "review": 0,
+          "false_pass": 12,
+          "false_fail": 15
+        },
+        "decision": {
+          "passed": 35,
+          "failed": 160,
+          "review": 141,
+          "false_pass": 0,
+          "false_fail": 1
+        },
+        "median_error": 0.0030939328227361784,
+        "median_fit_um": 0.8073100511279105
+      },
+      "interleaved_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 328,
+        "width": 0.033445112946524524,
+        "invalid_beams": 47,
+        "true_pass": 98,
+        "point": {
+          "passed": 111,
+          "failed": 225,
+          "review": 0,
+          "false_pass": 28,
+          "false_fail": 15
+        },
+        "decision": {
+          "passed": 1,
+          "failed": 3,
+          "review": 332,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.0054819771973555476,
+        "median_fit_um": 0.8216288372246896
+      },
+      "reference": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 318,
+        "width": 0.029138343616347817,
+        "invalid_beams": 0,
+        "true_pass": 98,
+        "point": {
+          "passed": 95,
+          "failed": 241,
+          "review": 0,
+          "false_pass": 15,
+          "false_fail": 18
+        },
+        "decision": {
+          "passed": 24,
+          "failed": 144,
+          "review": 168,
+          "false_pass": 0,
+          "false_fail": 1
+        },
+        "median_error": 0.0036674966042866686,
+        "median_fit_um": 6.028344199640831
+      },
+      "reference_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 318,
+        "width": 0.028851429630900483,
+        "invalid_beams": 0,
+        "true_pass": 98,
+        "point": {
+          "passed": 96,
+          "failed": 240,
+          "review": 0,
+          "false_pass": 16,
+          "false_fail": 18
+        },
+        "decision": {
+          "passed": 24,
+          "failed": 144,
+          "review": 168,
+          "false_pass": 0,
+          "false_fail": 1
+        },
+        "median_error": 0.0037966756587337613,
+        "median_fit_um": 0.812255965916298
+      },
+      "reference_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 326,
+        "width": 0.03214044549675421,
+        "invalid_beams": 46,
+        "true_pass": 98,
+        "point": {
+          "passed": 110,
+          "failed": 226,
+          "review": 0,
+          "false_pass": 29,
+          "false_fail": 17
+        },
+        "decision": {
+          "passed": 3,
+          "failed": 6,
+          "review": 327,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.005962009265218171,
+        "median_fit_um": 0.8205629938977534
+      }
+    },
+    "test": {
+      "single": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 43,
+        "covered": 315,
+        "width": 0.04336085877381479,
+        "invalid_beams": 2,
+        "true_pass": 99,
+        "point": {
+          "passed": 102,
+          "failed": 234,
+          "review": 0,
+          "false_pass": 25,
+          "false_fail": 22
+        },
+        "decision": {
+          "passed": 4,
+          "failed": 93,
+          "review": 239,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.004738815082497183,
+        "median_fit_um": 2.087992095656905
+      },
+      "repeat": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 46,
+        "covered": 330,
+        "width": 0.0420397507882031,
+        "invalid_beams": 1,
+        "true_pass": 99,
+        "point": {
+          "passed": 97,
+          "failed": 239,
+          "review": 0,
+          "false_pass": 17,
+          "false_fail": 19
+        },
+        "decision": {
+          "passed": 5,
+          "failed": 104,
+          "review": 227,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.0032682677253177417,
+        "median_fit_um": 4.831391401008407
+      },
+      "repeat_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 46,
+        "covered": 328,
+        "width": 0.028453411002932194,
+        "invalid_beams": 1,
+        "true_pass": 99,
+        "point": {
+          "passed": 96,
+          "failed": 240,
+          "review": 0,
+          "false_pass": 10,
+          "false_fail": 13
+        },
+        "decision": {
+          "passed": 23,
+          "failed": 134,
+          "review": 179,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.0032376096482451544,
+        "median_fit_um": 0.7828852532237884
+      },
+      "repeat_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 329,
+        "width": 0.03418197343937246,
+        "invalid_beams": 48,
+        "true_pass": 99,
+        "point": {
+          "passed": 93,
+          "failed": 243,
+          "review": 0,
+          "false_pass": 20,
+          "false_fail": 26
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 0,
+          "review": 336,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.006835703672919635,
+        "median_fit_um": 0.7873122758842059
+      },
+      "paired": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 44,
+        "covered": 319,
+        "width": 0.020347474326016135,
+        "invalid_beams": 0,
+        "true_pass": 99,
+        "point": {
+          "passed": 90,
+          "failed": 246,
+          "review": 0,
+          "false_pass": 7,
+          "false_fail": 16
+        },
+        "decision": {
+          "passed": 43,
+          "failed": 170,
+          "review": 123,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.0032043327395498977,
+        "median_fit_um": 5.107525543193583
+      },
+      "paired_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 44,
+        "covered": 319,
+        "width": 0.020000296431701203,
+        "invalid_beams": 0,
+        "true_pass": 99,
+        "point": {
+          "passed": 90,
+          "failed": 246,
+          "review": 0,
+          "false_pass": 7,
+          "false_fail": 16
+        },
+        "decision": {
+          "passed": 44,
+          "failed": 172,
+          "review": 120,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.003298950724833105,
+        "median_fit_um": 0.7709849028396177
+      },
+      "paired_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 44,
+        "covered": 329,
+        "width": 0.034379492376590326,
+        "invalid_beams": 48,
+        "true_pass": 99,
+        "point": {
+          "passed": 94,
+          "failed": 242,
+          "review": 0,
+          "false_pass": 19,
+          "false_fail": 24
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 0,
+          "review": 336,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.0068067457361138395,
+        "median_fit_um": 0.782858398214801
+      },
+      "interleaved": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 43,
+        "covered": 314,
+        "width": 0.02313018817910939,
+        "invalid_beams": 0,
+        "true_pass": 99,
+        "point": {
+          "passed": 96,
+          "failed": 240,
+          "review": 0,
+          "false_pass": 13,
+          "false_fail": 16
+        },
+        "decision": {
+          "passed": 40,
+          "failed": 167,
+          "review": 129,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.003693727407174663,
+        "median_fit_um": 5.178860898614077
+      },
+      "interleaved_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 319,
+        "width": 0.025016372567777,
+        "invalid_beams": 0,
+        "true_pass": 99,
+        "point": {
+          "passed": 93,
+          "failed": 243,
+          "review": 0,
+          "false_pass": 11,
+          "false_fail": 17
+        },
+        "decision": {
+          "passed": 32,
+          "failed": 158,
+          "review": 146,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.003108583476340243,
+        "median_fit_um": 0.7858867130631761
+      },
+      "interleaved_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 331,
+        "width": 0.03511246557138059,
+        "invalid_beams": 48,
+        "true_pass": 99,
+        "point": {
+          "passed": 93,
+          "failed": 243,
+          "review": 0,
+          "false_pass": 19,
+          "false_fail": 25
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 0,
+          "review": 336,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.006893116095184837,
+        "median_fit_um": 0.7963490080197171
+      },
+      "reference": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 46,
+        "covered": 325,
+        "width": 0.029412590797552873,
+        "invalid_beams": 0,
+        "true_pass": 99,
+        "point": {
+          "passed": 92,
+          "failed": 244,
+          "review": 0,
+          "false_pass": 13,
+          "false_fail": 20
+        },
+        "decision": {
+          "passed": 23,
+          "failed": 140,
+          "review": 173,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.0030059907134329933,
+        "median_fit_um": 5.197624979726044
+      },
+      "reference_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 46,
+        "covered": 326,
+        "width": 0.02924539584054331,
+        "invalid_beams": 0,
+        "true_pass": 99,
+        "point": {
+          "passed": 94,
+          "failed": 242,
+          "review": 0,
+          "false_pass": 13,
+          "false_fail": 18
+        },
+        "decision": {
+          "passed": 26,
+          "failed": 140,
+          "review": 170,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.003074973163187167,
+        "median_fit_um": 0.778044265385309
+      },
+      "reference_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 329,
+        "width": 0.03368674729714127,
+        "invalid_beams": 45,
+        "true_pass": 99,
+        "point": {
+          "passed": 92,
+          "failed": 244,
+          "review": 0,
+          "false_pass": 17,
+          "false_fail": 24
+        },
+        "decision": {
+          "passed": 2,
+          "failed": 7,
+          "review": 327,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.006973496558117631,
+        "median_fit_um": 0.7871321695233643
+      }
+    },
+    "stress": {
+      "single": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 319,
+        "width": 0.043044330608379644,
+        "invalid_beams": 3,
+        "true_pass": 102,
+        "point": {
+          "passed": 117,
+          "failed": 219,
+          "review": 0,
+          "false_pass": 29,
+          "false_fail": 14
+        },
+        "decision": {
+          "passed": 6,
+          "failed": 102,
+          "review": 228,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.0049465783763054105,
+        "median_fit_um": 1.936743917896822
+      },
+      "repeat": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 319,
+        "width": 0.040104991899337916,
+        "invalid_beams": 3,
+        "true_pass": 102,
+        "point": {
+          "passed": 112,
+          "failed": 224,
+          "review": 0,
+          "false_pass": 26,
+          "false_fail": 16
+        },
+        "decision": {
+          "passed": 7,
+          "failed": 100,
+          "review": 229,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.005606385820499327,
+        "median_fit_um": 4.587241960593765
+      },
+      "repeat_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 44,
+        "covered": 314,
+        "width": 0.028631588830385413,
+        "invalid_beams": 3,
+        "true_pass": 102,
+        "point": {
+          "passed": 118,
+          "failed": 218,
+          "review": 0,
+          "false_pass": 28,
+          "false_fail": 12
+        },
+        "decision": {
+          "passed": 31,
+          "failed": 132,
+          "review": 173,
+          "false_pass": 0,
+          "false_fail": 1
+        },
+        "median_error": 0.004532639540883565,
+        "median_fit_um": 0.7981571764481711
+      },
+      "repeat_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 25,
+        "covered": 246,
+        "width": 0.03329254405712201,
+        "invalid_beams": 48,
+        "true_pass": 102,
+        "point": {
+          "passed": 109,
+          "failed": 227,
+          "review": 0,
+          "false_pass": 33,
+          "false_fail": 26
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 0,
+          "review": 336,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.009972568874893284,
+        "median_fit_um": 0.8067649285744234
+      },
+      "paired": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 37,
+        "covered": 292,
+        "width": 0.020235107835821164,
+        "invalid_beams": 0,
+        "true_pass": 102,
+        "point": {
+          "passed": 107,
+          "failed": 229,
+          "review": 0,
+          "false_pass": 19,
+          "false_fail": 14
+        },
+        "decision": {
+          "passed": 49,
+          "failed": 167,
+          "review": 120,
+          "false_pass": 1,
+          "false_fail": 1
+        },
+        "median_error": 0.004662649616598458,
+        "median_fit_um": 4.548690984164526
+      },
+      "paired_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 38,
+        "covered": 291,
+        "width": 0.019932047055716273,
+        "invalid_beams": 0,
+        "true_pass": 102,
+        "point": {
+          "passed": 108,
+          "failed": 228,
+          "review": 0,
+          "false_pass": 20,
+          "false_fail": 14
+        },
+        "decision": {
+          "passed": 51,
+          "failed": 170,
+          "review": 115,
+          "false_pass": 1,
+          "false_fail": 1
+        },
+        "median_error": 0.0047131917492038156,
+        "median_fit_um": 0.7904243688883577
+      },
+      "paired_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 27,
+        "covered": 253,
+        "width": 0.03361343362371594,
+        "invalid_beams": 48,
+        "true_pass": 102,
+        "point": {
+          "passed": 108,
+          "failed": 228,
+          "review": 0,
+          "false_pass": 33,
+          "false_fail": 27
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 0,
+          "review": 336,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.010206521344201747,
+        "median_fit_um": 0.8181785194768092
+      },
+      "interleaved": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 34,
+        "covered": 272,
+        "width": 0.022584970435648555,
+        "invalid_beams": 0,
+        "true_pass": 102,
+        "point": {
+          "passed": 105,
+          "failed": 231,
+          "review": 0,
+          "false_pass": 17,
+          "false_fail": 14
+        },
+        "decision": {
+          "passed": 45,
+          "failed": 164,
+          "review": 127,
+          "false_pass": 1,
+          "false_fail": 1
+        },
+        "median_error": 0.0050870048877911245,
+        "median_fit_um": 4.717084048847737
+      },
+      "interleaved_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 40,
+        "covered": 301,
+        "width": 0.02459503528255258,
+        "invalid_beams": 0,
+        "true_pass": 102,
+        "point": {
+          "passed": 106,
+          "failed": 230,
+          "review": 0,
+          "false_pass": 18,
+          "false_fail": 14
+        },
+        "decision": {
+          "passed": 44,
+          "failed": 156,
+          "review": 136,
+          "false_pass": 0,
+          "false_fail": 1
+        },
+        "median_error": 0.004782272130924525,
+        "median_fit_um": 0.7905896771063832
+      },
+      "interleaved_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 28,
+        "covered": 248,
+        "width": 0.03373904214844603,
+        "invalid_beams": 48,
+        "true_pass": 102,
+        "point": {
+          "passed": 109,
+          "failed": 227,
+          "review": 0,
+          "false_pass": 33,
+          "false_fail": 26
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 0,
+          "review": 336,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.010535919519128356,
+        "median_fit_um": 0.8142163137264491
+      },
+      "reference": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 42,
+        "covered": 316,
+        "width": 0.02932483166854105,
+        "invalid_beams": 0,
+        "true_pass": 102,
+        "point": {
+          "passed": 103,
+          "failed": 233,
+          "review": 0,
+          "false_pass": 14,
+          "false_fail": 13
+        },
+        "decision": {
+          "passed": 29,
+          "failed": 146,
+          "review": 161,
+          "false_pass": 0,
+          "false_fail": 1
+        },
+        "median_error": 0.004291411237282716,
+        "median_fit_um": 4.789336471822778
+      },
+      "reference_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 42,
+        "covered": 317,
+        "width": 0.029059208097910627,
+        "invalid_beams": 0,
+        "true_pass": 102,
+        "point": {
+          "passed": 104,
+          "failed": 232,
+          "review": 0,
+          "false_pass": 14,
+          "false_fail": 12
+        },
+        "decision": {
+          "passed": 30,
+          "failed": 147,
+          "review": 159,
+          "false_pass": 0,
+          "false_fail": 1
+        },
+        "median_error": 0.004382769364440264,
+        "median_fit_um": 0.780527529075241
+      },
+      "reference_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 25,
+        "covered": 234,
+        "width": 0.03250015746079604,
+        "invalid_beams": 48,
+        "true_pass": 102,
+        "point": {
+          "passed": 108,
+          "failed": 228,
+          "review": 0,
+          "false_pass": 34,
+          "false_fail": 28
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 0,
+          "review": 336,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.010887024591198724,
+        "median_fit_um": 0.7849660271007803
+      }
+    },
+    "combined": {
+      "single": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 39,
+        "covered": 300,
+        "width": 0.047057501663968826,
+        "invalid_beams": 10,
+        "true_pass": 99,
+        "point": {
+          "passed": 88,
+          "failed": 248,
+          "review": 0,
+          "false_pass": 29,
+          "false_fail": 40
+        },
+        "decision": {
+          "passed": 4,
+          "failed": 89,
+          "review": 243,
+          "false_pass": 1,
+          "false_fail": 0
+        },
+        "median_error": 0.006991780009329318,
+        "median_fit_um": 2.5175084952120916
+      },
+      "repeat": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 43,
+        "covered": 310,
+        "width": 0.0420642812874793,
+        "invalid_beams": 8,
+        "true_pass": 99,
+        "point": {
+          "passed": 106,
+          "failed": 230,
+          "review": 0,
+          "false_pass": 32,
+          "false_fail": 25
+        },
+        "decision": {
+          "passed": 5,
+          "failed": 97,
+          "review": 234,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.005322701992064083,
+        "median_fit_um": 7.031646117638928
+      },
+      "repeat_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 40,
+        "covered": 305,
+        "width": 0.02924867660553998,
+        "invalid_beams": 6,
+        "true_pass": 99,
+        "point": {
+          "passed": 98,
+          "failed": 238,
+          "review": 0,
+          "false_pass": 24,
+          "false_fail": 25
+        },
+        "decision": {
+          "passed": 16,
+          "failed": 135,
+          "review": 185,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.0048917583924037444,
+        "median_fit_um": 2.369564208695802
+      },
+      "repeat_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 25,
+        "covered": 240,
+        "width": 0.03290079889694886,
+        "invalid_beams": 48,
+        "true_pass": 99,
+        "point": {
+          "passed": 105,
+          "failed": 231,
+          "review": 0,
+          "false_pass": 36,
+          "false_fail": 30
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 0,
+          "review": 336,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.011382924229422997,
+        "median_fit_um": 2.375187385199582
+      },
+      "paired": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 21,
+        "covered": 223,
+        "width": 0.022942210973700083,
+        "invalid_beams": 7,
+        "true_pass": 99,
+        "point": {
+          "passed": 91,
+          "failed": 245,
+          "review": 0,
+          "false_pass": 23,
+          "false_fail": 31
+        },
+        "decision": {
+          "passed": 36,
+          "failed": 164,
+          "review": 136,
+          "false_pass": 0,
+          "false_fail": 11
+        },
+        "median_error": 0.006013548823197823,
+        "median_fit_um": 5.124302372431494
+      },
+      "paired_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 21,
+        "covered": 222,
+        "width": 0.022591868224112854,
+        "invalid_beams": 7,
+        "true_pass": 99,
+        "point": {
+          "passed": 91,
+          "failed": 245,
+          "review": 0,
+          "false_pass": 23,
+          "false_fail": 31
+        },
+        "decision": {
+          "passed": 38,
+          "failed": 165,
+          "review": 133,
+          "false_pass": 0,
+          "false_fail": 12
+        },
+        "median_error": 0.00599306484114237,
+        "median_fit_um": 2.2523675024952405
+      },
+      "paired_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 20,
+        "covered": 225,
+        "width": 0.03418899374665485,
+        "invalid_beams": 48,
+        "true_pass": 99,
+        "point": {
+          "passed": 105,
+          "failed": 231,
+          "review": 0,
+          "false_pass": 42,
+          "false_fail": 36
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 0,
+          "review": 336,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.0119816039080618,
+        "median_fit_um": 2.232889035265335
+      },
+      "interleaved": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 36,
+        "covered": 283,
+        "width": 0.024850295646832277,
+        "invalid_beams": 0,
+        "true_pass": 99,
+        "point": {
+          "passed": 88,
+          "failed": 248,
+          "review": 0,
+          "false_pass": 12,
+          "false_fail": 23
+        },
+        "decision": {
+          "passed": 30,
+          "failed": 186,
+          "review": 120,
+          "false_pass": 1,
+          "false_fail": 9
+        },
+        "median_error": 0.004554433727776086,
+        "median_fit_um": 6.39056653042747
+      },
+      "interleaved_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 39,
+        "covered": 297,
+        "width": 0.026534370006404906,
+        "invalid_beams": 0,
+        "true_pass": 99,
+        "point": {
+          "passed": 90,
+          "failed": 246,
+          "review": 0,
+          "false_pass": 13,
+          "false_fail": 22
+        },
+        "decision": {
+          "passed": 30,
+          "failed": 172,
+          "review": 134,
+          "false_pass": 0,
+          "false_fail": 2
+        },
+        "median_error": 0.004504051279766941,
+        "median_fit_um": 2.9700619861840845
+      },
+      "interleaved_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 29,
+        "covered": 260,
+        "width": 0.03355752542264023,
+        "invalid_beams": 48,
+        "true_pass": 99,
+        "point": {
+          "passed": 107,
+          "failed": 229,
+          "review": 0,
+          "false_pass": 37,
+          "false_fail": 29
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 0,
+          "review": 336,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.010684671434077586,
+        "median_fit_um": 2.9728618753786997
+      },
+      "reference": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 41,
+        "covered": 317,
+        "width": 0.031061969102830433,
+        "invalid_beams": 0,
+        "true_pass": 99,
+        "point": {
+          "passed": 90,
+          "failed": 246,
+          "review": 0,
+          "false_pass": 15,
+          "false_fail": 24
+        },
+        "decision": {
+          "passed": 21,
+          "failed": 157,
+          "review": 158,
+          "false_pass": 0,
+          "false_fail": 1
+        },
+        "median_error": 0.004933383391488633,
+        "median_fit_um": 6.34830134542257
+      },
+      "reference_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 43,
+        "covered": 318,
+        "width": 0.03078489203549073,
+        "invalid_beams": 0,
+        "true_pass": 99,
+        "point": {
+          "passed": 92,
+          "failed": 244,
+          "review": 0,
+          "false_pass": 15,
+          "false_fail": 22
+        },
+        "decision": {
+          "passed": 19,
+          "failed": 159,
+          "review": 158,
+          "false_pass": 0,
+          "false_fail": 1
+        },
+        "median_error": 0.004828288226818245,
+        "median_fit_um": 2.9553939422567583
+      },
+      "reference_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 22,
+        "covered": 246,
+        "width": 0.03173359691412225,
+        "invalid_beams": 48,
+        "true_pass": 99,
+        "point": {
+          "passed": 108,
+          "failed": 228,
+          "review": 0,
+          "false_pass": 37,
+          "false_fail": 28
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 0,
+          "review": 336,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.011220407130515753,
+        "median_fit_um": 2.966092461365669
+      }
+    },
+    "curved": {
+      "single": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 40,
+        "covered": 300,
+        "width": 0.046245944773156245,
+        "invalid_beams": 7,
+        "true_pass": 99,
+        "point": {
+          "passed": 88,
+          "failed": 248,
+          "review": 0,
+          "false_pass": 24,
+          "false_fail": 35
+        },
+        "decision": {
+          "passed": 5,
+          "failed": 93,
+          "review": 238,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.006826877806155096,
+        "median_fit_um": 3.014597697557586
+      },
+      "repeat": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 47,
+        "covered": 331,
+        "width": 0.04241414872475524,
+        "invalid_beams": 1,
+        "true_pass": 99,
+        "point": {
+          "passed": 93,
+          "failed": 243,
+          "review": 0,
+          "false_pass": 14,
+          "false_fail": 20
+        },
+        "decision": {
+          "passed": 5,
+          "failed": 108,
+          "review": 223,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.0034461357257740133,
+        "median_fit_um": 6.432183064983414
+      },
+      "repeat_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 47,
+        "covered": 331,
+        "width": 0.02908407915054556,
+        "invalid_beams": 1,
+        "true_pass": 99,
+        "point": {
+          "passed": 95,
+          "failed": 241,
+          "review": 0,
+          "false_pass": 10,
+          "false_fail": 14
+        },
+        "decision": {
+          "passed": 23,
+          "failed": 131,
+          "review": 182,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.002967049274616329,
+        "median_fit_um": 2.1819638878611345
+      },
+      "repeat_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 329,
+        "width": 0.03417497422796045,
+        "invalid_beams": 48,
+        "true_pass": 99,
+        "point": {
+          "passed": 95,
+          "failed": 241,
+          "review": 0,
+          "false_pass": 20,
+          "false_fail": 24
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 0,
+          "review": 336,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.006706587488153559,
+        "median_fit_um": 2.1846448683575383
+      },
+      "paired": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 33,
+        "covered": 283,
+        "width": 0.02101736776968033,
+        "invalid_beams": 2,
+        "true_pass": 99,
+        "point": {
+          "passed": 90,
+          "failed": 246,
+          "review": 0,
+          "false_pass": 19,
+          "false_fail": 28
+        },
+        "decision": {
+          "passed": 39,
+          "failed": 171,
+          "review": 126,
+          "false_pass": 5,
+          "false_fail": 0
+        },
+        "median_error": 0.0037898865887271427,
+        "median_fit_um": 5.594681912512897
+      },
+      "paired_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 33,
+        "covered": 280,
+        "width": 0.02060938273283819,
+        "invalid_beams": 2,
+        "true_pass": 99,
+        "point": {
+          "passed": 90,
+          "failed": 246,
+          "review": 0,
+          "false_pass": 19,
+          "false_fail": 28
+        },
+        "decision": {
+          "passed": 39,
+          "failed": 172,
+          "review": 125,
+          "false_pass": 5,
+          "false_fail": 0
+        },
+        "median_error": 0.0037558161245669908,
+        "median_fit_um": 2.028926545350198
+      },
+      "paired_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 34,
+        "covered": 286,
+        "width": 0.03503655164214603,
+        "invalid_beams": 47,
+        "true_pass": 99,
+        "point": {
+          "passed": 97,
+          "failed": 239,
+          "review": 0,
+          "false_pass": 28,
+          "false_fail": 30
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 3,
+          "review": 333,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.0074196404904398605,
+        "median_fit_um": 2.036784027491369
+      },
+      "interleaved": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 43,
+        "covered": 319,
+        "width": 0.02337806033347256,
+        "invalid_beams": 0,
+        "true_pass": 99,
+        "point": {
+          "passed": 93,
+          "failed": 243,
+          "review": 0,
+          "false_pass": 12,
+          "false_fail": 18
+        },
+        "decision": {
+          "passed": 39,
+          "failed": 170,
+          "review": 127,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.003283669506792819,
+        "median_fit_um": 6.387786657196822
+      },
+      "interleaved_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 46,
+        "covered": 326,
+        "width": 0.024894061570471138,
+        "invalid_beams": 0,
+        "true_pass": 99,
+        "point": {
+          "passed": 96,
+          "failed": 240,
+          "review": 0,
+          "false_pass": 12,
+          "false_fail": 15
+        },
+        "decision": {
+          "passed": 31,
+          "failed": 161,
+          "review": 144,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.003330545817668451,
+        "median_fit_um": 2.555325881726177
+      },
+      "interleaved_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 43,
+        "covered": 322,
+        "width": 0.03543899099312964,
+        "invalid_beams": 48,
+        "true_pass": 99,
+        "point": {
+          "passed": 97,
+          "failed": 239,
+          "review": 0,
+          "false_pass": 22,
+          "false_fail": 24
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 0,
+          "review": 336,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.006857085536559282,
+        "median_fit_um": 2.556959794263838
+      },
+      "reference": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 48,
+        "covered": 336,
+        "width": 0.028921576727853227,
+        "invalid_beams": 0,
+        "true_pass": 99,
+        "point": {
+          "passed": 89,
+          "failed": 247,
+          "review": 0,
+          "false_pass": 7,
+          "false_fail": 17
+        },
+        "decision": {
+          "passed": 23,
+          "failed": 145,
+          "review": 168,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.0031523165248685814,
+        "median_fit_um": 6.549591037911155
+      },
+      "reference_fit": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 48,
+        "covered": 336,
+        "width": 0.028729263752876433,
+        "invalid_beams": 0,
+        "true_pass": 99,
+        "point": {
+          "passed": 88,
+          "failed": 248,
+          "review": 0,
+          "false_pass": 7,
+          "false_fail": 18
+        },
+        "decision": {
+          "passed": 25,
+          "failed": 146,
+          "review": 165,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.003108475528385668,
+        "median_fit_um": 2.5895187256104473
+      },
+      "reference_limited": {
+        "n": 336,
+        "beams": 48,
+        "covered_beams": 45,
+        "covered": 327,
+        "width": 0.03364370212550649,
+        "invalid_beams": 43,
+        "true_pass": 99,
+        "point": {
+          "passed": 91,
+          "failed": 245,
+          "review": 0,
+          "false_pass": 19,
+          "false_fail": 27
+        },
+        "decision": {
+          "passed": 2,
+          "failed": 15,
+          "review": 319,
+          "false_pass": 0,
+          "false_fail": 0
+        },
+        "median_error": 0.007230499358307441,
+        "median_fit_um": 2.5927535300938716
+      }
+    }
+  },
+  "fixed_repeat_radius": {
+    "test": {
+      "single": {
+        "passed": 5,
+        "failed": 101,
+        "review": 230,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "repeat": {
+        "passed": 5,
+        "failed": 104,
+        "review": 227,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "repeat_fit": {
+        "passed": 3,
+        "failed": 90,
+        "review": 243,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "paired": {
+        "passed": 2,
+        "failed": 98,
+        "review": 236,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "paired_fit": {
+        "passed": 2,
+        "failed": 97,
+        "review": 237,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "interleaved": {
+        "passed": 5,
+        "failed": 103,
+        "review": 228,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "interleaved_fit": {
+        "passed": 3,
+        "failed": 101,
+        "review": 232,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "reference": {
+        "passed": 3,
+        "failed": 100,
+        "review": 233,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "reference_fit": {
+        "passed": 4,
+        "failed": 101,
+        "review": 231,
+        "false_pass": 0,
+        "false_fail": 0
+      }
+    },
+    "stress": {
+      "single": {
+        "passed": 9,
+        "failed": 107,
+        "review": 220,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "repeat": {
+        "passed": 7,
+        "failed": 100,
+        "review": 229,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "repeat_fit": {
+        "passed": 9,
+        "failed": 103,
+        "review": 224,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "paired": {
+        "passed": 9,
+        "failed": 115,
+        "review": 212,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "paired_fit": {
+        "passed": 9,
+        "failed": 114,
+        "review": 213,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "interleaved": {
+        "passed": 7,
+        "failed": 120,
+        "review": 209,
+        "false_pass": 0,
+        "false_fail": 1
+      },
+      "interleaved_fit": {
+        "passed": 7,
+        "failed": 116,
+        "review": 213,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "reference": {
+        "passed": 5,
+        "failed": 116,
+        "review": 215,
+        "false_pass": 0,
+        "false_fail": 1
+      },
+      "reference_fit": {
+        "passed": 5,
+        "failed": 116,
+        "review": 215,
+        "false_pass": 0,
+        "false_fail": 1
+      }
+    },
+    "combined": {
+      "single": {
+        "passed": 7,
+        "failed": 95,
+        "review": 234,
+        "false_pass": 1,
+        "false_fail": 0
+      },
+      "repeat": {
+        "passed": 5,
+        "failed": 97,
+        "review": 234,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "repeat_fit": {
+        "passed": 3,
+        "failed": 97,
+        "review": 236,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "paired": {
+        "passed": 6,
+        "failed": 113,
+        "review": 217,
+        "false_pass": 0,
+        "false_fail": 1
+      },
+      "paired_fit": {
+        "passed": 6,
+        "failed": 113,
+        "review": 217,
+        "false_pass": 0,
+        "false_fail": 1
+      },
+      "interleaved": {
+        "passed": 5,
+        "failed": 133,
+        "review": 198,
+        "false_pass": 0,
+        "false_fail": 3
+      },
+      "interleaved_fit": {
+        "passed": 3,
+        "failed": 127,
+        "review": 206,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "reference": {
+        "passed": 2,
+        "failed": 124,
+        "review": 210,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "reference_fit": {
+        "passed": 2,
+        "failed": 122,
+        "review": 212,
+        "false_pass": 0,
+        "false_fail": 0
+      }
+    },
+    "curved": {
+      "single": {
+        "passed": 5,
+        "failed": 96,
+        "review": 235,
+        "false_pass": 0,
+        "false_fail": 1
+      },
+      "repeat": {
+        "passed": 5,
+        "failed": 108,
+        "review": 223,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "repeat_fit": {
+        "passed": 5,
+        "failed": 96,
+        "review": 235,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "paired": {
+        "passed": 5,
+        "failed": 106,
+        "review": 225,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "paired_fit": {
+        "passed": 5,
+        "failed": 106,
+        "review": 225,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "interleaved": {
+        "passed": 6,
+        "failed": 105,
+        "review": 225,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "interleaved_fit": {
+        "passed": 3,
+        "failed": 101,
+        "review": 232,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "reference": {
+        "passed": 3,
+        "failed": 104,
+        "review": 229,
+        "false_pass": 0,
+        "false_fail": 0
+      },
+      "reference_fit": {
+        "passed": 3,
+        "failed": 103,
+        "review": 230,
+        "false_pass": 0,
+        "false_fail": 0
+      }
+    }
+  },
+  "calibration_sensitivity": {
+    "seed": 312,
+    "repeats": 1000,
+    "methods": {
+      "repeat_fit": {
+        "q05_q95": [
+          0.03701970227595336,
+          0.10868210273773535
+        ],
+        "test": {
+          "with_false_pass": 27,
+          "pass_p05_p95": [
+            0.0,
+            40.0
+          ]
+        },
+        "stress": {
+          "with_false_pass": 27,
+          "pass_p05_p95": [
+            0.0,
+            55.0
+          ]
+        },
+        "combined": {
+          "with_false_pass": 228,
+          "pass_p05_p95": [
+            0.0,
+            39.0
+          ]
+        },
+        "curved": {
+          "with_false_pass": 65,
+          "pass_p05_p95": [
+            0.0,
+            42.0
+          ]
+        }
+      },
+      "paired_fit": {
+        "q05_q95": [
+          0.03338313280556207,
+          0.04773650914324226
+        ],
+        "test": {
+          "with_false_pass": 402,
+          "pass_p05_p95": [
+            27.0,
+            46.0
+          ]
+        },
+        "stress": {
+          "with_false_pass": 988,
+          "pass_p05_p95": [
+            34.0,
+            54.0
+          ]
+        },
+        "combined": {
+          "with_false_pass": 0,
+          "pass_p05_p95": [
+            24.0,
+            39.0
+          ]
+        },
+        "curved": {
+          "with_false_pass": 988,
+          "pass_p05_p95": [
+            23.0,
+            44.0
+          ]
+        }
+      },
+      "interleaved_fit": {
+        "q05_q95": [
+          0.03438775686673291,
+          0.0573549531991579
+        ],
+        "test": {
+          "with_false_pass": 0,
+          "pass_p05_p95": [
+            17.0,
+            47.0
+          ]
+        },
+        "stress": {
+          "with_false_pass": 124,
+          "pass_p05_p95": [
+            26.0,
+            57.0
+          ]
+        },
+        "combined": {
+          "with_false_pass": 431,
+          "pass_p05_p95": [
+            21.0,
+            44.0
+          ]
+        },
+        "curved": {
+          "with_false_pass": 25,
+          "pass_p05_p95": [
+            19.0,
+            42.0
+          ]
+        }
+      },
+      "reference_fit": {
+        "q05_q95": [
+          0.04088575464219302,
+          0.05689668995128205
+        ],
+        "test": {
+          "with_false_pass": 0,
+          "pass_p05_p95": [
+            20.0,
+            36.0
+          ]
+        },
+        "stress": {
+          "with_false_pass": 1,
+          "pass_p05_p95": [
+            25.0,
+            45.0
+          ]
+        },
+        "combined": {
+          "with_false_pass": 84,
+          "pass_p05_p95": [
+            15.0,
+            32.0
+          ]
+        },
+        "curved": {
+          "with_false_pass": 0,
+          "pass_p05_p95": [
+            21.0,
+            38.0
+          ]
+        }
+      }
+    }
+  }
+}

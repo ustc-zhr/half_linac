@@ -1,0 +1,179 @@
+{
+  "limit": 1.01,
+  "particles": 20000,
+  "seeds": [
+    42,
+    43,
+    44
+  ],
+  "results": [
+    {
+      "source": "same",
+      "model": "linear",
+      "sigma_dp": null,
+      "candidates": 10,
+      "over_limit": 10,
+      "over_limit_caught": 0,
+      "over_limit_missed": [
+        "B_PRF07_gaussian",
+        "B_PRF07_image",
+        "B_PRF07_subset",
+        "B_PRF08_gaussian",
+        "B_PRF08_image",
+        "D_PRF07_gaussian",
+        "D_PRF07_image",
+        "D_PRF07_subset",
+        "D_PRF08_gaussian",
+        "D_PRF08_image"
+      ],
+      "over_limit_false_alarms": [],
+      "worse": 8,
+      "worse_caught": 0,
+      "worse_missed": [
+        "B_PRF07_gaussian",
+        "B_PRF07_image",
+        "B_PRF08_gaussian",
+        "D_PRF07_gaussian",
+        "D_PRF07_image",
+        "D_PRF07_subset",
+        "D_PRF08_gaussian",
+        "D_PRF08_image"
+      ],
+      "worse_false_alarms": []
+    },
+    {
+      "source": "same",
+      "model": "tracking",
+      "sigma_dp": 0.0,
+      "candidates": 10,
+      "over_limit": 10,
+      "over_limit_caught": 0,
+      "over_limit_missed": [
+        "B_PRF07_gaussian",
+        "B_PRF07_image",
+        "B_PRF07_subset",
+        "B_PRF08_gaussian",
+        "B_PRF08_image",
+        "D_PRF07_gaussian",
+        "D_PRF07_image",
+        "D_PRF07_subset",
+        "D_PRF08_gaussian",
+        "D_PRF08_image"
+      ],
+      "over_limit_false_alarms": [],
+      "worse": 8,
+      "worse_caught": 0,
+      "worse_missed": [
+        "B_PRF07_gaussian",
+        "B_PRF07_image",
+        "B_PRF08_gaussian",
+        "D_PRF07_gaussian",
+        "D_PRF07_image",
+        "D_PRF07_subset",
+        "D_PRF08_gaussian",
+        "D_PRF08_image"
+      ],
+      "worse_false_alarms": []
+    },
+    {
+      "source": "same",
+      "model": "tracking",
+      "sigma_dp": 0.002,
+      "candidates": 10,
+      "over_limit": 10,
+      "over_limit_caught": 0,
+      "over_limit_missed": [
+        "B_PRF07_gaussian",
+        "B_PRF07_image",
+        "B_PRF07_subset",
+        "B_PRF08_gaussian",
+        "B_PRF08_image",
+        "D_PRF07_gaussian",
+        "D_PRF07_image",
+        "D_PRF07_subset",
+        "D_PRF08_gaussian",
+        "D_PRF08_image"
+      ],
+      "over_limit_false_alarms": [],
+      "worse": 8,
+      "worse_caught": 0,
+      "worse_missed": [
+        "B_PRF07_gaussian",
+        "B_PRF07_image",
+        "B_PRF08_gaussian",
+        "D_PRF07_gaussian",
+        "D_PRF07_image",
+        "D_PRF07_subset",
+        "D_PRF08_gaussian",
+        "D_PRF08_image"
+      ],
+      "worse_false_alarms": []
+    },
+    {
+      "source": "cross",
+      "model": "linear",
+      "sigma_dp": null,
+      "candidates": 10,
+      "over_limit": 10,
+      "over_limit_caught": 6,
+      "over_limit_missed": [
+        "B_PRF07_subset",
+        "B_PRF08_image",
+        "D_PRF07_subset",
+        "D_PRF08_image"
+      ],
+      "over_limit_false_alarms": [],
+      "worse": 8,
+      "worse_caught": 6,
+      "worse_missed": [
+        "D_PRF07_subset",
+        "D_PRF08_image"
+      ],
+      "worse_false_alarms": []
+    },
+    {
+      "source": "cross",
+      "model": "tracking",
+      "sigma_dp": 0.0,
+      "candidates": 10,
+      "over_limit": 10,
+      "over_limit_caught": 6,
+      "over_limit_missed": [
+        "B_PRF07_subset",
+        "B_PRF08_image",
+        "D_PRF07_subset",
+        "D_PRF08_image"
+      ],
+      "over_limit_false_alarms": [],
+      "worse": 8,
+      "worse_caught": 6,
+      "worse_missed": [
+        "D_PRF07_subset",
+        "D_PRF08_image"
+      ],
+      "worse_false_alarms": []
+    },
+    {
+      "source": "cross",
+      "model": "tracking",
+      "sigma_dp": 0.002,
+      "candidates": 10,
+      "over_limit": 10,
+      "over_limit_caught": 6,
+      "over_limit_missed": [
+        "B_PRF07_subset",
+        "B_PRF08_image",
+        "D_PRF07_subset",
+        "D_PRF08_image"
+      ],
+      "over_limit_false_alarms": [],
+      "worse": 8,
+      "worse_caught": 6,
+      "worse_missed": [
+        "D_PRF07_subset",
+        "D_PRF08_image"
+      ],
+      "worse_false_alarms": []
+    }
+  ]
+}

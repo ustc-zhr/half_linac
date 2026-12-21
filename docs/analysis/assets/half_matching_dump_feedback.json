@@ -1,0 +1,212 @@
+{
+  "paths": {
+    "B_PRF07_subset": {
+      "image": {
+        "fraction": 1.0,
+        "actual_max": 1.0184640619522867
+      },
+      "split": {
+        "fraction": 0.0,
+        "actual_max": 1.1218523183988083
+      },
+      "particle": {
+        "fraction": 0.0,
+        "actual_max": 1.1218523183988083
+      },
+      "mono": {
+        "fraction": 0.75,
+        "actual_max": 1.0009743780469762
+      },
+      "curve_D": {
+        "fraction": 0.75,
+        "actual_max": 1.0009743780469762
+      },
+      "curve_M75": {
+        "fraction": 0.5,
+        "actual_max": 1.016907845388289
+      },
+      "truth": {
+        "fraction": 0.75,
+        "actual_max": 1.0009743780469762
+      }
+    },
+    "B_PRF08_image": {
+      "image": {
+        "fraction": 1.0,
+        "actual_max": 1.0254774101177446
+      },
+      "split": {
+        "fraction": 0.0,
+        "actual_max": 1.1218523183988083
+      },
+      "particle": {
+        "fraction": 0.0,
+        "actual_max": 1.1218523183988083
+      },
+      "mono": {
+        "fraction": 0.75,
+        "actual_max": 1.000606477746718
+      },
+      "curve_D": {
+        "fraction": 0.75,
+        "actual_max": 1.000606477746718
+      },
+      "curve_M75": {
+        "fraction": 0.5,
+        "actual_max": 1.0142402177885401
+      },
+      "truth": {
+        "fraction": 0.75,
+        "actual_max": 1.000606477746718
+      }
+    },
+    "D_PRF07_subset": {
+      "image": {
+        "fraction": 1.0,
+        "actual_max": 1.0186535350192827
+      },
+      "split": {
+        "fraction": 0.0,
+        "actual_max": 1.0004658717785588
+      },
+      "particle": {
+        "fraction": 0.0,
+        "actual_max": 1.0004658717785588
+      },
+      "mono": {
+        "fraction": 0.0,
+        "actual_max": 1.0004658717785588
+      },
+      "curve_D": {
+        "fraction": 0.0,
+        "actual_max": 1.0004658717785588
+      },
+      "curve_M75": {
+        "fraction": 0.0,
+        "actual_max": 1.0004658717785588
+      },
+      "truth": {
+        "fraction": 0.0,
+        "actual_max": 1.0004658717785588
+      }
+    },
+    "D_PRF08_image": {
+      "image": {
+        "fraction": 1.0,
+        "actual_max": 1.026409838008945
+      },
+      "split": {
+        "fraction": 0.0,
+        "actual_max": 1.0004658717785588
+      },
+      "particle": {
+        "fraction": 0.0,
+        "actual_max": 1.0004658717785588
+      },
+      "mono": {
+        "fraction": 0.0,
+        "actual_max": 1.0004658717785588
+      },
+      "curve_D": {
+        "fraction": 0.0,
+        "actual_max": 1.0004658717785588
+      },
+      "curve_M75": {
+        "fraction": 0.0,
+        "actual_max": 1.0004658717785588
+      },
+      "truth": {
+        "fraction": 0.0,
+        "actual_max": 1.0004658717785588
+      }
+    }
+  },
+  "holdout": {
+    "image": {
+      "n": 16,
+      "rho": -0.3911764705882353,
+      "picked": "test_05",
+      "actual_max": 1.0259965303505965
+    },
+    "split": {
+      "n": 16,
+      "rho": 0.5941176470588235,
+      "picked": "test_04",
+      "actual_max": 1.0077009273516815
+    },
+    "particle": {
+      "n": 16,
+      "rho": 0.6029411764705882,
+      "picked": "test_04",
+      "actual_max": 1.0077009273516815
+    },
+    "mono": {
+      "n": 16,
+      "rho": 0.8558823529411764,
+      "picked": "test_02",
+      "actual_max": 1.0021511035460833
+    },
+    "curve_D": {
+      "n": 16,
+      "rho": 0.55,
+      "picked": "test_11",
+      "actual_max": 1.0010718879459972
+    },
+    "curve_M75": {
+      "n": 16,
+      "rho": 0.42352941176470593,
+      "picked": "test_03",
+      "actual_max": 1.003219476001675
+    },
+    "truth": {
+      "n": 16,
+      "rho": 1.0,
+      "picked": "test_11",
+      "actual_max": 1.0010718879459972
+    }
+  },
+  "holdout_pass": 13,
+  "grid": [
+    0.0,
+    0.05,
+    0.1,
+    0.15,
+    0.2,
+    0.4,
+    0.6,
+    0.8,
+    1.0,
+    1.2,
+    1.4,
+    1.6,
+    1.8,
+    2.0,
+    2.1,
+    2.15,
+    2.2,
+    2.25,
+    2.3,
+    2.35,
+    2.4,
+    2.6,
+    2.8,
+    3.0
+  ],
+  "windows": [
+    [
+      1.6,
+      2.8
+    ],
+    [
+      0.0,
+      1.2
+    ]
+  ],
+  "limit": 1.01,
+  "cases": 37,
+  "pc": 4302.316326049704,
+  "count": 21136,
+  "qdu02": 1.0,
+  "pitch_mm": 0.0289,
+  "fingerprint": "5a65932fd1ecad33b17cbe14d0f3dbd357e8d0d97297e0779d51ce93eb19c199"
+}

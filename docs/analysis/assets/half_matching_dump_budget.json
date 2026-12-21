@@ -1,0 +1,2495 @@
+{
+  "seeds": [
+    301,
+    302,
+    303,
+    304,
+    305,
+    306,
+    307,
+    308,
+    309,
+    310
+  ],
+  "repeats": 2,
+  "draws": 500,
+  "limit": 1.01,
+  "review_candidates": 197,
+  "search_evaluations": 1320,
+  "results": [
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "cap": 30,
+      "policy": "pooled",
+      "passed": 0.6814,
+      "wrong": 0.0086,
+      "hold": 0.31,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0086,
+      "half_step": 0.0,
+      "no_candidate": 0.1,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 29.4,
+      "evaluations": 8.0,
+      "reviews": 0.9,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "cap": 30,
+      "policy": "both",
+      "passed": 0.5498000000000001,
+      "wrong": 0.0021999999999999997,
+      "hold": 0.44799999999999995,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0021999999999999997,
+      "half_step": 0.0,
+      "no_candidate": 0.1,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 29.4,
+      "evaluations": 8.0,
+      "reviews": 0.9,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "cap": 30,
+      "policy": "early_pooled",
+      "passed": 0.6814,
+      "wrong": 0.0086,
+      "hold": 0.31,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0086,
+      "half_step": 0.0,
+      "no_candidate": 0.1,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 29.4,
+      "evaluations": 8.0,
+      "reviews": 0.9,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "cap": 30,
+      "policy": "early",
+      "passed": 0.5498000000000001,
+      "wrong": 0.0021999999999999997,
+      "hold": 0.44799999999999995,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0021999999999999997,
+      "half_step": 0.0,
+      "no_candidate": 0.1,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 29.4,
+      "evaluations": 8.0,
+      "reviews": 0.9,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "cap": 30,
+      "policy": "reserve",
+      "passed": 0.3794,
+      "wrong": 0.0052,
+      "hold": 0.6154000000000001,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0052,
+      "half_step": 0.0052,
+      "no_candidate": 0.5,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 27.0,
+      "evaluations": 8.0,
+      "reviews": 0.5,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "cap": 48,
+      "policy": "pooled",
+      "passed": 0.923,
+      "wrong": 0.0,
+      "hold": 0.077,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 48.0,
+      "evaluations": 14.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "cap": 48,
+      "policy": "both",
+      "passed": 0.835,
+      "wrong": 0.0,
+      "hold": 0.16499999999999998,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 48.0,
+      "evaluations": 14.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "cap": 48,
+      "policy": "early_pooled",
+      "passed": 0.8951999999999998,
+      "wrong": 0.013999999999999999,
+      "hold": 0.0908,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.013999999999999999,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.7882,
+      "images": 34.3818,
+      "evaluations": 9.1418,
+      "reviews": 1.1594000000000002,
+      "second_review": 0.1594,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "cap": 48,
+      "policy": "early",
+      "passed": 0.7786,
+      "wrong": 0.01,
+      "hold": 0.21139999999999998,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.01,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.6362,
+      "images": 36.737399999999994,
+      "evaluations": 9.7078,
+      "reviews": 1.269,
+      "second_review": 0.26899999999999996,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "cap": 48,
+      "policy": "reserve",
+      "passed": 0.5636,
+      "wrong": 0.0078,
+      "hold": 0.4286,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0078,
+      "half_step": 0.0052,
+      "no_candidate": 0.3,
+      "available": 1.0,
+      "early_stop": 0.5688,
+      "images": 36.327000000000005,
+      "evaluations": 10.6774,
+      "reviews": 0.7158,
+      "second_review": 0.0158,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "cap": 72,
+      "policy": "pooled",
+      "passed": 0.9964000000000001,
+      "wrong": 0.0,
+      "hold": 0.0036,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 72.0,
+      "evaluations": 22.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "cap": 72,
+      "policy": "both",
+      "passed": 0.9667999999999999,
+      "wrong": 0.0,
+      "hold": 0.0332,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 72.0,
+      "evaluations": 22.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "cap": 72,
+      "policy": "early_pooled",
+      "passed": 0.9746,
+      "wrong": 0.0086,
+      "hold": 0.016800000000000002,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0086,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.7882,
+      "images": 39.7794,
+      "evaluations": 10.8362,
+      "reviews": 1.2118000000000002,
+      "second_review": 0.21180000000000004,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "cap": 72,
+      "policy": "early",
+      "passed": 0.9332,
+      "wrong": 0.0021999999999999997,
+      "hold": 0.0646,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0021999999999999997,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.6362,
+      "images": 46.037400000000005,
+      "evaluations": 12.6182,
+      "reviews": 1.3638,
+      "second_review": 0.3638,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "cap": 72,
+      "policy": "reserve",
+      "passed": 0.7182000000000001,
+      "wrong": 0.0052,
+      "hold": 0.2766,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0052,
+      "half_step": 0.0052,
+      "no_candidate": 0.2,
+      "available": 1.0,
+      "early_stop": 0.6083999999999999,
+      "images": 46.6794,
+      "evaluations": 13.729,
+      "reviews": 0.9154,
+      "second_review": 0.11539999999999999,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "cap": 30,
+      "policy": "pooled",
+      "passed": 0.5366,
+      "wrong": 0.052000000000000005,
+      "hold": 0.4114,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.052000000000000005,
+      "half_step": 0.0288,
+      "no_candidate": 0.1,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 29.4,
+      "evaluations": 8.0,
+      "reviews": 0.9,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "cap": 30,
+      "policy": "both",
+      "passed": 0.36619999999999997,
+      "wrong": 0.016,
+      "hold": 0.6178000000000001,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.016,
+      "half_step": 0.009600000000000001,
+      "no_candidate": 0.1,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 29.4,
+      "evaluations": 8.0,
+      "reviews": 0.9,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "cap": 30,
+      "policy": "early_pooled",
+      "passed": 0.5366,
+      "wrong": 0.052000000000000005,
+      "hold": 0.4114,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.052000000000000005,
+      "half_step": 0.0288,
+      "no_candidate": 0.1,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 29.4,
+      "evaluations": 8.0,
+      "reviews": 0.9,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "cap": 30,
+      "policy": "early",
+      "passed": 0.36619999999999997,
+      "wrong": 0.016,
+      "hold": 0.6178000000000001,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.016,
+      "half_step": 0.009600000000000001,
+      "no_candidate": 0.1,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 29.4,
+      "evaluations": 8.0,
+      "reviews": 0.9,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "cap": 30,
+      "policy": "reserve",
+      "passed": 0.2818,
+      "wrong": 0.009600000000000001,
+      "hold": 0.7086,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.009600000000000001,
+      "half_step": 0.009600000000000001,
+      "no_candidate": 0.5,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 27.0,
+      "evaluations": 8.0,
+      "reviews": 0.5,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "cap": 48,
+      "policy": "pooled",
+      "passed": 0.6964,
+      "wrong": 0.0632,
+      "hold": 0.24040000000000003,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0632,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 48.0,
+      "evaluations": 14.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "cap": 48,
+      "policy": "both",
+      "passed": 0.5474,
+      "wrong": 0.0218,
+      "hold": 0.43079999999999996,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0218,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 48.0,
+      "evaluations": 14.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "cap": 48,
+      "policy": "early_pooled",
+      "passed": 0.7316,
+      "wrong": 0.0802,
+      "hold": 0.1882,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0802,
+      "half_step": 0.0288,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.6632,
+      "images": 35.673,
+      "evaluations": 9.421800000000001,
+      "reviews": 1.2346,
+      "second_review": 0.2346,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "cap": 48,
+      "policy": "early",
+      "passed": 0.5871999999999999,
+      "wrong": 0.030199999999999998,
+      "hold": 0.3826,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.030199999999999998,
+      "half_step": 0.009600000000000001,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.425,
+      "images": 39.5736,
+      "evaluations": 10.3428,
+      "reviews": 1.4242,
+      "second_review": 0.4242,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "cap": 48,
+      "policy": "reserve",
+      "passed": 0.359,
+      "wrong": 0.031,
+      "hold": 0.6100000000000001,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.031,
+      "half_step": 0.0164,
+      "no_candidate": 0.4,
+      "available": 1.0,
+      "early_stop": 0.3342,
+      "images": 39.3396,
+      "evaluations": 11.506,
+      "reviews": 0.8036,
+      "second_review": 0.2036,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "cap": 72,
+      "policy": "pooled",
+      "passed": 0.8262,
+      "wrong": 0.0,
+      "hold": 0.1738,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 72.0,
+      "evaluations": 22.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "cap": 72,
+      "policy": "both",
+      "passed": 0.6372,
+      "wrong": 0.0,
+      "hold": 0.3628,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 72.0,
+      "evaluations": 22.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "cap": 72,
+      "policy": "early_pooled",
+      "passed": 0.7978,
+      "wrong": 0.0696,
+      "hold": 0.1326,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0696,
+      "half_step": 0.0288,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.6632,
+      "images": 44.3694,
+      "evaluations": 12.116200000000001,
+      "reviews": 1.3367999999999998,
+      "second_review": 0.3368,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "cap": 72,
+      "policy": "early",
+      "passed": 0.659,
+      "wrong": 0.0246,
+      "hold": 0.3164,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0246,
+      "half_step": 0.009600000000000001,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.425,
+      "images": 54.2784,
+      "evaluations": 14.9428,
+      "reviews": 1.575,
+      "second_review": 0.575,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "cap": 72,
+      "policy": "reserve",
+      "passed": 0.38659999999999994,
+      "wrong": 0.026000000000000002,
+      "hold": 0.5874,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.026000000000000002,
+      "half_step": 0.009600000000000001,
+      "no_candidate": 0.3,
+      "available": 1.0,
+      "early_stop": 0.3356,
+      "images": 55.69200000000001,
+      "evaluations": 16.632399999999997,
+      "reviews": 0.9658,
+      "second_review": 0.2658,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "cap": 30,
+      "policy": "pooled",
+      "passed": 0.194,
+      "wrong": 0.059800000000000006,
+      "hold": 0.7462000000000001,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.059800000000000006,
+      "half_step": 0.0,
+      "no_candidate": 0.4,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 27.6,
+      "evaluations": 8.0,
+      "reviews": 0.6,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "cap": 30,
+      "policy": "both",
+      "passed": 0.07880000000000001,
+      "wrong": 0.014400000000000001,
+      "hold": 0.9067999999999999,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.014400000000000001,
+      "half_step": 0.0,
+      "no_candidate": 0.4,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 27.6,
+      "evaluations": 8.0,
+      "reviews": 0.6,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "cap": 30,
+      "policy": "early_pooled",
+      "passed": 0.194,
+      "wrong": 0.059800000000000006,
+      "hold": 0.7462000000000001,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.059800000000000006,
+      "half_step": 0.0,
+      "no_candidate": 0.4,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 27.6,
+      "evaluations": 8.0,
+      "reviews": 0.6,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "cap": 30,
+      "policy": "early",
+      "passed": 0.07880000000000001,
+      "wrong": 0.014400000000000001,
+      "hold": 0.9067999999999999,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.014400000000000001,
+      "half_step": 0.0,
+      "no_candidate": 0.4,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 27.6,
+      "evaluations": 8.0,
+      "reviews": 0.6,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "cap": 30,
+      "policy": "reserve",
+      "passed": 0.05920000000000001,
+      "wrong": 0.0178,
+      "hold": 0.923,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0178,
+      "half_step": 0.010199999999999999,
+      "no_candidate": 0.5,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 27.0,
+      "evaluations": 8.0,
+      "reviews": 0.5,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "cap": 48,
+      "policy": "pooled",
+      "passed": 0.285,
+      "wrong": 0.10500000000000001,
+      "hold": 0.6100000000000001,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.10500000000000001,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 48.0,
+      "evaluations": 14.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "cap": 48,
+      "policy": "both",
+      "passed": 0.10580000000000003,
+      "wrong": 0.023,
+      "hold": 0.8712,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.023,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 48.0,
+      "evaluations": 14.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "cap": 48,
+      "policy": "early_pooled",
+      "passed": 0.29660000000000003,
+      "wrong": 0.124,
+      "hold": 0.5793999999999999,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.124,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.344,
+      "images": 39.3966,
+      "evaluations": 10.7758,
+      "reviews": 1.1782,
+      "second_review": 0.17819999999999997,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "cap": 48,
+      "policy": "early",
+      "passed": 0.1538,
+      "wrong": 0.0268,
+      "hold": 0.8194000000000001,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0268,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.11760000000000001,
+      "images": 42.5796,
+      "evaluations": 11.565599999999998,
+      "reviews": 1.3138,
+      "second_review": 0.3138,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "cap": 48,
+      "policy": "reserve",
+      "passed": 0.079,
+      "wrong": 0.040400000000000005,
+      "hold": 0.8805999999999999,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.040400000000000005,
+      "half_step": 0.0268,
+      "no_candidate": 0.3,
+      "available": 1.0,
+      "early_stop": 0.08299999999999999,
+      "images": 42.6552,
+      "evaluations": 12.279999999999998,
+      "reviews": 0.9692000000000001,
+      "second_review": 0.2692,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "cap": 72,
+      "policy": "pooled",
+      "passed": 0.5186,
+      "wrong": 0.057800000000000004,
+      "hold": 0.4236,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.057800000000000004,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 72.0,
+      "evaluations": 22.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "cap": 72,
+      "policy": "both",
+      "passed": 0.2212,
+      "wrong": 0.013799999999999998,
+      "hold": 0.7649999999999999,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.013799999999999998,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 72.0,
+      "evaluations": 22.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "cap": 72,
+      "policy": "early_pooled",
+      "passed": 0.5794,
+      "wrong": 0.124,
+      "hold": 0.29660000000000003,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.124,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.344,
+      "images": 57.4902,
+      "evaluations": 16.023799999999998,
+      "reviews": 1.5698,
+      "second_review": 0.5698000000000001,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "cap": 72,
+      "policy": "early",
+      "passed": 0.30460000000000004,
+      "wrong": 0.0268,
+      "hold": 0.6686000000000001,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0268,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.11760000000000001,
+      "images": 66.58560000000001,
+      "evaluations": 18.6248,
+      "reviews": 1.7852000000000001,
+      "second_review": 0.7852,
+      "over_limit": 0.0
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "cap": 72,
+      "policy": "reserve",
+      "passed": 0.18600000000000003,
+      "wrong": 0.032600000000000004,
+      "hold": 0.7814,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.032600000000000004,
+      "half_step": 0.010199999999999999,
+      "no_candidate": 0.2,
+      "available": 1.0,
+      "early_stop": 0.1266,
+      "images": 65.19480000000001,
+      "evaluations": 19.285200000000003,
+      "reviews": 1.2232,
+      "second_review": 0.4232,
+      "over_limit": 0.0
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "cap": 30,
+      "policy": "pooled",
+      "passed": 0.45600000000000007,
+      "wrong": 0.28280000000000005,
+      "hold": 0.2612,
+      "wrong_quality": 0.28280000000000005,
+      "wrong_optics": 0.0,
+      "half_step": 0.0,
+      "no_candidate": 0.2,
+      "available": 0.7,
+      "early_stop": 0.0,
+      "images": 28.8,
+      "evaluations": 8.0,
+      "reviews": 0.8,
+      "second_review": 0.0,
+      "over_limit": 1.7
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "cap": 30,
+      "policy": "both",
+      "passed": 0.3994,
+      "wrong": 0.24080000000000004,
+      "hold": 0.3598,
+      "wrong_quality": 0.24080000000000004,
+      "wrong_optics": 0.0,
+      "half_step": 0.0,
+      "no_candidate": 0.2,
+      "available": 0.7,
+      "early_stop": 0.0,
+      "images": 28.8,
+      "evaluations": 8.0,
+      "reviews": 0.8,
+      "second_review": 0.0,
+      "over_limit": 1.7
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "cap": 30,
+      "policy": "early_pooled",
+      "passed": 0.45600000000000007,
+      "wrong": 0.28280000000000005,
+      "hold": 0.2612,
+      "wrong_quality": 0.28280000000000005,
+      "wrong_optics": 0.0,
+      "half_step": 0.0,
+      "no_candidate": 0.2,
+      "available": 0.7,
+      "early_stop": 0.0,
+      "images": 28.8,
+      "evaluations": 8.0,
+      "reviews": 0.8,
+      "second_review": 0.0,
+      "over_limit": 1.7
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "cap": 30,
+      "policy": "early",
+      "passed": 0.3994,
+      "wrong": 0.24080000000000004,
+      "hold": 0.3598,
+      "wrong_quality": 0.24080000000000004,
+      "wrong_optics": 0.0,
+      "half_step": 0.0,
+      "no_candidate": 0.2,
+      "available": 0.7,
+      "early_stop": 0.0,
+      "images": 28.8,
+      "evaluations": 8.0,
+      "reviews": 0.8,
+      "second_review": 0.0,
+      "over_limit": 1.7
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "cap": 30,
+      "policy": "reserve",
+      "passed": 0.5067999999999999,
+      "wrong": 0.0,
+      "hold": 0.4932,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0,
+      "half_step": 0.0,
+      "no_candidate": 0.4,
+      "available": 0.7,
+      "early_stop": 0.0,
+      "images": 27.6,
+      "evaluations": 8.0,
+      "reviews": 0.6,
+      "second_review": 0.0,
+      "over_limit": 1.7
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "cap": 48,
+      "policy": "pooled",
+      "passed": 0.5,
+      "wrong": 0.481,
+      "hold": 0.019,
+      "wrong_quality": 0.481,
+      "wrong_optics": 0.0,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 0.8,
+      "early_stop": 0.0,
+      "images": 48.0,
+      "evaluations": 14.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 3.4
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "cap": 48,
+      "policy": "both",
+      "passed": 0.49559999999999993,
+      "wrong": 0.4232,
+      "hold": 0.08120000000000001,
+      "wrong_quality": 0.4232,
+      "wrong_optics": 0.0,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 0.8,
+      "early_stop": 0.0,
+      "images": 48.0,
+      "evaluations": 14.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 3.4
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "cap": 48,
+      "policy": "early_pooled",
+      "passed": 0.601,
+      "wrong": 0.38659999999999994,
+      "hold": 0.0124,
+      "wrong_quality": 0.38099999999999995,
+      "wrong_optics": 0.0056,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 0.8,
+      "early_stop": 0.9369999999999999,
+      "images": 33.8016,
+      "evaluations": 9.1448,
+      "reviews": 1.0612,
+      "second_review": 0.0612,
+      "over_limit": 2.0766
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "cap": 48,
+      "policy": "early",
+      "passed": 0.603,
+      "wrong": 0.33419999999999994,
+      "hold": 0.0628,
+      "wrong_quality": 0.328,
+      "wrong_optics": 0.0062,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 0.8,
+      "early_stop": 0.8204,
+      "images": 35.5764,
+      "evaluations": 9.5392,
+      "reviews": 1.1598000000000002,
+      "second_review": 0.1598,
+      "over_limit": 2.1973999999999996
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "cap": 48,
+      "policy": "reserve",
+      "passed": 0.6588,
+      "wrong": 0.017599999999999998,
+      "hold": 0.32359999999999994,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.017599999999999998,
+      "half_step": 0.0021999999999999997,
+      "no_candidate": 0.2,
+      "available": 0.8,
+      "early_stop": 0.6199999999999999,
+      "images": 36.638999999999996,
+      "evaluations": 10.426599999999999,
+      "reviews": 0.8932,
+      "second_review": 0.0932,
+      "over_limit": 2.4154000000000004
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "cap": 72,
+      "policy": "pooled",
+      "passed": 0.5998,
+      "wrong": 0.383,
+      "hold": 0.0172,
+      "wrong_quality": 0.383,
+      "wrong_optics": 0.0,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 0.9,
+      "early_stop": 0.0,
+      "images": 72.0,
+      "evaluations": 22.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 7.4
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "cap": 72,
+      "policy": "both",
+      "passed": 0.5980000000000001,
+      "wrong": 0.3436,
+      "hold": 0.05840000000000001,
+      "wrong_quality": 0.3436,
+      "wrong_optics": 0.0,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 0.9,
+      "early_stop": 0.0,
+      "images": 72.0,
+      "evaluations": 22.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 7.4
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "cap": 72,
+      "policy": "early_pooled",
+      "passed": 0.601,
+      "wrong": 0.3884,
+      "hold": 0.0106,
+      "wrong_quality": 0.38280000000000003,
+      "wrong_optics": 0.0056,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 0.8,
+      "early_stop": 0.9369999999999999,
+      "images": 35.3244,
+      "evaluations": 9.6488,
+      "reviews": 1.0630000000000002,
+      "second_review": 0.06299999999999999,
+      "over_limit": 2.256
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "cap": 72,
+      "policy": "early",
+      "passed": 0.6056,
+      "wrong": 0.3518,
+      "hold": 0.0426,
+      "wrong_quality": 0.3456,
+      "wrong_optics": 0.0062,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 0.8,
+      "early_stop": 0.8204,
+      "images": 39.999,
+      "evaluations": 10.9738,
+      "reviews": 1.1796000000000002,
+      "second_review": 0.1796,
+      "over_limit": 2.7554000000000003
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "cap": 72,
+      "policy": "reserve",
+      "passed": 0.8356,
+      "wrong": 0.017599999999999998,
+      "hold": 0.14679999999999999,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.017599999999999998,
+      "half_step": 0.0021999999999999997,
+      "no_candidate": 0.0,
+      "available": 0.9,
+      "early_stop": 0.7946,
+      "images": 45.14640000000001,
+      "evaluations": 12.857999999999999,
+      "reviews": 1.0954000000000002,
+      "second_review": 0.09540000000000001,
+      "over_limit": 3.5140000000000002
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "cap": 30,
+      "policy": "pooled",
+      "passed": 0.41879999999999995,
+      "wrong": 0.2646,
+      "hold": 0.31660000000000005,
+      "wrong_quality": 0.2646,
+      "wrong_optics": 0.0194,
+      "half_step": 0.0,
+      "no_candidate": 0.1,
+      "available": 0.7,
+      "early_stop": 0.0,
+      "images": 29.4,
+      "evaluations": 8.0,
+      "reviews": 0.9,
+      "second_review": 0.0,
+      "over_limit": 1.7
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "cap": 30,
+      "policy": "both",
+      "passed": 0.3084,
+      "wrong": 0.1654,
+      "hold": 0.5262,
+      "wrong_quality": 0.1654,
+      "wrong_optics": 0.0052,
+      "half_step": 0.0,
+      "no_candidate": 0.1,
+      "available": 0.7,
+      "early_stop": 0.0,
+      "images": 29.4,
+      "evaluations": 8.0,
+      "reviews": 0.9,
+      "second_review": 0.0,
+      "over_limit": 1.7
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "cap": 30,
+      "policy": "early_pooled",
+      "passed": 0.41879999999999995,
+      "wrong": 0.2646,
+      "hold": 0.31660000000000005,
+      "wrong_quality": 0.2646,
+      "wrong_optics": 0.0194,
+      "half_step": 0.0,
+      "no_candidate": 0.1,
+      "available": 0.7,
+      "early_stop": 0.0,
+      "images": 29.4,
+      "evaluations": 8.0,
+      "reviews": 0.9,
+      "second_review": 0.0,
+      "over_limit": 1.7
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "cap": 30,
+      "policy": "early",
+      "passed": 0.3084,
+      "wrong": 0.1654,
+      "hold": 0.5262,
+      "wrong_quality": 0.1654,
+      "wrong_optics": 0.0052,
+      "half_step": 0.0,
+      "no_candidate": 0.1,
+      "available": 0.7,
+      "early_stop": 0.0,
+      "images": 29.4,
+      "evaluations": 8.0,
+      "reviews": 0.9,
+      "second_review": 0.0,
+      "over_limit": 1.7
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "cap": 30,
+      "policy": "reserve",
+      "passed": 0.325,
+      "wrong": 0.009600000000000001,
+      "hold": 0.6654,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.009600000000000001,
+      "half_step": 0.009600000000000001,
+      "no_candidate": 0.4,
+      "available": 0.7,
+      "early_stop": 0.0,
+      "images": 27.6,
+      "evaluations": 8.0,
+      "reviews": 0.6,
+      "second_review": 0.0,
+      "over_limit": 1.7
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "cap": 48,
+      "policy": "pooled",
+      "passed": 0.38239999999999996,
+      "wrong": 0.4064,
+      "hold": 0.2112,
+      "wrong_quality": 0.4064,
+      "wrong_optics": 0.0194,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 48.0,
+      "evaluations": 14.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 3.2
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "cap": 48,
+      "policy": "both",
+      "passed": 0.30219999999999997,
+      "wrong": 0.3372,
+      "hold": 0.3606,
+      "wrong_quality": 0.3372,
+      "wrong_optics": 0.0052,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 48.0,
+      "evaluations": 14.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 3.2
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "cap": 48,
+      "policy": "early_pooled",
+      "passed": 0.6146,
+      "wrong": 0.31039999999999995,
+      "hold": 0.07500000000000001,
+      "wrong_quality": 0.31039999999999995,
+      "wrong_optics": 0.0194,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 0.9124000000000001,
+      "early_stop": 0.7664000000000001,
+      "images": 34.8498,
+      "evaluations": 9.1834,
+      "reviews": 1.2166000000000001,
+      "second_review": 0.21660000000000004,
+      "over_limit": 1.7993999999999999
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "cap": 48,
+      "policy": "early",
+      "passed": 0.48840000000000006,
+      "wrong": 0.26159999999999994,
+      "hold": 0.25,
+      "wrong_quality": 0.26159999999999994,
+      "wrong_optics": 0.0052,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 0.9625999999999999,
+      "early_stop": 0.5193999999999999,
+      "images": 38.73479999999999,
+      "evaluations": 10.0592,
+      "reviews": 1.4262,
+      "second_review": 0.42619999999999997,
+      "over_limit": 1.9695999999999998
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "cap": 48,
+      "policy": "reserve",
+      "passed": 0.5113999999999999,
+      "wrong": 0.0388,
+      "hold": 0.44980000000000003,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0388,
+      "half_step": 0.0164,
+      "no_candidate": 0.0,
+      "available": 0.9822,
+      "early_stop": 0.4558,
+      "images": 38.93339999999999,
+      "evaluations": 10.447,
+      "reviews": 1.2654,
+      "second_review": 0.26539999999999997,
+      "over_limit": 2.0718
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "cap": 72,
+      "policy": "pooled",
+      "passed": 0.36419999999999997,
+      "wrong": 0.4354,
+      "hold": 0.2004,
+      "wrong_quality": 0.4354,
+      "wrong_optics": 0.0,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 72.0,
+      "evaluations": 22.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 6.1
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "cap": 72,
+      "policy": "both",
+      "passed": 0.26759999999999995,
+      "wrong": 0.358,
+      "hold": 0.37439999999999996,
+      "wrong_quality": 0.358,
+      "wrong_optics": 0.0,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 72.0,
+      "evaluations": 22.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 6.1
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "cap": 72,
+      "policy": "early_pooled",
+      "passed": 0.5384,
+      "wrong": 0.36460000000000004,
+      "hold": 0.09700000000000002,
+      "wrong_quality": 0.364,
+      "wrong_optics": 0.02,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 0.9124000000000001,
+      "early_stop": 0.7664000000000001,
+      "images": 40.5582,
+      "evaluations": 11.052200000000001,
+      "reviews": 1.2336,
+      "second_review": 0.23360000000000003,
+      "over_limit": 2.4059999999999997
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "cap": 72,
+      "policy": "early",
+      "passed": 0.41839999999999994,
+      "wrong": 0.3372,
+      "hold": 0.2444,
+      "wrong_quality": 0.3362,
+      "wrong_optics": 0.0062,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 0.9625999999999999,
+      "early_stop": 0.5193999999999999,
+      "images": 50.595600000000005,
+      "evaluations": 13.904000000000002,
+      "reviews": 1.4805999999999997,
+      "second_review": 0.4806000000000001,
+      "over_limit": 3.3497999999999997
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "cap": 72,
+      "policy": "reserve",
+      "passed": 0.5302,
+      "wrong": 0.033600000000000005,
+      "hold": 0.43620000000000003,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.033600000000000005,
+      "half_step": 0.009600000000000001,
+      "no_candidate": 0.0,
+      "available": 0.9822,
+      "early_stop": 0.4558,
+      "images": 52.4874,
+      "evaluations": 14.8006,
+      "reviews": 1.3476000000000001,
+      "second_review": 0.34759999999999996,
+      "over_limit": 3.7914000000000003
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "cap": 30,
+      "policy": "pooled",
+      "passed": 0.14220000000000002,
+      "wrong": 0.1908,
+      "hold": 0.667,
+      "wrong_quality": 0.16040000000000001,
+      "wrong_optics": 0.057600000000000005,
+      "half_step": 0.0,
+      "no_candidate": 0.3,
+      "available": 0.7,
+      "early_stop": 0.0,
+      "images": 28.2,
+      "evaluations": 8.0,
+      "reviews": 0.7,
+      "second_review": 0.0,
+      "over_limit": 1.7
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "cap": 30,
+      "policy": "both",
+      "passed": 0.05920000000000001,
+      "wrong": 0.071,
+      "hold": 0.8698,
+      "wrong_quality": 0.0634,
+      "wrong_optics": 0.0132,
+      "half_step": 0.0,
+      "no_candidate": 0.3,
+      "available": 0.7,
+      "early_stop": 0.0,
+      "images": 28.2,
+      "evaluations": 8.0,
+      "reviews": 0.7,
+      "second_review": 0.0,
+      "over_limit": 1.7
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "cap": 30,
+      "policy": "early_pooled",
+      "passed": 0.14220000000000002,
+      "wrong": 0.1908,
+      "hold": 0.667,
+      "wrong_quality": 0.16040000000000001,
+      "wrong_optics": 0.057600000000000005,
+      "half_step": 0.0,
+      "no_candidate": 0.3,
+      "available": 0.7,
+      "early_stop": 0.0,
+      "images": 28.2,
+      "evaluations": 8.0,
+      "reviews": 0.7,
+      "second_review": 0.0,
+      "over_limit": 1.7
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "cap": 30,
+      "policy": "early",
+      "passed": 0.05920000000000001,
+      "wrong": 0.071,
+      "hold": 0.8698,
+      "wrong_quality": 0.0634,
+      "wrong_optics": 0.0132,
+      "half_step": 0.0,
+      "no_candidate": 0.3,
+      "available": 0.7,
+      "early_stop": 0.0,
+      "images": 28.2,
+      "evaluations": 8.0,
+      "reviews": 0.7,
+      "second_review": 0.0,
+      "over_limit": 1.7
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "cap": 30,
+      "policy": "reserve",
+      "passed": 0.05920000000000001,
+      "wrong": 0.0178,
+      "hold": 0.923,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0178,
+      "half_step": 0.010199999999999999,
+      "no_candidate": 0.5,
+      "available": 0.7,
+      "early_stop": 0.0,
+      "images": 27.0,
+      "evaluations": 8.0,
+      "reviews": 0.5,
+      "second_review": 0.0,
+      "over_limit": 1.7
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "cap": 48,
+      "policy": "pooled",
+      "passed": 0.4032,
+      "wrong": 0.1412,
+      "hold": 0.4556,
+      "wrong_quality": 0.08940000000000001,
+      "wrong_optics": 0.079,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 48.0,
+      "evaluations": 14.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 3.1
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "cap": 48,
+      "policy": "both",
+      "passed": 0.1662,
+      "wrong": 0.0468,
+      "hold": 0.7869999999999999,
+      "wrong_quality": 0.0314,
+      "wrong_optics": 0.021,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 48.0,
+      "evaluations": 14.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 3.1
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "cap": 48,
+      "policy": "early_pooled",
+      "passed": 0.413,
+      "wrong": 0.2156,
+      "hold": 0.37140000000000006,
+      "wrong_quality": 0.16040000000000001,
+      "wrong_optics": 0.0824,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 0.9702,
+      "early_stop": 0.4702,
+      "images": 39.3444,
+      "evaluations": 10.602,
+      "reviews": 1.2564,
+      "second_review": 0.2564,
+      "over_limit": 2.1484
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "cap": 48,
+      "policy": "early",
+      "passed": 0.1976,
+      "wrong": 0.08280000000000001,
+      "hold": 0.7196,
+      "wrong_quality": 0.0634,
+      "wrong_optics": 0.025,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 0.9942,
+      "early_stop": 0.179,
+      "images": 42.7896,
+      "evaluations": 11.460799999999999,
+      "reviews": 1.4012,
+      "second_review": 0.40120000000000006,
+      "over_limit": 2.3364
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "cap": 48,
+      "policy": "reserve",
+      "passed": 0.16360000000000002,
+      "wrong": 0.0396,
+      "hold": 0.7968,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.0396,
+      "half_step": 0.0182,
+      "no_candidate": 0.2,
+      "available": 0.9998000000000001,
+      "early_stop": 0.1258,
+      "images": 43.2348,
+      "evaluations": 12.073599999999999,
+      "reviews": 1.169,
+      "second_review": 0.369,
+      "over_limit": 2.5799999999999996
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "cap": 72,
+      "policy": "pooled",
+      "passed": 0.37279999999999996,
+      "wrong": 0.22960000000000003,
+      "hold": 0.3976,
+      "wrong_quality": 0.2158,
+      "wrong_optics": 0.041,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 72.0,
+      "evaluations": 22.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 5.5
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "cap": 72,
+      "policy": "both",
+      "passed": 0.15140000000000003,
+      "wrong": 0.1242,
+      "hold": 0.7244,
+      "wrong_quality": 0.1214,
+      "wrong_optics": 0.008400000000000001,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 1.0,
+      "early_stop": 0.0,
+      "images": 72.0,
+      "evaluations": 22.0,
+      "reviews": 1.0,
+      "second_review": 0.0,
+      "over_limit": 5.5
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "cap": 72,
+      "policy": "early_pooled",
+      "passed": 0.518,
+      "wrong": 0.2592,
+      "hold": 0.22280000000000003,
+      "wrong_quality": 0.1704,
+      "wrong_optics": 0.11600000000000002,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 0.9702,
+      "early_stop": 0.4702,
+      "images": 53.7,
+      "evaluations": 14.840399999999997,
+      "reviews": 1.5298000000000003,
+      "second_review": 0.5298,
+      "over_limit": 3.6337999999999995
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "cap": 72,
+      "policy": "early",
+      "passed": 0.2582,
+      "wrong": 0.12940000000000002,
+      "hold": 0.6123999999999999,
+      "wrong_quality": 0.096,
+      "wrong_optics": 0.039,
+      "half_step": 0.0,
+      "no_candidate": 0.0,
+      "available": 0.9942,
+      "early_stop": 0.179,
+      "images": 65.01239999999999,
+      "evaluations": 18.028799999999997,
+      "reviews": 1.8210000000000002,
+      "second_review": 0.821,
+      "over_limit": 4.51
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "cap": 72,
+      "policy": "reserve",
+      "passed": 0.19519999999999998,
+      "wrong": 0.046200000000000005,
+      "hold": 0.7585999999999999,
+      "wrong_quality": 0.0,
+      "wrong_optics": 0.046200000000000005,
+      "half_step": 0.010199999999999999,
+      "no_candidate": 0.2,
+      "available": 0.9998000000000001,
+      "early_stop": 0.1258,
+      "images": 66.04679999999999,
+      "evaluations": 19.067200000000003,
+      "reviews": 1.4742000000000002,
+      "second_review": 0.6742,
+      "over_limit": 4.7696
+    }
+  ],
+  "changes": [
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "left": "both",
+      "right": "pooled",
+      "cap": 72,
+      "images": {
+        "mean": 0.0,
+        "interval": [
+          0.0,
+          0.0
+        ]
+      },
+      "passed": {
+        "mean": -0.029599999999999994,
+        "interval": [
+          -0.0624,
+          -0.0008000000000000007
+        ]
+      },
+      "wrong": {
+        "mean": 0.0,
+        "interval": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "left": "early",
+      "right": "both",
+      "cap": 72,
+      "images": {
+        "mean": -25.9626,
+        "interval": [
+          -34.04541000000001,
+          -17.5476
+        ]
+      },
+      "passed": {
+        "mean": -0.033600000000000005,
+        "interval": [
+          -0.1364,
+          0.02739999999999997
+        ]
+      },
+      "wrong": {
+        "mean": 0.0021999999999999997,
+        "interval": [
+          0.0,
+          0.0066
+        ]
+      }
+    },
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "left": "early",
+      "right": "early_pooled",
+      "cap": 72,
+      "images": {
+        "mean": 6.257999999999999,
+        "interval": [
+          3.1163999999999974,
+          9.391409999999999
+        ]
+      },
+      "passed": {
+        "mean": -0.041400000000000006,
+        "interval": [
+          -0.11000000000000001,
+          0.006399999999999994
+        ]
+      },
+      "wrong": {
+        "mean": -0.0064,
+        "interval": [
+          -0.019200000000000002,
+          0.0
+        ]
+      }
+    },
+    {
+      "model": "nominal",
+      "noise": 0.01,
+      "left": "reserve",
+      "right": "early",
+      "cap": 72,
+      "images": {
+        "mean": 0.6420000000000001,
+        "interval": [
+          -9.87867,
+          9.602519999999998
+        ]
+      },
+      "passed": {
+        "mean": -0.21500000000000002,
+        "interval": [
+          -0.43721,
+          -0.015395000000000087
+        ]
+      },
+      "wrong": {
+        "mean": 0.003,
+        "interval": [
+          -0.0066,
+          0.0156
+        ]
+      }
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "left": "both",
+      "right": "pooled",
+      "cap": 72,
+      "images": {
+        "mean": 0.0,
+        "interval": [
+          0.0,
+          0.0
+        ]
+      },
+      "passed": {
+        "mean": -0.18899999999999997,
+        "interval": [
+          -0.25139999999999996,
+          -0.12899999999999998
+        ]
+      },
+      "wrong": {
+        "mean": 0.0,
+        "interval": [
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "left": "early",
+      "right": "both",
+      "cap": 72,
+      "images": {
+        "mean": -17.7216,
+        "interval": [
+          -25.76316,
+          -10.6656
+        ]
+      },
+      "passed": {
+        "mean": 0.021799999999999996,
+        "interval": [
+          -0.21921,
+          0.18780499999999994
+        ]
+      },
+      "wrong": {
+        "mean": 0.0246,
+        "interval": [
+          0.0,
+          0.0588
+        ]
+      }
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "left": "early",
+      "right": "early_pooled",
+      "cap": 72,
+      "images": {
+        "mean": 9.909,
+        "interval": [
+          6.95754,
+          12.642135
+        ]
+      },
+      "passed": {
+        "mean": -0.13879999999999998,
+        "interval": [
+          -0.22440500000000002,
+          -0.060399999999999995
+        ]
+      },
+      "wrong": {
+        "mean": -0.045,
+        "interval": [
+          -0.1032,
+          0.0
+        ]
+      }
+    },
+    {
+      "model": "nominal",
+      "noise": 0.02,
+      "left": "reserve",
+      "right": "early",
+      "cap": 72,
+      "images": {
+        "mean": 1.4136000000000002,
+        "interval": [
+          -0.8351999999999989,
+          4.3224599999999995
+        ]
+      },
+      "passed": {
+        "mean": -0.2724,
+        "interval": [
+          -0.45580500000000007,
+          -0.1129950000000001
+        ]
+      },
+      "wrong": {
+        "mean": 0.0014000000000000009,
+        "interval": [
+          -0.042800000000000005,
+          0.04379999999999999
+        ]
+      }
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "left": "both",
+      "right": "pooled",
+      "cap": 72,
+      "images": {
+        "mean": 0.0,
+        "interval": [
+          0.0,
+          0.0
+        ]
+      },
+      "passed": {
+        "mean": -0.2974,
+        "interval": [
+          -0.41439999999999994,
+          -0.16899999999999998
+        ]
+      },
+      "wrong": {
+        "mean": -0.044000000000000004,
+        "interval": [
+          -0.09123499999999998,
+          0.0
+        ]
+      }
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "left": "early",
+      "right": "both",
+      "cap": 72,
+      "images": {
+        "mean": -5.414400000000001,
+        "interval": [
+          -9.062430000000003,
+          -2.6134800000000045
+        ]
+      },
+      "passed": {
+        "mean": 0.0834,
+        "interval": [
+          0.008799999999999997,
+          0.16040000000000001
+        ]
+      },
+      "wrong": {
+        "mean": 0.013000000000000001,
+        "interval": [
+          0.0006000000000000001,
+          0.027800000000000002
+        ]
+      }
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "left": "early",
+      "right": "early_pooled",
+      "cap": 72,
+      "images": {
+        "mean": 9.095399999999998,
+        "interval": [
+          5.807954999999998,
+          12.570209999999994
+        ]
+      },
+      "passed": {
+        "mean": -0.2748,
+        "interval": [
+          -0.363005,
+          -0.17539500000000008
+        ]
+      },
+      "wrong": {
+        "mean": -0.09720000000000001,
+        "interval": [
+          -0.168,
+          -0.034600000000000006
+        ]
+      }
+    },
+    {
+      "model": "nominal",
+      "noise": 0.04,
+      "left": "reserve",
+      "right": "early",
+      "cap": 72,
+      "images": {
+        "mean": -1.390800000000001,
+        "interval": [
+          -3.3060299999999985,
+          0.496979999999995
+        ]
+      },
+      "passed": {
+        "mean": -0.11860000000000001,
+        "interval": [
+          -0.254205,
+          0.020999999999999984
+        ]
+      },
+      "wrong": {
+        "mean": 0.005799999999999998,
+        "interval": [
+          -0.018400000000000003,
+          0.03319999999999999
+        ]
+      }
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "left": "both",
+      "right": "pooled",
+      "cap": 72,
+      "images": {
+        "mean": 0.0,
+        "interval": [
+          0.0,
+          0.0
+        ]
+      },
+      "passed": {
+        "mean": -0.0018000000000000017,
+        "interval": [
+          -0.005400000000000005,
+          0.0
+        ]
+      },
+      "wrong": {
+        "mean": -0.03939999999999999,
+        "interval": [
+          -0.09879999999999997,
+          0.0
+        ]
+      }
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "left": "early",
+      "right": "both",
+      "cap": 72,
+      "images": {
+        "mean": -32.001,
+        "interval": [
+          -37.410675000000005,
+          -26.611199999999997
+        ]
+      },
+      "passed": {
+        "mean": 0.007600000000000007,
+        "interval": [
+          -0.38239999999999996,
+          0.3942
+        ]
+      },
+      "wrong": {
+        "mean": 0.008199999999999985,
+        "interval": [
+          -0.3822,
+          0.39680999999999983
+        ]
+      }
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "left": "early",
+      "right": "early_pooled",
+      "cap": 72,
+      "images": {
+        "mean": 4.6746,
+        "interval": [
+          1.9546800000000002,
+          7.614119999999998
+        ]
+      },
+      "passed": {
+        "mean": 0.004599999999999996,
+        "interval": [
+          -0.012000000000000014,
+          0.0234
+        ]
+      },
+      "wrong": {
+        "mean": -0.03660000000000001,
+        "interval": [
+          -0.0986,
+          0.005999999999999997
+        ]
+      }
+    },
+    {
+      "model": "high",
+      "noise": 0.01,
+      "left": "reserve",
+      "right": "early",
+      "cap": 72,
+      "images": {
+        "mean": 5.1474,
+        "interval": [
+          1.2444000000000002,
+          9.924000000000001
+        ]
+      },
+      "passed": {
+        "mean": 0.22999999999999998,
+        "interval": [
+          -0.007999999999999985,
+          0.5029999999999999
+        ]
+      },
+      "wrong": {
+        "mean": -0.33419999999999994,
+        "interval": [
+          -0.602015,
+          -0.0962
+        ]
+      }
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "left": "both",
+      "right": "pooled",
+      "cap": 72,
+      "images": {
+        "mean": 0.0,
+        "interval": [
+          0.0,
+          0.0
+        ]
+      },
+      "passed": {
+        "mean": -0.09659999999999999,
+        "interval": [
+          -0.1908,
+          -0.015000000000000013
+        ]
+      },
+      "wrong": {
+        "mean": -0.07740000000000001,
+        "interval": [
+          -0.1388,
+          -0.024
+        ]
+      }
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "left": "early",
+      "right": "both",
+      "cap": 72,
+      "images": {
+        "mean": -21.404400000000003,
+        "interval": [
+          -28.77003,
+          -14.4492
+        ]
+      },
+      "passed": {
+        "mean": 0.1508,
+        "interval": [
+          0.04740000000000001,
+          0.26280000000000003
+        ]
+      },
+      "wrong": {
+        "mean": -0.020799999999999992,
+        "interval": [
+          -0.10840000000000001,
+          0.03100000000000002
+        ]
+      }
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "left": "early",
+      "right": "early_pooled",
+      "cap": 72,
+      "images": {
+        "mean": 10.037400000000002,
+        "interval": [
+          7.013984999999998,
+          12.894195
+        ]
+      },
+      "passed": {
+        "mean": -0.12,
+        "interval": [
+          -0.20940499999999995,
+          -0.03899500000000009
+        ]
+      },
+      "wrong": {
+        "mean": -0.027400000000000018,
+        "interval": [
+          -0.12220000000000002,
+          0.07319999999999997
+        ]
+      }
+    },
+    {
+      "model": "high",
+      "noise": 0.02,
+      "left": "reserve",
+      "right": "early",
+      "cap": 72,
+      "images": {
+        "mean": 1.8918000000000006,
+        "interval": [
+          -4.6872000000000025,
+          7.891800000000001
+        ]
+      },
+      "passed": {
+        "mean": 0.11179999999999998,
+        "interval": [
+          -0.058205000000000014,
+          0.2966
+        ]
+      },
+      "wrong": {
+        "mean": -0.3036,
+        "interval": [
+          -0.520005,
+          -0.10540000000000001
+        ]
+      }
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "left": "both",
+      "right": "pooled",
+      "cap": 72,
+      "images": {
+        "mean": 0.0,
+        "interval": [
+          0.0,
+          0.0
+        ]
+      },
+      "passed": {
+        "mean": -0.22139999999999999,
+        "interval": [
+          -0.3356,
+          -0.10300000000000001
+        ]
+      },
+      "wrong": {
+        "mean": -0.10540000000000001,
+        "interval": [
+          -0.20340000000000003,
+          -0.0216
+        ]
+      }
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "left": "early",
+      "right": "both",
+      "cap": 72,
+      "images": {
+        "mean": -6.9876000000000005,
+        "interval": [
+          -10.84089,
+          -3.6420000000000017
+        ]
+      },
+      "passed": {
+        "mean": 0.1068,
+        "interval": [
+          0.009599999999999997,
+          0.21700499999999995
+        ]
+      },
+      "wrong": {
+        "mean": 0.00520000000000001,
+        "interval": [
+          -0.07779999999999998,
+          0.08619999999999998
+        ]
+      }
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "left": "early",
+      "right": "early_pooled",
+      "cap": 72,
+      "images": {
+        "mean": 11.3124,
+        "interval": [
+          7.8377849999999984,
+          14.588144999999997
+        ]
+      },
+      "passed": {
+        "mean": -0.2598,
+        "interval": [
+          -0.372005,
+          -0.13720000000000002
+        ]
+      },
+      "wrong": {
+        "mean": -0.1298,
+        "interval": [
+          -0.2488,
+          -0.014395000000000073
+        ]
+      }
+    },
+    {
+      "model": "high",
+      "noise": 0.04,
+      "left": "reserve",
+      "right": "early",
+      "cap": 72,
+      "images": {
+        "mean": 1.0343999999999993,
+        "interval": [
+          -0.7295999999999992,
+          3.297599999999997
+        ]
+      },
+      "passed": {
+        "mean": -0.063,
+        "interval": [
+          -0.14379999999999998,
+          0.007600000000000007
+        ]
+      },
+      "wrong": {
+        "mean": -0.08319999999999998,
+        "interval": [
+          -0.16422,
+          -0.013560000000000579
+        ]
+      }
+    }
+  ]
+}

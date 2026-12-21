@@ -1,0 +1,568 @@
+{
+  "alternatives": {
+    "0.8": {
+      "radius": 0.05096959813126703,
+      "test": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 26,
+        "covered": 218,
+        "width": 0.02809525647159694,
+        "invalid_beams": 1,
+        "true_pass": 82,
+        "point": {
+          "passed": 78,
+          "failed": 174,
+          "review": 0,
+          "false_pass": 17,
+          "false_fail": 21
+        },
+        "decision": {
+          "passed": 18,
+          "failed": 108,
+          "review": 126,
+          "false_pass": 1,
+          "false_fail": 0
+        }
+      },
+      "stress": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 22,
+        "covered": 191,
+        "width": 0.029631999722790958,
+        "invalid_beams": 4,
+        "true_pass": 70,
+        "point": {
+          "passed": 68,
+          "failed": 184,
+          "review": 0,
+          "false_pass": 14,
+          "false_fail": 16
+        },
+        "decision": {
+          "passed": 12,
+          "failed": 107,
+          "review": 133,
+          "false_pass": 0,
+          "false_fail": 0
+        }
+      }
+    },
+    "0.9": {
+      "radius": 0.07340100078671351,
+      "test": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 32,
+        "covered": 239,
+        "width": 0.04045980384352976,
+        "invalid_beams": 1,
+        "true_pass": 82,
+        "point": {
+          "passed": 78,
+          "failed": 174,
+          "review": 0,
+          "false_pass": 17,
+          "false_fail": 21
+        },
+        "decision": {
+          "passed": 7,
+          "failed": 75,
+          "review": 170,
+          "false_pass": 0,
+          "false_fail": 0
+        }
+      },
+      "stress": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 30,
+        "covered": 230,
+        "width": 0.042672858227426724,
+        "invalid_beams": 4,
+        "true_pass": 70,
+        "point": {
+          "passed": 68,
+          "failed": 184,
+          "review": 0,
+          "false_pass": 14,
+          "false_fail": 16
+        },
+        "decision": {
+          "passed": 6,
+          "failed": 87,
+          "review": 159,
+          "false_pass": 0,
+          "false_fail": 0
+        }
+      }
+    },
+    "0.95": {
+      "radius": 0.1104738068102685,
+      "test": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 35,
+        "covered": 247,
+        "width": 0.06089492657436013,
+        "invalid_beams": 1,
+        "true_pass": 82,
+        "point": {
+          "passed": 78,
+          "failed": 174,
+          "review": 0,
+          "false_pass": 17,
+          "false_fail": 21
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 50,
+          "review": 202,
+          "false_pass": 0,
+          "false_fail": 0
+        }
+      },
+      "stress": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 35,
+        "covered": 251,
+        "width": 0.06422573323703296,
+        "invalid_beams": 4,
+        "true_pass": 70,
+        "point": {
+          "passed": 68,
+          "failed": 184,
+          "review": 0,
+          "false_pass": 14,
+          "false_fail": 16
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 65,
+          "review": 187,
+          "false_pass": 0,
+          "false_fail": 0
+        }
+      }
+    }
+  },
+  "level": 0.9,
+  "threshold": 1.01,
+  "offsets": [
+    -0.03,
+    -0.02,
+    -0.01,
+    0.0,
+    0.01,
+    0.02,
+    0.03
+  ],
+  "grid": [
+    1.1428571428571428,
+    1.5714285714285712,
+    2.0,
+    2.4285714285714284,
+    2.8571428571428568
+  ],
+  "methods": [
+    [
+      "stable",
+      false,
+      false,
+      false,
+      "full"
+    ],
+    [
+      "command",
+      true,
+      false,
+      false,
+      "full"
+    ],
+    [
+      "noise",
+      true,
+      true,
+      false,
+      "full"
+    ],
+    [
+      "drift",
+      true,
+      true,
+      true,
+      "full"
+    ],
+    [
+      "limited",
+      true,
+      true,
+      true,
+      "binned"
+    ]
+  ],
+  "model": "375adc2e863a7e23fb4542ad30ee8b58ea35a3b20089c6c80ae2e508986383de",
+  "reference": "8aaa47d09f91ab507a3c7984f053b47a49601b30b1baf7f121a7bbb8f6a56e4f",
+  "radii": {
+    "stable": 0.019231501969871195,
+    "command": 0.03917414788848502,
+    "noise": 0.04613788470585638,
+    "drift": 0.07340100078671351,
+    "limited": 0.08067040959631226
+  },
+  "stats": {
+    "calibration": {
+      "stable": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 34,
+        "covered": 244,
+        "width": 0.010483864448186053,
+        "invalid_beams": 0,
+        "true_pass": 76,
+        "point": {
+          "passed": 74,
+          "failed": 178,
+          "review": 0,
+          "false_pass": 4,
+          "false_fail": 6
+        },
+        "decision": {
+          "passed": 53,
+          "failed": 149,
+          "review": 50,
+          "false_pass": 0,
+          "false_fail": 0
+        }
+      },
+      "command": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 34,
+        "covered": 244,
+        "width": 0.020966281902076278,
+        "invalid_beams": 0,
+        "true_pass": 76,
+        "point": {
+          "passed": 72,
+          "failed": 180,
+          "review": 0,
+          "false_pass": 6,
+          "false_fail": 10
+        },
+        "decision": {
+          "passed": 33,
+          "failed": 121,
+          "review": 98,
+          "false_pass": 0,
+          "false_fail": 0
+        }
+      },
+      "noise": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 34,
+        "covered": 245,
+        "width": 0.023898283728002734,
+        "invalid_beams": 0,
+        "true_pass": 76,
+        "point": {
+          "passed": 83,
+          "failed": 169,
+          "review": 0,
+          "false_pass": 17,
+          "false_fail": 10
+        },
+        "decision": {
+          "passed": 25,
+          "failed": 103,
+          "review": 124,
+          "false_pass": 0,
+          "false_fail": 0
+        }
+      },
+      "drift": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 34,
+        "covered": 245,
+        "width": 0.041772695139481786,
+        "invalid_beams": 1,
+        "true_pass": 76,
+        "point": {
+          "passed": 64,
+          "failed": 188,
+          "review": 0,
+          "false_pass": 8,
+          "false_fail": 20
+        },
+        "decision": {
+          "passed": 8,
+          "failed": 83,
+          "review": 161,
+          "false_pass": 0,
+          "false_fail": 0
+        }
+      },
+      "limited": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 34,
+        "covered": 247,
+        "width": 0.04548043791279621,
+        "invalid_beams": 34,
+        "true_pass": 76,
+        "point": {
+          "passed": 77,
+          "failed": 175,
+          "review": 0,
+          "false_pass": 22,
+          "false_fail": 21
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 4,
+          "review": 248,
+          "false_pass": 0,
+          "false_fail": 0
+        }
+      }
+    },
+    "test": {
+      "stable": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 29,
+        "covered": 231,
+        "width": 0.010074010621144658,
+        "invalid_beams": 0,
+        "true_pass": 82,
+        "point": {
+          "passed": 79,
+          "failed": 173,
+          "review": 0,
+          "false_pass": 6,
+          "false_fail": 9
+        },
+        "decision": {
+          "passed": 54,
+          "failed": 147,
+          "review": 51,
+          "false_pass": 1,
+          "false_fail": 0
+        }
+      },
+      "command": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 31,
+        "covered": 240,
+        "width": 0.02110981532076195,
+        "invalid_beams": 0,
+        "true_pass": 82,
+        "point": {
+          "passed": 80,
+          "failed": 172,
+          "review": 0,
+          "false_pass": 9,
+          "false_fail": 11
+        },
+        "decision": {
+          "passed": 36,
+          "failed": 118,
+          "review": 98,
+          "false_pass": 0,
+          "false_fail": 0
+        }
+      },
+      "noise": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 33,
+        "covered": 238,
+        "width": 0.02457379572702867,
+        "invalid_beams": 0,
+        "true_pass": 82,
+        "point": {
+          "passed": 79,
+          "failed": 173,
+          "review": 0,
+          "false_pass": 14,
+          "false_fail": 17
+        },
+        "decision": {
+          "passed": 29,
+          "failed": 108,
+          "review": 115,
+          "false_pass": 0,
+          "false_fail": 1
+        }
+      },
+      "drift": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 32,
+        "covered": 239,
+        "width": 0.04045980384352976,
+        "invalid_beams": 1,
+        "true_pass": 82,
+        "point": {
+          "passed": 78,
+          "failed": 174,
+          "review": 0,
+          "false_pass": 17,
+          "false_fail": 21
+        },
+        "decision": {
+          "passed": 7,
+          "failed": 75,
+          "review": 170,
+          "false_pass": 0,
+          "false_fail": 0
+        }
+      },
+      "limited": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 35,
+        "covered": 251,
+        "width": 0.04402519176957487,
+        "invalid_beams": 36,
+        "true_pass": 82,
+        "point": {
+          "passed": 74,
+          "failed": 178,
+          "review": 0,
+          "false_pass": 20,
+          "false_fail": 28
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 0,
+          "review": 252,
+          "false_pass": 0,
+          "false_fail": 0
+        }
+      }
+    },
+    "stress": {
+      "stable": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 29,
+        "covered": 221,
+        "width": 0.01125643785045749,
+        "invalid_beams": 0,
+        "true_pass": 70,
+        "point": {
+          "passed": 67,
+          "failed": 185,
+          "review": 0,
+          "false_pass": 1,
+          "false_fail": 4
+        },
+        "decision": {
+          "passed": 46,
+          "failed": 159,
+          "review": 47,
+          "false_pass": 0,
+          "false_fail": 0
+        }
+      },
+      "command": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 36,
+        "covered": 252,
+        "width": 0.023235998542072034,
+        "invalid_beams": 0,
+        "true_pass": 70,
+        "point": {
+          "passed": 65,
+          "failed": 187,
+          "review": 0,
+          "false_pass": 2,
+          "false_fail": 7
+        },
+        "decision": {
+          "passed": 27,
+          "failed": 135,
+          "review": 90,
+          "false_pass": 0,
+          "false_fail": 0
+        }
+      },
+      "noise": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 32,
+        "covered": 238,
+        "width": 0.026695776668494098,
+        "invalid_beams": 0,
+        "true_pass": 70,
+        "point": {
+          "passed": 68,
+          "failed": 184,
+          "review": 0,
+          "false_pass": 9,
+          "false_fail": 11
+        },
+        "decision": {
+          "passed": 19,
+          "failed": 123,
+          "review": 110,
+          "false_pass": 0,
+          "false_fail": 0
+        }
+      },
+      "drift": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 30,
+        "covered": 230,
+        "width": 0.042672858227426724,
+        "invalid_beams": 4,
+        "true_pass": 70,
+        "point": {
+          "passed": 68,
+          "failed": 184,
+          "review": 0,
+          "false_pass": 14,
+          "false_fail": 16
+        },
+        "decision": {
+          "passed": 6,
+          "failed": 87,
+          "review": 159,
+          "false_pass": 0,
+          "false_fail": 0
+        }
+      },
+      "limited": {
+        "n": 252,
+        "beams": 36,
+        "covered_beams": 24,
+        "covered": 206,
+        "width": 0.044579741134522344,
+        "invalid_beams": 36,
+        "true_pass": 70,
+        "point": {
+          "passed": 74,
+          "failed": 178,
+          "review": 0,
+          "false_pass": 28,
+          "false_fail": 24
+        },
+        "decision": {
+          "passed": 0,
+          "failed": 0,
+          "review": 252,
+          "false_pass": 0,
+          "false_fail": 0
+        }
+      }
+    }
+  }
+}

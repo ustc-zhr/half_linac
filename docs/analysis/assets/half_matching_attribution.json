@@ -1,0 +1,60 @@
+{
+  "checks": [
+    {
+      "split": "calibration",
+      "max_closure_error": 2.8421709430404007e-13,
+      "invalid": 0,
+      "min_in_frame": 1.0
+    },
+    {
+      "split": "test",
+      "max_closure_error": 2.2737367544323206e-13,
+      "invalid": 0,
+      "min_in_frame": 1.0
+    },
+    {
+      "split": "stress",
+      "max_closure_error": 3.126388037344441e-13,
+      "invalid": 0,
+      "min_in_frame": 0.9999526806416505
+    },
+    {
+      "split": "combined",
+      "max_closure_error": 3.410605131648481e-13,
+      "invalid": 0,
+      "min_in_frame": 0.9999526806416505
+    },
+    {
+      "split": "holdout",
+      "max_closure_error": 2.8421709430404007e-13,
+      "invalid": 0,
+      "min_in_frame": 0.999905361283301
+    }
+  ],
+  "radius": 0.04477162059637141,
+  "limit": 1.01,
+  "sequence": [
+    0,
+    4,
+    1,
+    3,
+    2,
+    4,
+    0,
+    3,
+    1,
+    2
+  ],
+  "offsets": [
+    -0.03,
+    -0.02,
+    -0.01,
+    0.0,
+    0.01,
+    0.02,
+    0.03
+  ],
+  "model": "375adc2e863a7e23fb4542ad30ee8b58ea35a3b20089c6c80ae2e508986383de",
+  "holdout_seed": 319000,
+  "baseline": "c7e340ca55d774499aa52e1c424ade338e7d6cc2c571e708540a6ad0b5185e20"
+}

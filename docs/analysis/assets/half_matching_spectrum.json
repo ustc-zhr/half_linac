@@ -1,0 +1,59 @@
+{
+  "site": [
+    {
+      "file": "ENY_raw_20261218_131906_ICT1-0.60nC.npy",
+      "peak_px": 635,
+      "saturated": 598,
+      "low_roi_pct": -0.820466082141209,
+      "low_full_pct": -1.2864097831102905,
+      "high_full_pct": 1.6287771112136593
+    },
+    {
+      "file": "ENY_raw_20261218_131944_ICT1-0.42nC.npy",
+      "peak_px": 671,
+      "saturated": 535,
+      "low_roi_pct": -0.8933964005537609,
+      "low_full_pct": -1.3593401015228426,
+      "high_full_pct": 1.5558467928011073
+    },
+    {
+      "file": "ENY_raw_20261218_132012_ICT1-0.27nC.npy",
+      "peak_px": 743,
+      "saturated": 242,
+      "low_roi_pct": -1.0392570373788648,
+      "low_full_pct": -1.5052007383479464,
+      "high_full_pct": 1.4099861559760036
+    }
+  ],
+  "eta_m": {
+    "N": -0.7484210850804714,
+    "H": -2.1670822719083667
+  },
+  "placement_px": 671,
+  "bin_step": 0.0005,
+  "cuts_tenths_pct": [
+    8,
+    10,
+    15,
+    20,
+    25,
+    30,
+    35,
+    40,
+    50,
+    60
+  ],
+  "counts": [
+    10000,
+    100000,
+    1000000,
+    10000000
+  ],
+  "repeats": 4,
+  "max_replay_error": {
+    "full": 0.0,
+    "window_8": 7.183814020095269e-06
+  },
+  "model": "375adc2e863a7e23fb4542ad30ee8b58ea35a3b20089c6c80ae2e508986383de",
+  "baseline": "ae4d3a84b92292ffb4aa380e3457cf17501011ba199b9538d0f0940ba3cdc413"
+}

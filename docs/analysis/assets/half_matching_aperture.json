@@ -1,0 +1,335 @@
+{
+  "model": "d2600b379478f4e3201fa4b5d6e150fc833f52ab7c290dbf96014c083dccdad2",
+  "groups": {
+    "D": {
+      "particles": 21136,
+      "pc": 4302.316326049704,
+      "charge": 5.364714569200239e-10,
+      "orbit": [
+        -0.0016337829978160963,
+        0.0009311744288801835,
+        6.956855300666504e-06,
+        -5.098564534956047e-07
+      ],
+      "sigma_delta": 0.0020685456214231427
+    },
+    "linear": {
+      "particles": 21133,
+      "pc": 4302.322180174984,
+      "charge": 5.363953112741704e-10,
+      "orbit": [
+        -0.0017756826323255448,
+        0.0010208903012842224,
+        6.867415951482296e-06,
+        -5.084189266102338e-07
+      ],
+      "sigma_delta": 0.002064950372939722
+    },
+    "T29-4": {
+      "particles": 21141,
+      "pc": 4302.311735207489,
+      "charge": 5.365983663297798e-10,
+      "orbit": [
+        -0.001408305900234969,
+        0.0008157886088056263,
+        7.025468536267604e-06,
+        -5.091325071787352e-07
+      ],
+      "sigma_delta": 0.002070161015396235
+    }
+  },
+  "radii_mm": {
+    "r16.5": 16.5,
+    "r14": 14.0,
+    "r20": 20.0,
+    "es03": 16.5,
+    "transparent": 100.0
+  },
+  "controls_verified": [
+    "D",
+    "linear",
+    "T29-4"
+  ],
+  "summary": [
+    {
+      "mode": "native",
+      "bmag": 1.01,
+      "trials": 24,
+      "max_width_pct": 6.784533411362781,
+      "max_emit_pct": 7.953524640111453,
+      "within_width_10": 24,
+      "within_joint_10": 24,
+      "min_transmission_pct": 100.0,
+      "max_transmission_pct": 100.0
+    },
+    {
+      "mode": "native",
+      "bmag": 1.02,
+      "trials": 24,
+      "max_width_pct": 9.7575950464027,
+      "max_emit_pct": 11.488234683999664,
+      "within_width_10": 24,
+      "within_joint_10": 21,
+      "min_transmission_pct": 100.0,
+      "max_transmission_pct": 100.0
+    },
+    {
+      "mode": "native",
+      "bmag": 1.03,
+      "trials": 24,
+      "max_width_pct": 12.104426671159185,
+      "max_emit_pct": 14.29815161978134,
+      "within_width_10": 15,
+      "within_joint_10": 13,
+      "min_transmission_pct": 100.0,
+      "max_transmission_pct": 100.0
+    },
+    {
+      "mode": "r14",
+      "bmag": 1.01,
+      "trials": 24,
+      "max_width_pct": 7.185863739692988,
+      "max_emit_pct": 1.1762969139464285,
+      "within_width_10": 24,
+      "within_joint_10": 24,
+      "min_transmission_pct": 98.42426536696163,
+      "max_transmission_pct": 98.4670704012112
+    },
+    {
+      "mode": "r14",
+      "bmag": 1.02,
+      "trials": 24,
+      "max_width_pct": 10.350526227991885,
+      "max_emit_pct": 1.9734905205170516,
+      "within_width_10": 21,
+      "within_joint_10": 21,
+      "min_transmission_pct": 98.41953343112667,
+      "max_transmission_pct": 98.4670704012112
+    },
+    {
+      "mode": "r14",
+      "bmag": 1.03,
+      "trials": 24,
+      "max_width_pct": 12.857508157792852,
+      "max_emit_pct": 2.7224712328926426,
+      "within_width_10": 9,
+      "within_joint_10": 9,
+      "min_transmission_pct": 98.41953343112667,
+      "max_transmission_pct": 98.471801665405
+    },
+    {
+      "mode": "r16.5",
+      "bmag": 1.01,
+      "trials": 24,
+      "max_width_pct": 6.896680280136547,
+      "max_emit_pct": 1.8786141399995904,
+      "within_width_10": 24,
+      "within_joint_10": 24,
+      "min_transmission_pct": 98.62773860786447,
+      "max_transmission_pct": 98.64685844057533
+    },
+    {
+      "mode": "r16.5",
+      "bmag": 1.02,
+      "trials": 24,
+      "max_width_pct": 9.897137534224566,
+      "max_emit_pct": 3.007039266354039,
+      "within_width_10": 24,
+      "within_joint_10": 24,
+      "min_transmission_pct": 98.62773860786447,
+      "max_transmission_pct": 98.65158970476912
+    },
+    {
+      "mode": "r16.5",
+      "bmag": 1.03,
+      "trials": 24,
+      "max_width_pct": 12.238223802618808,
+      "max_emit_pct": 4.028956674679041,
+      "within_width_10": 12,
+      "within_joint_10": 12,
+      "min_transmission_pct": 98.62300667202952,
+      "max_transmission_pct": 98.65158970476912
+    },
+    {
+      "mode": "r20",
+      "bmag": 1.01,
+      "trials": 24,
+      "max_width_pct": 6.896178789442842,
+      "max_emit_pct": 3.0937167145427713,
+      "within_width_10": 24,
+      "within_joint_10": 24,
+      "min_transmission_pct": 98.87853120711682,
+      "max_transmission_pct": 98.92152689087555
+    },
+    {
+      "mode": "r20",
+      "bmag": 1.02,
+      "trials": 24,
+      "max_width_pct": 9.907024837783162,
+      "max_emit_pct": 4.859639309679897,
+      "within_width_10": 24,
+      "within_joint_10": 24,
+      "min_transmission_pct": 98.87853120711682,
+      "max_transmission_pct": 98.93546555639668
+    },
+    {
+      "mode": "r20",
+      "bmag": 1.03,
+      "trials": 24,
+      "max_width_pct": 12.231000297018646,
+      "max_emit_pct": 6.310936052629312,
+      "within_width_10": 15,
+      "within_joint_10": 15,
+      "min_transmission_pct": 98.87853120711682,
+      "max_transmission_pct": 98.94019682059046
+    }
+  ],
+  "ranking": [
+    {
+      "mode": "native",
+      "group": "D",
+      "best_bmag": 1.01,
+      "best_angle": 180,
+      "best_joint_pct": 2.6599873982481093,
+      "native_best_rank": 1,
+      "flips": 0,
+      "pairs": 276
+    },
+    {
+      "mode": "native",
+      "group": "linear",
+      "best_bmag": 1.01,
+      "best_angle": 180,
+      "best_joint_pct": 2.1883013505727744,
+      "native_best_rank": 1,
+      "flips": 0,
+      "pairs": 276
+    },
+    {
+      "mode": "native",
+      "group": "T29-4",
+      "best_bmag": 1.01,
+      "best_angle": 180,
+      "best_joint_pct": 2.540362322934042,
+      "native_best_rank": 1,
+      "flips": 0,
+      "pairs": 276
+    },
+    {
+      "mode": "r16.5",
+      "group": "D",
+      "best_bmag": 1.01,
+      "best_angle": 180,
+      "best_joint_pct": 3.1811622201359913,
+      "native_best_rank": 1,
+      "flips": 33,
+      "pairs": 276
+    },
+    {
+      "mode": "r16.5",
+      "group": "linear",
+      "best_bmag": 1.01,
+      "best_angle": 180,
+      "best_joint_pct": 4.035007953395597,
+      "native_best_rank": 1,
+      "flips": 46,
+      "pairs": 276
+    },
+    {
+      "mode": "r16.5",
+      "group": "T29-4",
+      "best_bmag": 1.01,
+      "best_angle": 180,
+      "best_joint_pct": 3.3447805378249207,
+      "native_best_rank": 1,
+      "flips": 32,
+      "pairs": 276
+    },
+    {
+      "mode": "r14",
+      "group": "D",
+      "best_bmag": 1.01,
+      "best_angle": 180,
+      "best_joint_pct": 4.164495195791263,
+      "native_best_rank": 1,
+      "flips": 50,
+      "pairs": 276
+    },
+    {
+      "mode": "r14",
+      "group": "linear",
+      "best_bmag": 1.01,
+      "best_angle": 180,
+      "best_joint_pct": 4.292753913501601,
+      "native_best_rank": 1,
+      "flips": 47,
+      "pairs": 276
+    },
+    {
+      "mode": "r14",
+      "group": "T29-4",
+      "best_bmag": 1.01,
+      "best_angle": 180,
+      "best_joint_pct": 4.10166464519619,
+      "native_best_rank": 1,
+      "flips": 51,
+      "pairs": 276
+    },
+    {
+      "mode": "r20",
+      "group": "D",
+      "best_bmag": 1.01,
+      "best_angle": 180,
+      "best_joint_pct": 3.2799652008364655,
+      "native_best_rank": 1,
+      "flips": 24,
+      "pairs": 276
+    },
+    {
+      "mode": "r20",
+      "group": "linear",
+      "best_bmag": 1.01,
+      "best_angle": 0,
+      "best_joint_pct": 2.7762506170900814,
+      "native_best_rank": 2,
+      "flips": 26,
+      "pairs": 276
+    },
+    {
+      "mode": "r20",
+      "group": "T29-4",
+      "best_bmag": 1.01,
+      "best_angle": 180,
+      "best_joint_pct": 2.7494259570158164,
+      "native_best_rank": 1,
+      "flips": 25,
+      "pairs": 276
+    }
+  ],
+  "prf11_checks": [
+    {
+      "group": "D",
+      "seed": 322000,
+      "draws": 1000,
+      "shift_pct": 10.024992216991313,
+      "p05_pct": 9.897179912533224,
+      "p95_pct": 10.151688545733416
+    },
+    {
+      "group": "linear",
+      "seed": 322001,
+      "draws": 1000,
+      "shift_pct": 10.021435102051402,
+      "p05_pct": 9.885214391616435,
+      "p95_pct": 10.15056462845376
+    },
+    {
+      "group": "T29-4",
+      "seed": 322002,
+      "draws": 1000,
+      "shift_pct": 10.011594562796056,
+      "p05_pct": 9.865081639296626,
+      "p95_pct": 10.140746674000749
+    }
+  ]
+}
