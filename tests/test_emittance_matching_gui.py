@@ -357,6 +357,14 @@ class WorkspaceTests(unittest.TestCase):
                 c.scan_finished(self.dual_scan(p, "second-"+p, current=.8))
             c.confirm.click()
             c.calculate.click()
+            qt02 = next(w.table.item(i, 2) for i in range(w.table.rowCount())
+                        if w.table.item(i, 1).text() == "QT02")
+            qt02.setText(".9")
+            with patch.object(w, "error") as error:
+                c.compare.click()
+                self.assertIn("QT02 Current K1", str(error.call_args.args[0]))
+                self.assertIsNone(w.comparison)
+            qt02.setText(".8")
             c.compare.click()
             self.assertFalse(w.comparison["both_within_tolerance"])
             self.assertEqual(w.previous.progress[-1]["recheck_kind"], "combined_transport")
@@ -418,9 +426,11 @@ class WorkspaceTests(unittest.TestCase):
             c.check_ready()
             self.assertEqual(w.measurement().overrides["QT05"]["K1"], 1.1)
             self.assertEqual(w.measurement().overrides["QT02"]["K1"], .5)
-            current["QT02"].setText(".75")
-            with self.assertRaisesRegex(ValueError, "QT02 differs"):
-                c.check_ready()
+            current["QT02"].setText(".65")
+            c.check_ready()
+            self.assertEqual(w.measurement().overrides["QT02"]["K1"], .65)
+            self.assertEqual(c.result.overrides["QT02"]["K1"], .5)
+            self.assertIn("A pre-scan K1 0.5", w.scan_k1_hint.text())
             # Legacy B without a pre-scan QT02 still works. Its QT05–06 may differ.
             b["model_snapshot"]["fields"] = [f for f in b["model_snapshot"]["fields"]
                                             if f["element_id"] != "QT02"]
@@ -435,6 +445,48 @@ class WorkspaceTests(unittest.TestCase):
                 c.check_ready()
             c.dual.click()
             self.assertTrue(c.table.isColumnHidden(4))
+
+    def test_dual_state_optimizes_qt02_around_the_entered_working_point(self):
+        w = self.workspace
+        c = w.combine
+        with tempfile.TemporaryDirectory() as runs, \
+             patch.object(w.model, "transport", side_effect=lambda m, target: (m.planes, m.energy_mev)), \
+             patch.object(w, "run_task", side_effect=lambda op, done, fail=None: done(op(lambda: False))):
+            w.execution_runs = Path(runs)
+            c.dual.click()
+            for p in "xy":
+                c.scan_finished(dict(self.dual_scan(p, p), k1_from=-1., k1_end=2.))
+            c.confirm.click()
+            c.calculate.click()
+            rows = {w.table.item(i, 1).text(): i for i in range(w.table.rowCount())}
+            for q in w.presets.currentData():
+                for col, value in enumerate(("-2", "1.42", ".05"), 3):
+                    w.table.item(rows[q], col).setText(value)
+            qt02 = w.table.item(rows["QT02"], 2)
+            for invalid in ("", "nan"):
+                qt02.setText(invalid)
+                with self.assertRaisesRegex(ValueError, "QT02"):
+                    c.check_ready()
+            qt02.setText("1.4")
+            with patch.object(w, "error") as error, patch.object(w, "run_task") as run:
+                w.calculate_match()
+                error.assert_not_called()
+                run.assert_called_once()
+            request = w.active_matching_request
+            current = request.measurement.overrides["QT02"]["K1"]
+            self.assertEqual(current, 1.4)
+            low, high = request.magnets["QT02"].bounds(current)
+            self.assertAlmostEqual(low, 1.35)
+            self.assertAlmostEqual(high, 1.42)
+            original = request.measurement.provenance["combination"]["inputs"]["x"]
+            self.assertEqual(original["overrides"]["QT02"]["K1"], .5)
+            self.assertEqual(request.measurement.planes, c.result.planes)
+            for q in ("QT01", "QT03", "QT04", "QT05", "QT06"):
+                item = w.table.item(rows[q], 2)
+                item.setText(".7")
+                with self.assertRaisesRegex(ValueError, q + " differs"):
+                    c.check_ready()
+                item.setText(".5")
 
     def test_dual_state_rejects_wrong_plane_failed_restore_and_inconsistent_k1(self):
         w = self.workspace

@@ -273,6 +273,10 @@ class MatchingWorkspace(QWidget):
                                  "K1 [m⁻²] · Set device bounds and max |ΔK1|; scan limits are not used.")
         self._buttons(magnet_card, [("Read current K1 snapshot", self.current_snapshot)])
         self.snapshot_button = self.operation_buttons[-1]
+        self.scan_k1_hint = QLabel()
+        self.scan_k1_hint.setWordWrap(True)
+        self.scan_k1_hint.hide()
+        magnet_card.addWidget(self.scan_k1_hint)
         preset_row = QHBoxLayout(); magnet_card.addLayout(preset_row)
         self.presets = QComboBox(); preset_row.addWidget(self.presets, 1)
         preset = QPushButton("Select group"); preset.setProperty("compact", "true"); preset.clicked.connect(self.select_group); preset_row.addWidget(preset)
@@ -734,6 +738,7 @@ class MatchingWorkspace(QWidget):
 
     def clear_measurement(self):
         self.provenance = {"kind": "manual"}
+        self.scan_k1_hint.hide()
         self.loaded_measurement = None
         self.extra_overrides = {}
         self.measured_text.clear()
@@ -940,6 +945,15 @@ class MatchingWorkspace(QWidget):
                 self.edits[p, key].setText(self.twiss_text(measurement.planes[p], key))
         self.provenance = deepcopy(measurement.provenance)
         self.loaded_measurement = deepcopy(measurement)
+        if self.provenance.get("dual_state") and self.provenance.get("combination"):
+            name = measurement.point.element
+            reference = self.provenance["combination"]["inputs"]["x"]
+            scan_k1 = reference["overrides"].get(name, {}).get("K1")
+            if scan_k1 is not None:
+                self.scan_k1_hint.setText(
+                    f"{name} · A pre-scan K1 {scan_k1} m⁻². Matching uses Current K1 ± Max |ΔK1| "
+                    "within Lower / Upper.")
+                self.scan_k1_hint.show()
         self.extra_overrides = {name: {k: v for k, v in fields.items() if k != "K1"}
                                 for name, fields in measurement.overrides.items()}
         for r in range(self.table.rowCount()):
@@ -1814,7 +1828,7 @@ class MatchingWorkspace(QWidget):
         try:
             if not self.result: raise ValueError("Load or calculate a matching result first")
             if self.combine.round:
-                self.combine.check_ready()
+                self.combine.check_ready(comparison=True)
             measurement = self.measurement()
             tolerance = float(self.acceptance.text())
             self.run_task(lambda cancel: compare_measurement(self.model, self.result, measurement, tolerance), self.show_comparison)

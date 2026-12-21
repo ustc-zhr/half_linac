@@ -300,7 +300,7 @@ class CombineWorkspace(QScrollArea):
             self.preview.setText(f"Scan not imported · {exc}")
             self.workspace.status.setText(self.preview.text())
 
-    def check_ready(self):
+    def check_ready(self, *, comparison=False):
         w = self.workspace
         if not self.result or w.provenance.get("dual_state", {}).get("id") != self.round.id:
             raise ValueError("Reconstruct this round in Combine X/Y first.")
@@ -318,10 +318,17 @@ class CombineWorkspace(QScrollArea):
             w.table.setCurrentCell(row, 2)
             w.table.scrollToItem(w.table.item(row, 2))
             w.table.setFocus()
-            raise ValueError("Enter the A working point in Magnets & limits → Current K1 for "
+            raise ValueError("Enter the working point in Magnets & limits → Current K1 for "
                              + ", ".join(missing) + ".")
         for q in names:
             frozen = self.result.overrides.get(q, {}).get("K1")
+            # The reconstructed Twiss is at the entrance of the scan magnet.
+            # Its field sets the downstream optimization baseline only.
+            if roles[q] == dual.SCAN_MAGNET and frozen is not None:
+                if comparison and not k1_close(actual[q]["K1"], frozen):
+                    raise ValueError("Compare previous requires the measured A working point. "
+                                     f"Set {q} Current K1 to {frozen} for comparison.")
+                continue
             if frozen is None and roles[q] == dual.MATCHING_ONLY:
                 continue
             if frozen is None or not k1_close(actual[q]["K1"], frozen):
