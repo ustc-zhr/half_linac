@@ -13,6 +13,7 @@ python3 -m py_compile "$HALF_LINAC_ROOT/scripts/diagnose_emit_multipoint_bax_inf
 python3 -m py_compile "$HALF_LINAC_ROOT/scripts/trace_emit_multipoint_bax_bias.py"
 python3 -m py_compile "$HALF_LINAC_ROOT/scripts/ablate_emit_multipoint_bax_scan.py"
 python3 -m py_compile "$HALF_LINAC_ROOT/scripts/ablate_emit_multipoint_queries.py"
+python3 -m py_compile "$HALF_LINAC_ROOT/scripts/validate_emit_multipoint_paper.py" "$HALF_LINAC_ROOT/scripts/analyze_emit_multipoint_paper.py"
 python3 -m py_compile "$HALF_LINAC_ROOT/scripts/benchmark_emit_multipoint_bax_prior.py"
 python3 -m py_compile "$HALF_LINAC_ROOT/scripts/emit_multipoint_benchmark_model.py"
 python3 -m py_compile "$HALF_LINAC_ROOT/scripts/benchmark_emit_multipoint_lcls.py"
