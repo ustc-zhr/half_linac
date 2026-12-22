@@ -15,6 +15,7 @@ from scipy.special import ndtr
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from half_linac.src.apps.emit_measure.run_archives import scan_folders
 from scripts.scan_prf_windows import ImageROI, analyze_beam_image, subtract_line, signed_widths
 
 SCANS = {
@@ -33,7 +34,7 @@ def inputs(root):
     tasks = []
     for day, (subdir, times) in SCANS.items():
         for time in times:
-            folder, = (root/subdir).glob(f"scan_{day}_{time}_*_QT02_PRF09")
+            folder, = scan_folders(root/subdir, f"{day}_{time}_*_QT02_PRF09")
             tasks.append((day, time, folder))
     return tasks
 

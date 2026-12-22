@@ -1,12 +1,10 @@
 """InfoBAX algorithm page hosted by the existing optimization dialog."""
 from __future__ import annotations
 from copy import deepcopy
-from datetime import datetime
 import json
 from pathlib import Path
 from queue import Queue, Empty
 from threading import Event
-from uuid import uuid4
 
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QComboBox, QScrollArea, QFrame, QSplitter,
@@ -16,6 +14,7 @@ from matplotlib.figure import Figure
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg
 
 from half_linac.src.shared.machine_profile import resolve_app_runtime_paths
+from .run_archives import INFOBAX, history_dir, new_run
 from .charge_limit_control import ChargeLimitControl, format_charge_limit
 from .control import emittance_lock
 from .frame_archive import DEFAULT_FRAME_POLICY, archived_frame_policy, frame_policy_selector
@@ -272,8 +271,7 @@ class InfoBAXPage(QWidget):
             if state and state.get("restoration_status")=="failed" and self.workflow is not None:
                 raise ValueError("Restore Initial before starting another run")
             root=resolve_app_runtime_paths(Path(__file__).parent,d.host.app_context)["runs_dir"]
-            run_dir=(self.workflow.run_dir if self.workflow else Path(self.saved["run_dir"])) if resume else root/(
-                "infobax_"+datetime.now().strftime("%Y%m%d_%H%M%S")+"_"+uuid4().hex[:8])
+            run_dir=(self.workflow.run_dir if self.workflow else Path(self.saved["run_dir"])) if resume else new_run(root, INFOBAX)
             if not resume: self.workflow=self.saved=None;self.table.setRowCount(0)
             self.paras=paras
             self.launch(IntegratedInfoBAXWorker(paras,variables,run_dir,plane=d.plane.currentData(),
@@ -440,7 +438,7 @@ class InfoBAXPage(QWidget):
 
     def load_run(self):
         root=resolve_app_runtime_paths(Path(__file__).parent,self.dialog.host.app_context)["runs_dir"]
-        path,_=QFileDialog.getOpenFileName(self,"Open InfoBAX run",str(root),"InfoBAX (infobax_workflow.json);;JSON (*.json)")
+        path,_=QFileDialog.getOpenFileName(self,"Open InfoBAX run",str(history_dir(root, INFOBAX)),"InfoBAX (infobax_workflow.json);;JSON (*.json)")
         if not path:return
         try:
             data=json.loads(Path(path).read_text())

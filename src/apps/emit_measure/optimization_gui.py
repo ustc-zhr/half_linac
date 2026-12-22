@@ -3,10 +3,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 import math
-from datetime import datetime
 from pathlib import Path
 from threading import Event
-from uuid import uuid4
 
 from PyQt5 import sip
 from PyQt5.QtCore import QEvent, Qt, QThread, QTimer, pyqtSignal
@@ -24,6 +22,7 @@ from half_linac.src.shared.machine_profile import (
     LimitRange, load_app_context, resolve_channel, resolve_app_runtime_paths,
     resolve_ct_monitor_workflow,
 )
+from .run_archives import CONVENTIONAL, history_dir, new_run
 from .optimization import (
     OptimizationConfig, OptimizationVariable, OptimizationSession,
     EpicsVariableGroup, reference_scan_counts,
@@ -1613,7 +1612,7 @@ class OptimizationDialog(QDialog):
                 if additional_monitors:
                     self.paras.additional_charge_monitors = tuple(additional_monitors)
             root = resolve_app_runtime_paths(Path(__file__).parent, self.host.app_context)['runs_dir']
-            run_dir = root / ('optimization_' + datetime.now().strftime('%Y%m%d_%H%M%S') + '_' + uuid4().hex[:8])
+            run_dir = new_run(root, CONVENTIONAL)
             self.session = OptimizationSession(config, EpicsVariableGroup(self.host.app_context, config),
                                                None, run_dir, metadata=self.paras.scan_metadata,
                                                background=self.paras.background_image,
@@ -1794,7 +1793,7 @@ class OptimizationDialog(QDialog):
         path, _selected_filter = QFileDialog.getOpenFileName(
             self,
             'Open Emittance Optimization Run',
-            str(root),
+            str(history_dir(root, CONVENTIONAL)),
             'Emittance optimization (optimization.json);;JSON files (*.json)',
         )
         if not path:

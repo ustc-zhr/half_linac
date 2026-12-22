@@ -60,11 +60,11 @@ from half_linac.src.shared.beam_diagnostics import (
 from half_linac.src.apps.emit_measure.mplwidget import MplWidget
 from half_linac.src.apps.emit_measure.measurement_service import WINDOWED_RMS, window_summary
 from half_linac.src.apps.emit_measure.sample_selection import configure_sample_selection
+from half_linac.src.apps.emit_measure.run_archives import history_dir, new_run
 from half_linac.src.shared.machine_profile import (
     build_model_backend,
     build_model_snapshot,
     get_emit_multi_screen_preset,
-    make_runtime_run_id,
     model_snapshot_lattice_overrides,
     resolve_app_runtime_paths,
     resolve_channel,
@@ -1998,8 +1998,8 @@ class MultiScreenWorkspace(QWidget):
         if self.session is None:
             return
         paths = resolve_app_runtime_paths(Path(__file__).resolve().parent, self.app_context)
-        paths["runs_dir"].mkdir(parents=True, exist_ok=True)
-        default_path = paths["runs_dir"] / "multi_screen_measurement.json"
+        default_path = paths["runs_dir"] / "multi_screen" / "multi_screen_measurement.json"
+        default_path.parent.mkdir(parents=True, exist_ok=True)
         path, _ = QFileDialog.getSaveFileName(
             self,
             "Save Multi-Screen Archive",
@@ -2018,7 +2018,7 @@ class MultiScreenWorkspace(QWidget):
         if self.session is None:
             return None
         paths = resolve_app_runtime_paths(Path(__file__).resolve().parent, self.app_context)
-        run_dir = paths["runs_dir"] / make_runtime_run_id("multi_screen")
+        run_dir = new_run(paths["runs_dir"], "multi_screen")
         run_path = save_multi_screen_archive(
             run_dir / "measurement.json",
             self.session,
@@ -2037,7 +2037,7 @@ class MultiScreenWorkspace(QWidget):
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Load Multi-Screen Archive",
-            str(paths["runs_dir"]),
+            str(history_dir(paths["runs_dir"], "multi_screen")),
             "JSON (*.json)",
         )
         if not path:

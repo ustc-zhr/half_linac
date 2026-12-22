@@ -8,6 +8,7 @@ from repo_bootstrap import ensure_repo_import_path
 
 ensure_repo_import_path(__file__)
 
+from half_linac.src.apps.emit_measure.run_archives import history_dir, scan_folders
 from half_linac.src.apps.emit_measure.optimization_diagnostics import (
     load_measurement_diagnostics,
     load_optimization_run,
@@ -16,6 +17,31 @@ from half_linac.src.apps.emit_measure.optimization_diagnostics import (
 
 
 class OptimizationDiagnosticsTests(unittest.TestCase):
+    def test_optimization_history_prefers_tab_then_previous_folder_then_runs(self):
+        for tab, previous in (("conventional", "optimization"), ("infobax", "infobax"),
+                              ("continuous_bax", "multipoint")):
+            with self.subTest(tab=tab), TemporaryDirectory() as root:
+                runs = Path(root)
+                category = f"optimization/{tab}"
+                self.assertEqual(history_dir(runs, category), runs)
+                (runs / previous).mkdir()
+                self.assertEqual(history_dir(runs, category), runs / previous)
+                (runs / category).mkdir(parents=True)
+                self.assertEqual(history_dir(runs, category), runs / category)
+
+    def test_legacy_and_classified_scan_history(self):
+        with TemporaryDirectory() as root:
+            runs = Path(root)
+            old = runs / "scan_20261221_110000_QT02_PRF09"
+            old.mkdir()
+            self.assertEqual(history_dir(runs, "quad_scan"), runs)
+            new = runs / "quad_scan" / "20261222_160000_123456_QT02_PRF09"
+            new.mkdir(parents=True)
+            (runs / "optimization" / "runs" / old.name).mkdir(parents=True)
+            self.assertEqual(history_dir(runs, "quad_scan"), new.parent)
+            self.assertEqual(scan_folders(runs, "*_QT02_PRF09"), [old, new])
+            self.assertEqual(scan_folders(new.parent), [new])
+
     def setUp(self):
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

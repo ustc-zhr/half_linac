@@ -1,7 +1,6 @@
 """Matching suggestions, explicit K1 application/restoration and remeasurement."""
 from copy import deepcopy
 from dataclasses import asdict
-from datetime import datetime
 import json
 import math
 import tempfile
@@ -23,6 +22,8 @@ from half_linac.src.shared.machine_profile import (
 from .matching import (Point, Twiss, TwissTarget, MeasurementBaseline, MagnetLimit, MatchingRequest, Cancelled,
                        IterationReference, check_combination,
                        solve_matching, compare_measurement, save_result, save_failure, load_result, export_csv)
+from . import matching_archive
+from .run_archives import new_run, history_dir
 from .matching_model import ElegantMatchingModel
 from .matching_progress import MatchingProgress, TargetOpticsTable, compact_result_table
 from .matching_tracking import optimize_tracking, verify_tracking
@@ -67,6 +68,8 @@ class MatchingWorkspace(QWidget):
         self.worker = None
         self.operation_buttons = []
         self.execution = None
+        self.standard_rounds = matching_archive.StandardRounds()
+        self.archive_path = None
         self.archive_execution = None
         self.active_execution_record = None
         self.precision_record = None
@@ -1074,7 +1077,7 @@ class MatchingWorkspace(QWidget):
         self.populate(measurement)
 
     def load_measurement(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Measurement / scan metadata JSON", "", "JSON (*.json)")
+        path, _ = QFileDialog.getOpenFileName(self, "Measurement / scan metadata JSON", str(self.execution_runs), "JSON (*.json)")
         if path:
             try: self.import_inputs(json.loads(Path(path).read_text()))
             except Exception as exc: self.error(exc)
@@ -1349,10 +1352,7 @@ class MatchingWorkspace(QWidget):
         )
         try:
             paths = resolve_app_runtime_paths(Path(__file__).resolve().parent, self.context)
-            stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-            self.failure_archive_path = (
-                paths["runs_dir"] / ("matching_failure_" + stamp) / "failure.json"
-            )
+            self.failure_archive_path = new_run(paths["runs_dir"], "matching/failures") / "failure.json"
             save_failure(
                 self.failure_archive_path,
                 request,
@@ -1471,16 +1471,15 @@ class MatchingWorkspace(QWidget):
 
     def archive(self):
         try:
-            paths = resolve_app_runtime_paths(Path(__file__).resolve().parent, self.context)
-            if not getattr(self, "archive_path", None):
-                stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            if not self.archive_path:
                 if self.combine.solved():
-                    self.archive_path = self.combine.round.folder / "matching.json"
-                    if self.archive_path.exists():
-                        self.archive_path = self.archive_path.with_name(f"matching_{stamp}.json")
+                    folder = self.combine.round.folder
                 else:
-                    self.archive_path = paths["runs_dir"] / ("matching_" + stamp) / "matching.json"
+                    runs = resolve_app_runtime_paths(Path(__file__).resolve().parent, self.context)["runs_dir"]
+                    folder = self.standard_rounds.for_result(runs, self.result)
+                self.archive_path = matching_archive.suggestion_path(folder)
             save_result(self.archive_path, self.result, self.comparison)
+            matching_archive.summarize_result(self.archive_path, self.result, self.comparison)
         except Exception as exc: self.status.setText("Result available; archive failed: " + str(exc))
 
     def verify_suggestion(self):
@@ -1665,7 +1664,7 @@ class MatchingWorkspace(QWidget):
             panel.display_prfd(report)
             try:
                 paths = resolve_app_runtime_paths(Path(__file__).resolve().parent, self.context)
-                path = paths["runs_dir"]/datetime.now().strftime("matching_prfd_%Y%m%d_%H%M%S_%f")/"prfd.json"
+                path = new_run(paths["runs_dir"], "matching/prfd") / "prfd.json"
                 save_execution(path, report)
                 panel.detail.setToolTip(str(path))
                 self.status.setText(f"VM search complete · {path.name} saved in {path.parent.name}")
@@ -1771,7 +1770,7 @@ class MatchingWorkspace(QWidget):
         try:
             self.validate_execution_identity(record)
             # Restore can happen after Next round, when the old round copy is no longer updated.
-            journal = self.execution_runs / ("matching_execution_" + record["execution_id"]) / "execution.json"
+            journal = matching_archive.journal_path(self.execution_runs, record["execution_id"], reading=True)
             if journal.is_file():
                 latest = json.loads(journal.read_text())
                 if latest.get("execution_id") != record["execution_id"]:
@@ -1794,8 +1793,7 @@ class MatchingWorkspace(QWidget):
         self.scan_details.hide()
 
     def persist_execution(self, record):
-        identifier = uuid.UUID(hex=record["execution_id"]).hex
-        path = self.execution_runs / ("matching_execution_" + identifier) / "execution.json"
+        path = matching_archive.journal_path(self.execution_runs, record["execution_id"])
         save_execution(path, record)
         if record.get("attempted"):
             save_execution(self.execution_latest, record)
@@ -1862,6 +1860,9 @@ class MatchingWorkspace(QWidget):
                       "suggestion_created_at": self.result.created_at,
                       "model_fingerprint": self.result.model["fingerprint"],
                       "measurement_energy_mev": measurement["energy_mev"]}
+            root = self.execution_runs / "matching"
+            if self.archive_path and self.archive_path.is_relative_to(root):
+                record["matching_file"] = self.archive_path.relative_to(root).as_posix()
             self.stale = True
             self.active_execution_record = record
             self.execution_label.setText("Applying K1 to " + self.context.control_backend.name + "…")
@@ -1905,11 +1906,11 @@ class MatchingWorkspace(QWidget):
             message = "Preflight failed; no K1 writes were attempted."
         if record.get("errors"):
             message += "\n" + "\n".join(record["errors"])
-        if self.combine.solved() and record.get("record_id") == self.result.record_id:
-            try:
-                self.combine.round.save("execution.json", record)
-            except OSError as exc:
-                message += f"\nRound copy failed · {exc}"
+        try:
+            current = self.archive_path if self.result and record.get("record_id") == self.result.record_id else None
+            matching_archive.record_execution(self.execution_runs, record, current)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            message += f"\nRound copy failed · {exc}"
         active = self.combine.round
         if (active and active.applied and record.get("execution_id") == active.applied["execution_id"]
                 and record["status"] != "applied"):
@@ -1954,9 +1955,10 @@ class MatchingWorkspace(QWidget):
                     self.table.item(r, c).setText(str(limit[key]))
 
     def open_archive(self, as_previous=False):
-        path, _ = QFileDialog.getOpenFileName(self, "Matching archive", "", "JSON (*.json)")
+        path, _ = QFileDialog.getOpenFileName(self, "Matching archive", str(history_dir(self.execution_runs, "matching")), "JSON (*.json)")
         if not path: return
         try:
+            path = matching_archive.resolve_suggestion(path)
             result, comparison = load_result(path)
             measurement = measurement_from_dict(result.request["measurement"])
             if (measurement.machine, measurement.backend) != (
@@ -1976,6 +1978,7 @@ class MatchingWorkspace(QWidget):
             self.match_mode.setCurrentIndex(int(iterate))
             self.restore_settings(result)
             self.updating = False
+            self.standard_rounds = matching_archive.StandardRounds()
             self.result = result
             self.comparison = comparison
             self.archive_execution = None
@@ -2011,7 +2014,7 @@ class MatchingWorkspace(QWidget):
 
     def compare_file(self):
         if not self.result: return
-        path, _ = QFileDialog.getOpenFileName(self, "Remeasurement JSON", "", "JSON (*.json)")
+        path, _ = QFileDialog.getOpenFileName(self, "Remeasurement JSON", str(self.execution_runs), "JSON (*.json)")
         if not path: return
         try:
             self.import_inputs(json.loads(Path(path).read_text()), comparison=True)

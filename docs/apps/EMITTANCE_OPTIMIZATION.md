@@ -38,7 +38,9 @@
 - 恢复失败保持故障信息与操作锁定；排除设备问题后可点击“恢复初值”重试。未完成恢复不能正常关闭窗口。
 - 同一窗口内的冲突控制在运行期间锁定，结果和页签仍可查看。此功能不提供跨进程设备占用锁。
 
-档案位于 `src/apps/emit_measure/runtime/half/real/runs/optimization_<时间>_<标识>/`。`optimization.json` 使用 `emit_optimization_v2` 格式，记录变量顺序、各元件初值、候选电流向量及名称映射、基线、测量质量、约束、复测与逐项恢复结果；各次扫描使用独立子目录。启用背景时另存冻结的 `background.npy`。普通测量的 `latest` 不会被覆盖。
+HALF 真机的 Conventional 档案位于 `src/apps/emit_measure/runtime/half/real/runs/optimization/conventional/<时间>_<标识>/`。InfoBAX 与 Continuous BAX 分别保存在同级的 `infobax/` 和 `continuous_bax/`，详见[实验归档说明](emit_measurement/archives.md)。
+
+`optimization.json` 使用 `emit_optimization_v2` 格式，记录变量顺序、各元件初值、候选电流向量及名称映射、基线、测量质量、约束、复测与逐项恢复结果。各次扫描使用独立子目录。启用背景时另存冻结的 `background.npy`。普通测量的 `latest` 不会被覆盖。
 
 ## 验证范围
 

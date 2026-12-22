@@ -165,6 +165,12 @@ class MultiScreenWorkspaceTests(unittest.TestCase):
         workspace._set_beam_width_method("Gaussian fit")
         self.assertEqual(workspace.beam_width_method, "RMS moments")
         with TemporaryDirectory() as directory:
+            paths = {"runs_dir": Path(directory)/"runs", "latest_dir": Path(directory)/"latest"}
+            with patch(type(workspace).__module__ + ".resolve_app_runtime_paths", return_value=paths):
+                run, latest = workspace._write_runtime_archives()
+            self.assertEqual(run.parent.parent, paths["runs_dir"]/"multi_screen")
+            self.assertEqual(latest, paths["latest_dir"]/"multi_screen_measurement.json")
+            self.assertEqual(load_multi_screen_archive(run).beam_width_method, "RMS moments")
             path = save_multi_screen_archive(Path(directory) / "width.json", workspace.session)
             restored = load_multi_screen_archive(path)
             self.assertEqual(restored.beam_width_method, "RMS moments")

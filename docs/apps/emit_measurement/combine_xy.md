@@ -106,7 +106,7 @@ B · 备选光学     QT02 入口 Y 实测                         │
 
 ![双状态离线回放，左侧为第二轮扫描，右侧为第一轮建议与复测对照](dual_state_progress.png)
 
-每轮自动保存在运行目录的 `dual_state_<会话>/round_<轮次>_<标识>/` 下。两侧输入为 `A_X.json`、`B_Y.json`，重建结果 `combined.json` 保留 A 的扫描快照。`working_point.json` 记录匹配起点与来源，`comparison.json` 记录本轮复测与上一轮的对比。匹配建议存入 `matching.json`，重算时另存带时间戳的文件。重启后用 **Load previous match…** 加载实际执行的那份建议，保留同目录的 `execution.json`，再开启双状态模式。程序按记录 ID 核对执行记录，不按文件名选择。
+在 `runs/matching/` 下按时间找 `QT01-QT06_DualXY` 会话，再按 `round_01`、`round_02` 找轮次。重启后用 **Load previous match…** 选择该轮的 `summary.json`，核对载入的建议，再开启双状态模式。若有多次计算，可通过摘要里的 `applied_matching` 确认实际执行的建议。请保留同目录的 `execution.json` 和建议文件。旧数据仍可直接打开原建议，详见[实验归档说明](archives.md)。
 
 ## 普通模式
 

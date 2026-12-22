@@ -8,6 +8,8 @@ from typing import Mapping
 
 import numpy as np
 
+from .run_archives import scan_folders
+
 
 # Presentation-only warning below the solver's hard 1e12 rejection limit.
 DIAGNOSTIC_REVIEW_CONDITION = 1.0e10
@@ -126,7 +128,7 @@ def _find_scan_file(archive):
     candidates = [archive / "latest" / "scanResults.txt"]
     runs = archive / "runs"
     if runs.is_dir():
-        candidates.extend(sorted(runs.glob("scan_*/scanResults.txt"), reverse=True))
+        candidates.extend(folder / "scanResults.txt" for folder in reversed(scan_folders(runs)))
     candidates.append(archive / "scanResults.txt")
     return next((path for path in candidates if path.is_file()), None)
 

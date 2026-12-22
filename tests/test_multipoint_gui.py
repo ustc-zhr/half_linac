@@ -87,6 +87,8 @@ class ContinuousPageTests(unittest.TestCase):
             self.dialog.start_button.click()
         error.assert_not_called()
         worker = launch.call_args.args[0]
+        self.assertEqual(self.page.directory.parent.parts[-2:], ('optimization', 'continuous_bax'))
+        self.assertIn('_bax_', self.page.directory.name)
         self.assertEqual(worker.arguments['target'], 'xy')
         self.assertEqual(worker.arguments['ict1_constraint'].element_id, 'ICT01')
         self.assertEqual(worker.arguments['ict2_constraint'].element_id, 'ICT02')
@@ -159,6 +161,7 @@ class ContinuousPageTests(unittest.TestCase):
         with patch.object(self.page, 'launch') as launch:
             self.dialog.start_button.click()
         self.assertTrue(launch.call_args.args[0].resume)
+        self.assertEqual(launch.call_args.args[0].directory, workflow.run_dir)
         self.assertEqual(launch.call_args.args[0].arguments, {})
         self.assertEqual(workflow.path.read_bytes(), before)
         self.assertFalse(f.fixture.reads)
@@ -223,6 +226,9 @@ class ContinuousPageTests(unittest.TestCase):
             self.assertIsNone(ordinary['noise_calibration'])
             self.assertEqual(ordinary['conditions_prior'].fingerprint, prior.fingerprint)
             self.page.start_noise(windows=10, interval_s=0.)
+            noise = launch.call_args.args[0].directory
+            self.assertEqual(noise.parent, f.fixture.directory / 'optimization' / 'continuous_bax')
+            self.assertIn('_noise_', noise.name)
             capture = launch.call_args.args[0].arguments
             self.assertEqual(capture['physics_prior'].fingerprint, prior.fingerprint)
             self.page.model.setCurrentIndex(self.page.model.findData('physics_mean'))

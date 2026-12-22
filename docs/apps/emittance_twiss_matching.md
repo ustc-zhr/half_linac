@@ -13,7 +13,7 @@
 7. Save JSON 保留完整诊断，Export K1 CSV 导出有效建议。可点击 Apply suggested K1 应用，或通过现有控制系统手动执行，保持能量按钮设置不变。
 8. 载入复测 JSON，或在左侧输入复测参数，填写**实际执行后的** K1 快照，核对状态一致，然后 Compare edited inputs。复测可以位于不同测量点，传输至目标的结果明确标为复测推算。修改左侧输入后，原建议变为过期，但仍可作为历史预测参与复测比较。
 
-JSON 自动保存到当前 machine/backend 的 `runtime/.../runs/matching_<timestamp>/matching.json`，包括测量、声明、快照、模型内容和指纹、限制、入射边界、设计／当前／候选曲线、求解诊断与复测。重新打开历史建议可查看，但需重新计算才能导出 K1。
+每次求解自动保存为带时间戳的 `matching_<时间>.json`。文件包含输入、模型指纹、限制、曲线、诊断和复测。通过 **Open matching archive** 或 **Load previous match…** 打开同轮的 `summary.json`，可优先查看已执行的建议。也可以直接指定某次建议文件。历史建议需重新计算后才能导出 K₁。[查看目录结构与旧数据查找方法](emit_measurement/archives.md)。
 
 图表、CSV、Verify Tracking、Apply 和复测预测都使用同一组本步 K₁，手动执行时无需再乘步长。切换比例后必须重新计算。归档的 `request.step_fraction` 记录本轮比例，旧记录按 100% 读取。`diagnostics.full_solution_k1`、优化器迭代诊断和活动边界描述完整解，`magnets`、`candidate`、`after_bmag` 和可用性判定对应本步建议。
 
@@ -58,7 +58,7 @@ JSON 自动保存到当前 machine/backend 的 `runtime/.../runs/matching_<times
 
 图中这次 VM 验收的最大 Bmag 从 PRFD 估计的 1.24615 降至 1.01922，从 QT06 跟踪的 1.26607 降至 1.07406，均高于 1.01。PRFD 使用 [V1.1 的局部三点标定](../analysis/half_matching_dump_joint.md)，按原生像素尺寸对模拟 WATCH 图像计算 RMS。入口束流和标定样本不同可能导致估计偏差。复测使用同一批冻结粒子重新生成图像，不能反映现场脉冲波动。
 
-结果保存在当前 VM 的 `runs/matching_prfd_<时间>/prfd.json`。文件记录工作点、目标、约束、试探及拦截历史、束宽、复测和自动恢复值，供离线核对。它与线性建议的 `matching.json` 分开保存。
+结果保存在当前 VM 的 `runs/matching/prfd/<时间>_<标识>/prfd.json`。文件记录工作点、目标、约束、试探及拦截历史、束宽、复测和自动恢复值，供离线核对。它与线性建议的 `matching_<时间>.json` 分开保存。
 
 ### Black box · 离线 Tracking 优化
 
@@ -109,7 +109,7 @@ JSON 自动保存到当前 machine/backend 的 `runtime/.../runs/matching_<times
 5. 核对两次测量时间、快照、RF 和 QL27 入口束流稳定性，勾选确认后点击 **Reconstruct X/Y**。结果自动填入 Matching，X 保留 A 实测，Y 从 B 回推到 QL27 入口并按 A 传回。在 **Magnets & limits → Working K1** 补齐 A 缺少的 QT05、QT06。表格中的 **Match · K1** 单独显示匹配起点。求解时可单独把 QT02 的 **Working K1** 改为匹配工作点，搜索范围为工作点 ± **Max |ΔK1|** 与 **Lower / Upper** 的交集。其他已记录的匹配磁铁仍须与 A 一致。选择 **Step fraction** 并点击 **Calculate suggestion**。先检查预测和设备约束，按现有权限与现场流程决定是否手动执行。
 6. 点击 **Next round**，程序优先继承上轮成功执行并校验的 K₁。完成新一轮重建后，自动按照上轮执行光学对比，**Progress** 同步保留这一基准。**Show A scan optics** 展示 A 扫描前光学的诊断结果。即使单独修改 QT02 优化起点，**Compare previous** 仍以已核实的执行记录为准。缺少有效执行记录时，后续轮次 QT02 匹配值留空，需重新采集或手填，再手动对比，结果标注执行未经核实。组合复测含模型重建，不能据此判定独立双平面验收通过。
 
-每轮保存在运行目录的 `dual_state_<会话>/round_<轮次>_<标识>/` 下。A、B 的输入分别为 `A_X.json`、`B_Y.json`，重建为 `combined.json`，匹配起点与来源为 `working_point.json`，本轮对上一轮的复测为 `comparison.json`。建议保存在 `matching.json`，同轮重算会另存带时间戳的文件。重启时可用 **Load previous match…** 加载实际执行的建议，再开启双状态模式。请保留同目录下的 `execution.json`，它只供核对执行证据，不会更换设备恢复记录。
+双状态匹配按会话和轮次保存在 `runs/matching/<日期时间>_QT01-QT06_DualXY_<标识>/round_<轮次>_<时间>_<标识>/`。重启后用 **Load previous match…** 选择 `summary.json` 或实际执行的建议，再开启双状态模式。请保留同目录的 `execution.json`，它只供核对执行证据。详见[归档说明](emit_measurement/archives.md)。
 
 下图为两轮离线回放。左侧是第二轮扫描，右侧选中第一轮，可对照首轮建议与第二轮复测快照。图中 B 的 QL27 取零和 50% 步长均为回放示例。
 
@@ -119,7 +119,7 @@ JSON 自动保存到当前 machine/backend 的 `runtime/.../runs/matching_<times
 
 以 HALF 为例，第一轮用 QL13 扫描、PRF04 观测，得到 **QL13 入口** 的双平面 Twiss。选择 QL07–QL12 组匹配到 QL12 出口。第一轮后若仅 X 拟合有效，可按以下步骤继续。
 
-1. 在当前结果上点击 **Next round** 进入 **Iterative match**，也可在该模式用 **Load previous match…** 选择历史 `matching.json`。核对上一轮编号、匹配入口、磁铁、限制、步长、Design／Custom 目标和容差。新一轮的测量及 K1 输入会清空。
+1. 在当前结果上点击 **Next round** 进入 **Iterative match**，也可在该模式用 **Load previous match…** 选择 `summary.json` 或历史建议文件。核对上一轮编号、匹配入口、磁铁、限制、步长、Design／Custom 目标和容差。新一轮的测量及 K1 输入会清空。
 2. 通过 **Use Result** 或 **Load Measurement…** 导入新扫描或多屏测量。实测行标为 Measured，缺失行自动选择 Previous。手动输入时可逐行选择来源，至少一个平面必须提供本轮数据。若扫描提供自适应验证结果，迭代时跳过未通过验证的平面。两个平面均无效时需重新测量或手动输入。
 3. 核对 X 的测量位置和动能。X 将用本轮快照跨加速段反推到 QL07 入口。Y 行只读，显示上轮保存的 **QL07 入口** β、α、几何发射度，直接用于求解。只有能确认 QL07 入射束流保持稳定时，才勾选上游状态确认。若上游已变化，应重新建立双平面基线。
 4. 在 **Magnets & limits** 中补齐与本轮测量同时的实际 K1。即使上轮只执行了部分调节量，也要使用实际值。确认当前状态与测量相符时可显式点击 **Read current K1 snapshot**。点击 **Calculate suggestion**。求解仍以双平面等权优化，沿用原有约束和手动 Apply／Restore 机制。
@@ -151,7 +151,7 @@ JSON 自动保存到当前 machine/backend 的 `runtime/.../runs/matching_<times
 - **Restore previous K1**：按相反顺序恢复最近一次应用前的原始 K1，包括写入超时、结果不确定的磁铁。仅恢复尝试写入的磁铁，不修改其他元件或能量。失败项可以再次点击恢复重试。
 - 不完整的应用需先恢复，才能执行新的建议。成功应用后的下一次新建议会建立新的恢复基线，旧记录仍归档保留。
 - 操作在后台执行；Cancel 可中断后续步骤。取消或失败不会自动再写一轮恢复值，恢复按钮保留原值供显式操作。应用、恢复后建议标为过期，需复测／重新计算。
-- 原值与每一步结果保存到 `runs/matching_execution_<id>/execution.json`，当前恢复记录保存在同一后端目录的 `matching_execution_latest.json`。重启窗口可继续恢复；机器、后端或 PV 映射不一致时拒绝自动恢复。
+- 原值与每一步结果保存到 `runs/matching/executions/<id>/execution.json`，当前恢复记录保存在同一后端目录的 `matching_execution_latest.json`。重启窗口可继续恢复；机器、后端或 PV 映射不一致时拒绝自动恢复。
 
 ## 物理约定
 

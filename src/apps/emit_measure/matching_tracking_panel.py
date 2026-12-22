@@ -7,6 +7,7 @@ from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
 
 from .matching import load_result
+from .matching_archive import resolve_suggestion
 from .matching_tracking_quality import comparison_notes, history_rows, target_rows
 
 
@@ -143,7 +144,7 @@ class TrackingPanel(QFrame):
         if not path:
             return
         try:
-            other, _ = load_result(path)
+            other, _ = load_result(resolve_suggestion(path))
             rows, changed = history_rows(self.result, other)
             self.history = (rows, other.tracking, changed)
             if self.view.count() == 2:

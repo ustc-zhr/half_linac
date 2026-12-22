@@ -112,6 +112,7 @@ from half_linac.src.apps.emit_measure.adaptive_scan import (
     validate_adaptive_scan,
     restore_scan_quality,
 )
+from half_linac.src.apps.emit_measure.run_archives import history_dir
 from half_linac.src.apps.emit_measure.profile_runtime import effective_k1_scan_limit
 from half_linac.src.apps.emit_measure.multi_screen_workspace import MultiScreenWorkspace
 from half_linac.src.apps.emit_measure.sample_selection import configure_sample_selection
@@ -4165,7 +4166,7 @@ class myWindow(QWidget,Ui_Form):
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Load Emit Scan Archive",
-            str(archive_dir),
+            str(history_dir(archive_dir, "quad_scan")),
             "Emit scan data (*.txt);;All files (*)",
         )
         if not path:
@@ -6114,7 +6115,7 @@ class myWindow(QWidget,Ui_Form):
         self.paras.save_raw_frames = self.save_raw_frames_checkbox.isChecked()
         self.paras.scan_metadata = self._scan_metadata_from_paras(self.paras)
         self.paras.scan_latest_dir = self._scan_latest_dir()
-        self.paras.scan_archive_dir = self._scan_archive_dir()
+        self.paras.scan_archive_dir = self._scan_archive_dir() / "quad_scan"
         self.pending_scan_metadata = dict(self.paras.scan_metadata)
         if self.paras.capture_line:
             self.full_line_status.setText("Reading K₁…")
@@ -7685,7 +7686,8 @@ class scanThread(QThread):
         timestamp = datetime.now().strftime(time_format)
         quad = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in self.quad_name)
         flag = "".join(ch if ch.isalnum() or ch in ("-", "_") else "_" for ch in self.flag_name)
-        return f"scan_{timestamp}_{quad}_{flag}"
+        prefix = "" if self.scan_archive_dir.name == "quad_scan" else "scan_"
+        return f"{prefix}{timestamp}_{quad}_{flag}"
 
     def _prepare_scan_archive(self):
         archive_dir = self.scan_archive_dir / self._scan_archive_stem(with_microseconds=True)
@@ -7707,6 +7709,8 @@ class scanThread(QThread):
             self.scan_metadata or {},
             created_at=datetime.now().isoformat(timespec="seconds"),
         )
+        if self.scan_archive_dir.name == "quad_scan":
+            metadata["scan_archive"] = f"quad_scan/{archive_dir.name}"
         self._write_archive_metadata(archive_dir, metadata)
         self.scan_run_dir = archive_dir
 
@@ -7749,13 +7753,15 @@ class scanThread(QThread):
             }
         )
 
+        archive_dir = self.scan_run_dir or self.scan_archive_dir / self._scan_archive_stem(
+            with_microseconds=self.scan_archive_dir.name == "quad_scan")
+        if self.scan_archive_dir.name == "quad_scan":
+            metadata["scan_archive"] = f"quad_scan/{archive_dir.name}"
         self.scan_latest_dir.mkdir(parents=True, exist_ok=True)
         np.savetxt(self.scan_results_path, data, fmt="%.17e")
         metadata_text = json.dumps(metadata, indent=2, sort_keys=True)
         self.scan_results_meta_path.write_text(metadata_text, encoding="utf-8")
 
-        self.scan_archive_dir.mkdir(parents=True, exist_ok=True)
-        archive_dir = self.scan_run_dir or self.scan_archive_dir / self._scan_archive_stem()
         archive_dir.mkdir(parents=True, exist_ok=True)
         archive_path = archive_dir / SCAN_RESULTS_FILENAME
         archive_meta_path = archive_dir / METADATA_FILENAME

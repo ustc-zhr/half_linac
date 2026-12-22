@@ -1,9 +1,7 @@
 """Operator page for continuous width-GP BAX, separate from legacy InfoBAX."""
-from datetime import datetime
 import json
 from pathlib import Path
 from threading import Event
-from uuid import uuid4
 
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
 from PyQt5.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpinBox,
@@ -12,6 +10,7 @@ from PyQt5.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpi
     QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from half_linac.src.shared.machine_profile import resolve_app_runtime_paths
+from .run_archives import CONTINUOUS_BAX, history_dir, new_run
 from .algorithms.multipoint_bax import load_physics_prior
 from .algorithms.multipoint_bax.profiles import experiment_config
 from .charge_limit_control import ChargeLimitControl
@@ -351,7 +350,7 @@ class MultipointPage(QWidget):
                     raise ValueError(f'Total budget must be at least {minimum_budget} points')
                 prior, conditions = self.selected_operating_input()
                 physics = numerical.model_mode == 'physics_mean'
-                self.directory = self.root()/('multipoint_bax_'+datetime.now().strftime('%Y%m%d_%H%M%S')+'_'+uuid4().hex[:8])
+                self.directory = new_run(self.root(), CONTINUOUS_BAX, '_bax')
                 worker = MultipointWorker(d.host.app_context, self.directory, paras=paras, variables=variables,
                     arguments=dict(numerical=numerical, target=self.target.currentData(), max_minutes=d.minutes.value(),
                         solenoid_settle=d.solenoid_settle.value(), physics_prior=prior if physics else None,
@@ -508,7 +507,7 @@ class MultipointPage(QWidget):
                 selection-background-color: {p['plot_grid']}; selection-color: {p['plot_text']}; }}''')
 
     def choose_file(self, title, pattern):
-        box = QFileDialog(self, title, str(self.root()), pattern)
+        box = QFileDialog(self, title, str(history_dir(self.root(), CONTINUOUS_BAX)), pattern)
         box.setOption(QFileDialog.DontUseNativeDialog, True)
         box.setFileMode(QFileDialog.ExistingFile)
         self.popup_style(box)
@@ -599,7 +598,7 @@ class MultipointPage(QWidget):
                 raise ValueError('Set at least three frames per point in the main window')
             self.variable_names = [v.element_id for v in variables]
             prior, conditions = self.selected_operating_input()
-            directory = self.root()/('multipoint_noise_'+datetime.now().strftime('%Y%m%d_%H%M%S')+'_'+uuid4().hex[:8])
+            directory = new_run(self.root(), CONTINUOUS_BAX, '_noise')
             self.launch(NoiseWorker(d.host.app_context, directory, paras, variables,
                 arguments=dict(target=self.target.currentData(), solenoid_settle=d.solenoid_settle.value(),
                     physics_prior=prior, operating_conditions=conditions, noise_calibration=self.noise_calibration,

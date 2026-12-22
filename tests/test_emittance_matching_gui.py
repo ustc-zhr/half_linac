@@ -5,6 +5,7 @@ os.environ.setdefault("MPLCONFIGDIR", "/tmp/emittance_matching_test_mpl")
 from copy import deepcopy
 from dataclasses import asdict, replace
 from pathlib import Path
+from shutil import copytree
 import json
 import tempfile
 import unittest
@@ -20,6 +21,7 @@ from half_linac.src.apps.emit_measure.matching import (
     save_result, load_result, compare_measurement,
 )
 from half_linac.src.apps.emit_measure.matching_workspace import MatchingWorkspace
+from half_linac.src.apps.emit_measure import matching_archive
 from half_linac.src.apps.emit_measure.matching_model import ElegantMatchingModel
 from half_linac.src.apps.emit_measure.matching_import import import_measurement
 from half_linac.src.apps.emit_measure.matching_combine import combine_measurements
@@ -58,6 +60,54 @@ class WorkspaceTests(unittest.TestCase):
             profiles, profiles, profiles, {q: {"current": .5, "suggested": .8, "change": .3} for q in names},
             "model_target_met", {"after_bmag": {"x": 1., "y": 1.}, "before_bmag": {"x": 2., "y": 2.},
                                  "rank": 4, "evaluations": 1, "solver_message": "OK"})
+
+    def test_round_summary_selects_applied_suggestion_even_after_recalculation(self):
+        w = self.workspace
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "half_linac.src.apps.emit_measure.matching_workspace.resolve_app_runtime_paths",
+            return_value={"runs_dir": Path(directory)},
+        ):
+            w.execution_runs = Path(directory)
+            first = self.first_match()
+            w.show_result(first)
+            original = w.archive_path
+            info_path = original.parent / "summary.json"
+            record = dict(status="applied", record_id=first.record_id, execution_id="a"*32,
+                          matching_file=original.relative_to(Path(directory)/"matching").as_posix(),
+                          attempted=list(first.magnets))
+            w.execution_finished(record)
+            w.show_result(self.first_match())
+            self.assertEqual(w.archive_path.parent, original.parent)
+            self.assertNotEqual(w.archive_path, original)
+            info = json.loads(info_path.read_text())
+            self.assertEqual(len(info["suggestions"]), 2)
+            self.assertEqual(info["latest_matching"], w.archive_path.name)
+            self.assertEqual(info["applied_matching"], original.name)
+            self.assertEqual(matching_archive.resolve_suggestion(info_path), original)
+            self.assertEqual(load_result(original)[0].record_id, first.record_id)
+            # A failed preflight cannot erase the evidence of an actual operation.
+            w.execution_finished(dict(record, record_id=w.result.record_id, status="apply_failed",
+                                      attempted=[], matching_file=w.archive_path.relative_to(
+                                          Path(directory)/"matching").as_posix()))
+            self.assertEqual(matching_archive.resolve_suggestion(info_path), original)
+            w.execution_finished(dict(record, status="restored"))
+            self.assertEqual(matching_archive.resolve_suggestion(info_path), w.archive_path)
+            self.assertEqual(json.loads(info_path.read_text())["status"], "restored")
+
+    def test_standard_next_round_and_branch_use_distinct_directories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            runs = Path(directory)
+            chain = matching_archive.StandardRounds()
+            result = self.first_match()
+            first = chain.for_result(runs, result)
+            second = self.first_match()
+            second.request["previous"] = {"record_id": result.record_id, "round_number": 1}
+            following = chain.for_result(runs, second)
+            self.assertEqual(first.parent, following.parent)
+            self.assertTrue(following.name.startswith("round_02_"))
+            branch = matching_archive.StandardRounds().for_result(runs, second)
+            self.assertNotEqual(branch.parent, first.parent)
+            self.assertEqual(branch.parent.parent, runs / "matching")
 
     def test_tracking_is_separate_from_solver_and_cleared_on_edit(self):
         w = self.workspace
@@ -138,7 +188,7 @@ class WorkspaceTests(unittest.TestCase):
         w.show_comparison(comparison)
         self.assertNotEqual(w.archive_path, path)
         w.show_result(self.first_match())
-        self.assertEqual(len(list(Path(root.name).glob("*/matching.json"))), 3)
+        self.assertEqual(len(list(Path(root.name).glob("matching/*_Standard_*/round_01_*/matching_*.json"))), 3)
         self.assertIsNone(load_result(w.archive_path)[0].tracking)
 
     def test_blackbox_runs_offline_replays_and_keeps_apply_values(self):
@@ -223,7 +273,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertIsNone(w.result)
             self.assertFalse(w.apply_button.isEnabled())
             self.assertEqual(panel.report["frames"], 18)
-            self.assertEqual(panel.report, json.loads(next(Path(root).glob("*/prfd.json")).read_text()))
+            self.assertEqual(panel.report, json.loads(next(Path(root).glob("matching/prfd/*/prfd.json")).read_text()))
             self.assertTrue(panel.apply_best.isEnabled())
             for button in (panel.apply_best, panel.restore):
                 button.click()
@@ -314,6 +364,21 @@ class WorkspaceTests(unittest.TestCase):
                     model_snapshot={"fields": [dict(element_id=q, field_name="K1", value=v)
                                                for q, v in values.items()]})
 
+    def test_damaged_summary_does_not_block_dual_measurements(self):
+        w = self.workspace
+        with tempfile.TemporaryDirectory() as runs:
+            w.execution_runs = Path(runs)
+            c = w.combine
+            c.dual.click()
+            folder = c.round.folder
+            c.scan_finished(self.dual_scan("x", "first-x"))
+            (folder / "summary.json").write_text("{")
+            with self.assertLogs(level="WARNING"):
+                c.scan_finished(self.dual_scan("y", "first-y"))
+            self.assertIn("y", c.inputs)
+            self.assertTrue((folder / "B_Y.json").is_file())
+            self.assertEqual((folder / "summary.json").read_text(), "{")
+
     def test_dual_state_next_round_and_recheck(self):
         w = self.workspace
         c = w.combine
@@ -325,7 +390,8 @@ class WorkspaceTests(unittest.TestCase):
             first = c.round
             stale = self.dual_scan("x", "first-x")
             for p in "xy":
-                c.scan_finished(self.dual_scan(p, "first-"+p))
+                c.scan_finished(dict(self.dual_scan(p, "first-"+p),
+                                     scan_archive=f"quad_scan/run_{p}", dual_scan_id=f"id_{p}"))
             self.assertTrue((first.folder/"A_X.json").exists())
             self.assertTrue((first.folder/"B_Y.json").exists())
             c.confirm.click()
@@ -338,7 +404,13 @@ class WorkspaceTests(unittest.TestCase):
             result.request.update(measurement=asdict(w.measurement()), target=asdict(Point("QT06", "exit")))
             result.initial["energy_mev"] = 2200
             w.show_result(result)
-            self.assertEqual(w.archive_path, first.folder/"matching.json")
+            self.assertEqual(w.archive_path.parent, first.folder)
+            scans = json.loads((first.folder / "summary.json").read_text())["scans"]
+            for key, plane in (("A", "x"), ("B", "y")):
+                self.assertEqual(scans[key]["scan_archive"], f"quad_scan/run_{plane}")
+                self.assertEqual(scans[key]["dual_scan_id"], f"id_{plane}")
+            self.assertTrue(w.archive_path.name.startswith("matching_"))
+            self.assertEqual(first.folder.parent.parent, Path(runs)/"matching")
             self.assertFalse(c.confirm.isEnabled())
             names = list(result.magnets)
             record = dict(status="applied", record_id=result.record_id, execution_id="a"*32,
@@ -406,7 +478,12 @@ class WorkspaceTests(unittest.TestCase):
             self.assertEqual(w.previous.progress[-1]["recheck_kind"], "combined_transport")
             self.assertEqual(w.progress.settings.item(0, 3).text(), "0.8")
             self.assertEqual(load_result(w.archive_path)[1]["executed_k1"]["QT01"], .8)
+            # A portable copy made before Restore has only the original execution evidence.
+            portable = copytree(first.folder, Path(runs) / "portable")
             w.execution_finished(dict(record, status="restored"))
+            summary = json.loads((first.folder / "summary.json").read_text())
+            self.assertEqual(summary["status"], "restored")
+            self.assertIsNone(summary["applied_matching"])
             self.assertIsNone(c.round.applied)
             self.assertIsNone(c.result)
             self.assertIsNone(w.comparison)
@@ -431,7 +508,7 @@ class WorkspaceTests(unittest.TestCase):
             # not become the live Restore target, even if it can seed a comparison.
             w.execution = None
             with patch("PyQt5.QtWidgets.QFileDialog.getOpenFileName",
-                       return_value=(str(first.folder/"matching.json"), "")):
+                       return_value=(str(portable/"summary.json"), "")):
                 w.open_archive(as_previous=True)
             c.dual.click()
             self.assertEqual(c.round.applied["record_id"], result.record_id)
@@ -1253,6 +1330,8 @@ class WorkspaceTests(unittest.TestCase):
                 w.apply_suggestion()
                 error.assert_not_called()
                 self.assertEqual(w.execution["status"], "applied")
+                journal = w.execution_runs / "matching" / "executions" / w.execution["execution_id"] / "execution.json"
+                self.assertEqual(json.loads(journal.read_text())["status"], "applied")
                 self.assertTrue(w.execution_latest.exists())
                 self.assertTrue(w.restore_button.isEnabled())
                 self.assertFalse(w.apply_button.isEnabled())
@@ -1267,6 +1346,7 @@ class WorkspaceTests(unittest.TestCase):
                 error.assert_not_called()
                 self.assertEqual(pvs, before)
                 self.assertEqual(w.execution["status"], "restored")
+                self.assertEqual(json.loads(journal.read_text())["status"], "restored")
                 self.assertFalse(w.restore_button.isEnabled())
 
 

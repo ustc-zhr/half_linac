@@ -11,6 +11,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts.diagnose_prf_tails import ImageROI, analyze_beam_image, sideband, transport
+from half_linac.src.apps.emit_measure.run_archives import scan_folders
 from half_linac.src.apps.emit_measure.matching import TwissTarget, mismatch
 
 
@@ -191,7 +192,7 @@ def regions(k, widths):
 
 
 def run(root, out):
-    folders = sorted(root.glob("scan_*_QT02_PRF09"))
+    folders = scan_folders(root, "*_QT02_PRF09")
     if len(folders) < 2:
         raise ValueError("Need at least two scans")
     fits, widths, rows = {}, {}, []

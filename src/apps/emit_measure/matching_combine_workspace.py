@@ -478,7 +478,7 @@ class CombineWorkspace(QScrollArea):
         try:
             w = self.workspace
             if method in ("file", "snapshot"):
-                path, _ = QFileDialog.getOpenFileName(self, f"{p.upper()} measurement / K1", "", "JSON (*.json)")
+                path, _ = QFileDialog.getOpenFileName(self, f"{p.upper()} measurement / K1", str(self.workspace.execution_runs), "JSON (*.json)")
                 if not path:
                     return
                 payload = json.loads(Path(path).read_text())

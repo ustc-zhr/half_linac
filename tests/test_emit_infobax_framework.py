@@ -134,6 +134,7 @@ class FrameworkTests(unittest.TestCase):
         self.dialog.start();self.complete()
         w=self.page.workflow
         self.assertIsNotNone(w,self.dialog.status.text())
+        self.assertEqual(w.run_dir.parent, Path(self.temp.name) / "optimization" / "infobax")
         self.assertEqual(w.status,'completed',str(w.error))
         self.assertEqual(w.restoration_status,'succeeded')
         self.assertEqual(w.baseline_fit['source'],'existing_scan')
@@ -180,7 +181,9 @@ class FrameworkTests(unittest.TestCase):
     def test_all_raw_frames_restored_after_reopening_paused_run(self):
         control = self.page.raw_frame_policy
         control.setCurrentIndex(control.findData('all'))
-        self.start_paused('verification')
+        legacy = Path(self.temp.name) / "infobax_20261221_110000_12345678"
+        with patch("half_linac.src.apps.emit_measure.infobax_page.new_run", return_value=legacy):
+            self.start_paused('verification')
         workflow = self.page.workflow
         self.assertEqual(workflow.status, 'paused', workflow.error)
         self.page.clear_archive()
@@ -193,6 +196,7 @@ class FrameworkTests(unittest.TestCase):
         self.dialog.start()
         self.complete()
         workflow = self.page.workflow
+        self.assertEqual(workflow.run_dir, legacy)
         self.assertEqual(workflow.status, 'completed', workflow.error)
         self.check_retention(workflow, {'baseline', 'verification', 'initialization', 'active'})
 

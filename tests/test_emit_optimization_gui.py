@@ -311,6 +311,7 @@ class DialogTests(unittest.TestCase):
              patch.object(self.host, 'optimization_parameters', return_value=paras), \
              patch.object(self.dialog, 'launch'):
             self.dialog.start()
+        self.assertEqual(self.dialog.session.run_dir.parent.parts[-2:], ("optimization", "conventional"))
         self.assertEqual(self.dialog.session.config.settle_time, 6.5)
         self.assertEqual(self.dialog.session.config.algorithm, 'bo')
         self.assertEqual(self.dialog.session.config.bo_initial_samples, 4)

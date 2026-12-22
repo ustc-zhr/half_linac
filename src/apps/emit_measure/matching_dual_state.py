@@ -1,11 +1,12 @@
 """Offline checks and round files for HALF QT02/PRF09 dual-state matching."""
 from copy import deepcopy
 from dataclasses import asdict
-import json
+import logging
 import math
-from pathlib import Path
 import uuid
 
+from .matching_archive import round_folder, session_folder, summarize_dual
+from .matching_execution import save_execution
 from .matching import Point, check_new_measurement, compare_measurement
 from .matching_combine import differences, k1_close, manual_k1
 
@@ -180,7 +181,9 @@ class DualRound:
         self.number = previous.round_number + 1 if previous else 1
         self.session = parent.session if parent and previous else uuid.uuid4().hex
         self.id = uuid.uuid4().hex
-        self.folder = Path(runs)/("dual_state_"+self.session)/f"round_{self.number:02d}_{self.id[:8]}"
+        session = parent.folder.parent if parent and previous else session_folder(
+            runs, START.element, TARGET.element, "DualXY", self.session)
+        self.folder = round_folder(session, self.number, self.id)
         self.applied = None
         self.captured = None
 
@@ -189,11 +192,12 @@ class DualRound:
         return self.captured or self.applied
 
     def save(self, name, data):
-        self.folder.mkdir(parents=True, exist_ok=True)
-        path = self.folder/name
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=2, allow_nan=False), encoding="utf-8")
-        tmp.replace(path)
+        save_execution(self.folder / name, data)
+        try:
+            summarize_dual(self, name, data, START, TARGET)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            # The derived index must never prevent using a successfully saved scan.
+            logging.getLogger(__name__).warning("Cannot update %s/summary.json: %s", self.folder, exc)
 
     def save_input(self, plane, m):
         self.save("A_X.json" if plane == "x" else "B_Y.json", asdict(m))

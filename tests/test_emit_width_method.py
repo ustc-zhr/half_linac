@@ -87,7 +87,7 @@ class WidthMethodTests(unittest.TestCase):
         data = np.column_stack((k, widths, np.sqrt(.0004+.01*k**2)))
         with TemporaryDirectory() as directory:
             paras.scan_latest_dir = Path(directory)/'latest'
-            paras.scan_archive_dir = Path(directory)/'runs'
+            paras.scan_archive_dir = Path(directory)/'runs'/'quad_scan'
             worker = main.scanThread(paras)
             worker.k1l, worker.sigxl, worker.sigyl = data.T
             def transfer_map(*args, k1, **kwargs):
@@ -100,6 +100,7 @@ class WidthMethodTests(unittest.TestCase):
             worker._write_scan_fit_summary({'leastSquares': raw})
             for path in worker.scan_metadata_paths:
                 saved = json.loads(path.read_text())
+                self.assertEqual(Path(directory)/'runs'/saved['scan_archive'], worker.scan_metadata_paths[-1].parent)
                 self.assertEqual(saved['fit_summary'], {'leastSquares': raw})
                 fit = saved['psf_analysis']
                 self.assertAlmostEqual(fit['sigma_um'], 26.75364, places=5)
@@ -629,7 +630,7 @@ class WidthMethodTests(unittest.TestCase):
             self.assertIn('Flag image fit failed', warn.call_args.args[0])
             self.assertTrue(worker.terminal_result['restored'])
             self.assertFalse((root / 'latest' / 'scanResults.txt').exists())
-            run_dir, = (root / 'runs').iterdir()
+            run_dir, = (root / 'runs' / 'quad_scan').iterdir()
             metadata = json.loads((run_dir / 'metadata.json').read_text())
             index = run_dir / metadata['raw_frame_index']
             record = json.loads(index.read_text())

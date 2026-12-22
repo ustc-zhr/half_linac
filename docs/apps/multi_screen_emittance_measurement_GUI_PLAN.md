@@ -139,7 +139,7 @@ timestamp, ROI/background metadata, fit quality, and reconstruction diagnostics.
 After a successful reconstruction, write atomically to both:
 
 ```text
-runtime/<machine>/<backend>/runs/multi_screen_<timestamp>/measurement.json
+runtime/<machine>/<backend>/runs/multi_screen/<timestamp>_<id>/measurement.json
 runtime/<machine>/<backend>/latest/multi_screen_measurement.json
 ```
 
