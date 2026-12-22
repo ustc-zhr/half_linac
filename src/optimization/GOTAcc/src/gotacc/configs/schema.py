@@ -184,6 +184,30 @@ class TaskConfig:
 # =============================================================================
 # Convenience helpers
 # =============================================================================
+def coerce_torch_dtype(value: Any) -> Any:
+    """Resolve common Studio and YAML dtype names without importing torch at startup."""
+    if value in {None, "", "none", "null"}:
+        return None
+    if not isinstance(value, str):
+        return value
+    try:
+        import torch
+    except Exception:
+        return value
+
+    name = value.strip().lower().replace("torch.", "")
+    mapping = {
+        "float16": torch.float16,
+        "half": torch.float16,
+        "float32": torch.float32,
+        "float": torch.float32,
+        "float64": torch.float64,
+        "double": torch.float64,
+        "bfloat16": torch.bfloat16,
+    }
+    return mapping.get(name, value)
+
+
 def task_config_from_dict(data: Mapping[str, Any]) -> TaskConfig:
     """
     便捷包装，供 loader.py 使用。

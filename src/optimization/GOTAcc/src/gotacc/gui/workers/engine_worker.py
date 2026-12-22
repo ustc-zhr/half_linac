@@ -4,6 +4,7 @@ import io
 import time
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
+from threading import Event
 from typing import Any, Dict, List, Optional
 
 import numpy as np
@@ -66,7 +67,8 @@ class EngineWorker(QObject):
         self.task = task
         self._stop_requested = False
         self._restore_requested = False
-        self._pause_requested = False
+        self._resume = Event()
+        self._resume.set()
         self._is_running = False
 
         self._start_ts = 0.0
@@ -74,12 +76,14 @@ class EngineWorker(QObject):
         self._feasible_count = 0
         self._best_value: Optional[float] = None
         self._best_x: Optional[np.ndarray] = None
+        self._best_batch_row: tuple[int, int] | None = None
         self._single_objective = True
         self._variable_names: List[str] = []
         self._task_name = str(task.get("task_name", "untitled_task"))
         self._algorithm = str(task.get("algorithm", "BO"))
         self._mode = str(task.get("mode", "Offline"))
         self._optimizer = None
+        self._movement = None
         self._optimizer_name = ""
         self._population_multi_objective = False
         self._live_objectives: list[np.ndarray] = []
@@ -102,7 +106,10 @@ class EngineWorker(QObject):
                 resolve_bounds,
                 restore_initial_if_possible,
                 save_history_if_possible,
+                select_evaluator,
                 set_best_if_possible,
+                skip_error_restore,
+                task_movement,
                 validate_optimizer_backend_match,
             )
             from gotacc.interfaces.factory import build_backend
@@ -123,6 +130,10 @@ class EngineWorker(QObject):
 
             backend_task_cfg = TaskService.make_backend_build_ready_config(task_cfg)
             backend = build_backend(backend_task_cfg)
+            self._movement = task_movement(task_cfg, backend)
+            if self._movement is not None:
+                self.sig_log.emit(f"Movement {self._movement.policy.mode} · "
+                                  f"{self._movement.log_path}")
             self._attach_policy_event_sink(backend)
             x0 = np.asarray(backend.init_knob_value(), dtype=float).reshape(-1)
             write_policy_state = (
@@ -157,22 +168,6 @@ class EngineWorker(QObject):
                 "single_objective_constrained_mggpo",
                 "single_objective_constrained_mg-gpo",
             }
-            constrained_optimizers = {
-                "consbo",
-                "constrained_bo",
-                "constrained_bayesian_optimization",
-                "consmggpo_so",
-                "constrained_mggpo_so",
-                "single_objective_consmggpo",
-                "single_objective_constrained_mggpo",
-                "single_objective_constrained_mg-gpo",
-                "consmobo",
-                "constrained_mobo",
-                "constrained_multi_objective_bo",
-                "consmggpo",
-                "constrained_mggpo",
-                "constrained_mg-gpo",
-            }
 
             self.sig_log.emit(f"TaskConfig ready: optimizer={task_cfg.optimizer.name}, backend={task_cfg.backend.type}")
             self.sig_log.emit(f"Resolved bounds shape: {bounds.shape}")
@@ -188,11 +183,7 @@ class EngineWorker(QObject):
                 }
             )
 
-            evaluate_fn = backend.evaluate
-            if optimizer_name in constrained_optimizers:
-                if not hasattr(backend, "evaluate_with_constraints"):
-                    raise TypeError("Constrained optimizer requires backend.evaluate_with_constraints().")
-                evaluate_fn = backend.evaluate_with_constraints
+            evaluate_fn = select_evaluator(task_cfg, backend)
             wrapped_callable = self._make_objective_wrapper(evaluate_fn)
             optimizer = build_optimizer(task_cfg=task_cfg, objective_callable=wrapped_callable, bounds=bounds)
             self._optimizer = optimizer
@@ -210,6 +201,9 @@ class EngineWorker(QObject):
             try:
                 with redirect_stdout(out_stream), redirect_stderr(out_stream):
                     optimize_result = optimizer.optimize()
+                # The final visit has no subsequent evaluator call to handle a pending abort.
+                if self._stop_requested:
+                    raise WorkerStopRequested()
             except WorkerStopRequested:
                 restore_state = "not_requested"
                 restore_error = None
@@ -300,6 +294,18 @@ class EngineWorker(QObject):
                 "hypervolume_history": hypervolume_history,
                 "write_policy_state": write_policy_state,
             }
+            if self._movement is not None:
+                summary = self._movement.summary()
+                payload["movement"] = dict(session=self._movement.session_id,
+                                           mode=self._movement.policy.mode,
+                                           log_path=str(self._movement.log_path), **summary)
+                axes = summary["axes"].values()
+                self.sig_log.emit(
+                    f"Movement · normalized travel {summary['normalized_travel']:.6g} · "
+                    f"reversals {sum(a['reversals'] for a in axes)} · "
+                    f"opposite steps {sum(a['opposite'] for a in axes)} · "
+                    f"over limit {sum(a['over_limit'] for a in axes)}"
+                )
             self.sig_finished.emit(payload)
         except Exception as exc:  # pragma: no cover - runtime protection
             error_message = str(exc)
@@ -307,6 +313,7 @@ class EngineWorker(QObject):
                 task_cfg is not None
                 and backend is not None
                 and getattr(task_cfg.runtime, "restore_initial_on_error", False)
+                and not skip_error_restore(self._movement, exc)
             ):
                 try:
                     restore_initial_if_possible(backend, verbose=False)
@@ -330,24 +337,28 @@ class EngineWorker(QObject):
     # ------------------------------------------------------------------
     @pyqtSlot()
     def request_pause(self) -> None:
-        self._pause_requested = True
+        if self._stop_requested:
+            return
+        self._resume.clear()
         self.sig_log.emit("Pause requested.")
 
     @pyqtSlot()
     def request_resume(self) -> None:
-        self._pause_requested = False
+        self._resume.set()
         self.sig_log.emit("Resume requested.")
 
     @pyqtSlot()
     def request_stop(self) -> None:
         self._restore_requested = False
         self._stop_requested = True
+        self._resume.set()
         self.sig_log.emit("Stop requested.")
 
     @pyqtSlot()
     def request_abort_restore(self) -> None:
         self._restore_requested = True
         self._stop_requested = True
+        self._resume.set()
         self.sig_log.emit("Abort and restore requested.")
 
     # ------------------------------------------------------------------
@@ -361,7 +372,14 @@ class EngineWorker(QObject):
                 setter(self.sig_log.emit)
 
     def _make_objective_wrapper(self, evaluate_fn):
+        dispatch = (self._movement.bind(lambda row: self._evaluate_one(row, evaluate_fn))
+                    if self._movement is not None else None)
+
         def wrapped(x):
+            if dispatch is not None:
+                # Planning reads live setpoints before calling _evaluate_one.
+                self._check_run_control()
+                return dispatch(x)
             arr = np.asarray(x, dtype=float)
             if arr.ndim == 1:
                 return self._evaluate_one(arr, evaluate_fn)
@@ -371,24 +389,27 @@ class EngineWorker(QObject):
 
         return wrapped
 
-    def _wait_if_paused(self) -> None:
-        while self._pause_requested and not self._stop_requested:
-            self.sig_status.emit(
-                {
-                    "state": "Paused",
-                    "elapsed_seconds": int(time.time() - self._start_ts),
-                    "eval_count": self._eval_count,
-                    "best_value": self._best_value,
-                    "feasibility_ratio": self._safe_feasibility_ratio(),
-                }
-            )
-            time.sleep(0.2)
-
-    def _evaluate_one(self, x: np.ndarray, evaluate_fn):
-        self._wait_if_paused()
+    def _check_run_control(self) -> None:
+        # The GUI can resume, stop or abort while this worker is blocked.
+        while not self._resume.is_set() and not self._stop_requested:
+            self._emit_control_status("Paused")
+            self._resume.wait()
+            if self._resume.is_set() and not self._stop_requested:
+                self._emit_control_status("Running")
         if self._stop_requested:
             raise WorkerStopRequested()
 
+    def _emit_control_status(self, state: str) -> None:
+        self.sig_status.emit({
+            "state": state,
+            "elapsed_seconds": int(time.time() - self._start_ts),
+            "eval_count": self._eval_count,
+            "best_value": self._best_value,
+            "feasibility_ratio": self._safe_feasibility_ratio(),
+        })
+
+    def _evaluate_one(self, x: np.ndarray, evaluate_fn):
+        self._check_run_control()
         raw = evaluate_fn(np.asarray(x, dtype=float))
         normalized = self._normalize_output(raw)
 
@@ -405,9 +426,18 @@ class EngineWorker(QObject):
         best_changed = False
         if self._single_objective and scalar_for_display is not None and normalized["feasible"]:
             current = float(scalar_for_display)
-            if self._best_value is None or current > self._best_value:
+            # Match the optimizer's first maximum in candidate order, even if
+            # an equally good row was visited earlier on the machine.
+            visit = self._movement.visit if self._movement is not None else {}
+            batch_row = (visit["batch"], visit["row"]) if "row" in visit else None
+            earlier_tie = (
+                current == self._best_value and batch_row is not None
+                and self._best_batch_row is not None and batch_row < self._best_batch_row
+            )
+            if self._best_value is None or current > self._best_value or earlier_tie:
                 self._best_value = current
                 self._best_x = np.asarray(x, dtype=float).copy()
+                self._best_batch_row = batch_row
                 best_changed = True
 
         payload = {
@@ -422,20 +452,15 @@ class EngineWorker(QObject):
             "best_value": self._best_value,
             "constraint_values": normalized["constraint_values"].tolist(),
             "constraint_summary": normalized["constraint_summary"],
-            "feasibility_ratio": self._safe_feasibility_ratio(after_increment=True),
+            "feasibility_ratio": self._safe_feasibility_ratio(),
             "best_changed": best_changed,
             "hypervolume_updates": hypervolume_updates,
         }
+        if self._movement is not None:
+            payload["movement"] = dict(session=self._movement.session_id,
+                                       move_id=self._movement.attempts, **self._movement.visit)
         self.sig_evaluation.emit(payload)
-        self.sig_status.emit(
-            {
-                "state": "Running",
-                "elapsed_seconds": int(time.time() - self._start_ts),
-                "eval_count": self._eval_count,
-                "best_value": self._best_value,
-                "feasibility_ratio": self._safe_feasibility_ratio(),
-            }
-        )
+        self._emit_control_status("Running")
         return raw
 
     def _live_hypervolume_updates(self) -> list[float]:
@@ -646,8 +671,7 @@ class EngineWorker(QObject):
             return None
         return self._x_to_dict(self._best_x)
 
-    def _safe_feasibility_ratio(self, after_increment: bool = False) -> Optional[float]:
-        denom = self._eval_count + (1 if after_increment else 0)
-        if denom <= 0:
+    def _safe_feasibility_ratio(self) -> Optional[float]:
+        if self._eval_count <= 0:
             return None
-        return self._feasible_count / denom
+        return self._feasible_count / self._eval_count

@@ -14,6 +14,7 @@ PyQt5 desktop GUI.
 - Output-space constrained optimization through ConsBO, ConsMGGPO-SO, ConsMOBO,
   and ConsMGGPO
 - Backend abstraction for offline callables and online EPICS evaluation
+- Optional movement logging and fixed-endpoint batch ordering for quadrupole studies
 - Config loading from Python module paths, Python files, and YAML files
 - PyQt5 GUI shell for task building, offline setup, machine mapping, run
   monitoring, and result inspection
@@ -61,6 +62,15 @@ and validating `TaskConfig` objects. It is not a repository location for machine
 task files; example task files live under `config/task_configs/`, and reusable
 machine PV lists live under `config/pv_libraries/`.
 GUI project drafts saved by `Save Project` live under `config/gui_projects/`.
+Use project JSON to resume editing. `Export TaskConfig` and each run's
+`task_config.yaml` store runner settings. Install the `yaml` extra to reload
+these files. Studio's offline benchmarks use an importable `callable_path`
+with `callable_kwargs` for the function name, objective count and signs.
+Check output paths before reusing an archive to avoid overwriting results.
+
+**EPICS configurations can write to a machine when run from the CLI.**
+The CLI skips Studio's authorization dialog. Even `--dump-config` continues
+into execution. Use the offline example below to try movement planning.
 
 Module execution is also supported:
 
@@ -138,12 +148,11 @@ Task Builder `Bounds` generates a row-by-row preview before enabling
 `Apply Bounds`. Applying uses the previewed values without reading the machine
 again; changing any bounds option invalidates the previous preview.
 
-Every Online Start requires explicit operator authorization. Post-run machine
+Every Studio Online Start requires explicit operator authorization. Post-run machine
 writes (`Restore Initial`, `Set Best`, and selected Pareto points) use the frozen
 run-task snapshot, require confirmation, and are blocked when the current task
-no longer matches that snapshot. Run controls intentionally provide `Start` and
-`Stop` without Pause/Resume; Online abort handling follows the task's configured
-restore-on-abort policy.
+no longer matches that snapshot. `Stop` leaves the last position in place.
+`Abort & Restore` requests restoration of the initial settings.
 
 Preview and validation in the GUI do not create runtime output directories.
 Runtime directories under `save/` are created only when starting a run or when
@@ -209,6 +218,28 @@ optimizer automatically. EPICS tasks can also define constraint policies such as
 sentinel value derived from the configured constraint bounds.
 
 ## Policies
+
+[Movement policy](docs/movement_policy.md) defaults to **Off**. In Studio, use
+**Offline Setup → Movement policy** for offline tasks. For Online EPICS, open
+**Machine Setup → Policies → Movement Policy** and edit the table directly.
+Choose **Apply** to update the task or **Revert** to discard edits. The machine
+summary shows the applied mode. **Run Safeguards** still controls readback checks.
+Run `PYTHONPATH=src python examples/demo_movement.py` for an offline example.
+
+- **Monitor** logs visits in the original order. Exceeding an alert step
+  increments a counter and evaluation continues.
+- **Distance** and **Direction** can reorder exchangeable batches while keeping
+  the final candidate fixed. The original order must meet every configured step
+  limit. The optimizer receives results in candidate order. Studio's live view
+  and `movement.jsonl` follow visit order.
+- Online reordering supports ConsMGGPO (multiple objectives) and ConsMGGPO-SO
+  (one objective) with output constraints. All enabled online modes require
+  independent knobs or `delta_link`, all setpoint PVs including followers,
+  and `runtime.set_best=False`. Review previously saved preview settings before
+  starting a run. Valid settings can now take effect.
+- Movement uses extra setpoint reads even with readback checking disabled.
+  Manual writes and restoration bypass movement step checks. Simulated tests
+  do not establish physical settling or a reduction in magnetic hysteresis.
 
 Online write policies are configured separately under Machine Setup -> Write
 Policy. `equal` copies a source knob value to linked PVs. `delta_link` captures

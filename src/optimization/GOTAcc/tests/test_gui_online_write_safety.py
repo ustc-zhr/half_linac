@@ -932,3 +932,26 @@ def test_active_run_close_is_deferred_and_restore_failure_keeps_window_open(
     assert not window._close_when_run_finishes
     assert critical_messages and "Review the machine state" in critical_messages[-1]
     window.close()
+
+
+def test_online_authorization_lists_movement_steps_and_follower(tmp_path, qapp):
+    task = _online_task(tmp_path)
+    task["variables"].insert(0, dict(task["variables"][0], Name="L", Initial="9"))
+    machine = task["machine"]
+    machine["mapping"].append({"Name": "L", "Role": "knob", "PV Name": "L:SP", "Readback": "L:RB"})
+    machine.update(write_policy="delta_link",
+                   write_links=[{"Source Knob": "Q1", "Target Knob": "L", "Scale": "-0.5"}],
+                   movement_policy={"order": "monitor", "axes": {
+                       "TEST:Q1:SET": {"max_step": .3}, "L:SP": {"max_step": .15}}})
+    dialog = MachineWriteConfirmationDialog(
+        task, mode=MachineWriteConfirmationDialog.ONLINE_START, action_title="Authorize Online Run")
+    assert dialog.table.rowCount() == 2
+    assert dialog.table.horizontalHeaderItem(6).text() == "Alert step"
+    assert dialog.table.item(0, 5).text() == "0.25"
+    assert dialog.table.item(0, 6).text() == "0.3"
+    assert "Q1" in dialog.table.item(1, 0).text()
+    assert "-0.5" in dialog.table.item(1, 0).text()
+    assert dialog.table.item(1, 1).text() == "L:SP"
+    assert dialog.table.item(1, 2).text() == "L:RB"
+    assert dialog.table.item(1, 6).text() == "0.15"
+    dialog.close()

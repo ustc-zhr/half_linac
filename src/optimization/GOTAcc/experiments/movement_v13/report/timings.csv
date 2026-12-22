@@ -1,0 +1,9 @@
+track,mode,batches,median_cpu_ms,p95_cpu_ms
+native,local,27,11.124119,14.3501348
+native,strict,27,10.12715,14.4803231
+mapped,local,27,10.032997,12.3460148
+mapped,strict,27,9.57697,10.600610699999999
+constrained,local,630,2.083521,2.5136837499999998
+constrained,strict,630,1.9162045,2.31188805
+paired_k1,local,630,2.345229,2.6130288
+paired_k1,strict,630,2.073341,2.29549555

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from importlib import import_module
 from pathlib import Path
 from typing import Callable, Optional, Protocol
 
@@ -78,6 +79,17 @@ class RunSession:
         self.cleanup_if_idle()
         if self.is_running():
             raise RuntimeError("Run session is already active.")
+
+        # With PyTorch 2.12, first importing torch in a transient QThread can
+        # abort the process during thread-local cleanup after GP fitting.
+        if str(task.get("algorithm", "")).strip().lower() != "rcds":
+            try:
+                import_module("torch")
+            except Exception as exc:
+                events.on_session_error(f"PyTorch initialization failed: {exc}")
+                if self._on_idle is not None:
+                    self._on_idle()
+                return
 
         thread = QThread(self.parent)
         worker = EngineWorker(task)

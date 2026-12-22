@@ -22,15 +22,17 @@ Unified optimization runner for GOTAcc.
 4. 对配置/接口不匹配尽早报错，而不是静默兜底
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from gotacc.configs.schema import TaskConfig
+from gotacc.configs.schema import TaskConfig, coerce_torch_dtype
 from gotacc.interfaces.factory import build_backend
+from gotacc.interfaces.movement import InitialPlanRejected, MovementSession
+from gotacc.interfaces.movement_outputs import default_plot_path
 
 
 # =============================================================================
@@ -84,6 +86,8 @@ def build_optimizer(task_cfg: TaskConfig, objective_callable, bounds: np.ndarray
     ocfg = task_cfg.optimizer
     name = str(ocfg.name).lower()
     kwargs = dict(ocfg.kwargs)
+    if isinstance(kwargs.get("dtype"), str):
+        kwargs["dtype"] = coerce_torch_dtype(kwargs["dtype"])
 
     if name in {"bo", "bayesopt", "bayesian_optimization"}:
         from gotacc.algorithms.single_objective.bo import BOOptimizer
@@ -348,36 +352,19 @@ def close_backend_if_possible(backend: Any) -> None:
 # =============================================================================
 # main runner
 # =============================================================================
-def run_task(task_cfg: TaskConfig) -> RunArtifacts:
-    """
-    执行一个完整优化任务。
+def task_movement(task_cfg: TaskConfig, backend: Any) -> MovementSession | None:
+    """Only explicitly enabled tasks participate in batch dispatch."""
+    if task_cfg.backend.kwargs.get("movement_policy") is None:
+        return None
+    session = getattr(backend, "movement", None)
+    if session is None:
+        raise TypeError("Movement policy requires a backend movement session.")
+    return session
 
-    流程
-    ----
-    1. 检查 optimizer / backend 关键配置是否匹配
-    2. build backend
-    3. 读取初始点 x0
-    4. 解析最终绝对边界
-    5. 构造 optimizer
-    6. optimize()
-    7. 可选保存 history / 画图 / set_best
-    8. 返回 RunArtifacts
-    """
-    validate_optimizer_backend_match(task_cfg)
 
-    backend = build_backend(task_cfg)
-
-    if not hasattr(backend, "init_knob_value"):
-        raise TypeError("Backend must implement init_knob_value().")
-
-    if not hasattr(backend, "evaluate"):
-        raise TypeError("Backend must implement evaluate().")
-
-    x0 = np.asarray(backend.init_knob_value(), dtype=float).reshape(-1)
-    bounds = resolve_bounds(task_cfg, x0)
-
+def select_evaluator(task_cfg: TaskConfig, backend: Any):
+    """Choose the same objective/constraint contract for scripts and GUI workers."""
     optimizer_name = str(task_cfg.optimizer.name).lower()
-    objective_callable = backend.evaluate
     if optimizer_name in {
         "consbo",
         "constrained_bo",
@@ -396,7 +383,59 @@ def run_task(task_cfg: TaskConfig) -> RunArtifacts:
     }:
         if not hasattr(backend, "evaluate_with_constraints"):
             raise TypeError("Constrained optimizer requires backend.evaluate_with_constraints().")
-        objective_callable = backend.evaluate_with_constraints
+        return backend.evaluate_with_constraints
+    return backend.evaluate
+
+
+def skip_error_restore(movement: MovementSession | None, error: BaseException) -> bool:
+    """A failed initial setpoint read or plan must not cause a first PV write."""
+    return movement is not None and movement.attempts == 0 and (
+        movement.source == "setpoint" or isinstance(error, InitialPlanRejected)
+    )
+
+
+def run_task(task_cfg: TaskConfig) -> RunArtifacts:
+    """
+    执行一个完整优化任务。
+
+    流程
+    ----
+    1. 检查 optimizer / backend 关键配置是否匹配
+    2. build backend
+    3. 读取初始点 x0
+    4. 解析最终绝对边界
+    5. 构造 optimizer
+    6. optimize()
+    7. 可选保存 history / 画图 / set_best
+    8. 返回 RunArtifacts
+    """
+    validate_optimizer_backend_match(task_cfg)
+
+    # Validate the very same timestamped filenames that will be written after optimization.
+    if task_cfg.backend.kwargs.get("movement_policy") is not None:
+        runtime = task_cfg.runtime
+        if runtime.save_history and not runtime.history_path:
+            runtime = replace(runtime, history_path=resolve_history_path(task_cfg))
+        if runtime.plot_convergence and runtime.plot_path is None:
+            runtime = replace(runtime, plot_path=default_plot_path(task_cfg))
+        if runtime is not task_cfg.runtime:
+            task_cfg = replace(task_cfg, runtime=runtime)
+
+    backend = build_backend(task_cfg)
+
+    if not hasattr(backend, "init_knob_value"):
+        raise TypeError("Backend must implement init_knob_value().")
+
+    if not hasattr(backend, "evaluate"):
+        raise TypeError("Backend must implement evaluate().")
+
+    x0 = np.asarray(backend.init_knob_value(), dtype=float).reshape(-1)
+    bounds = resolve_bounds(task_cfg, x0)
+
+    movement = task_movement(task_cfg, backend)
+    objective_callable = select_evaluator(task_cfg, backend)
+    if movement is not None:
+        objective_callable = movement.bind(objective_callable)
 
     optimizer = build_optimizer(
         task_cfg=task_cfg,
@@ -447,16 +486,16 @@ def run_task(task_cfg: TaskConfig) -> RunArtifacts:
             optimize_result=optimize_result,
         )
 
-    except KeyboardInterrupt:
-        if task_cfg.runtime.restore_initial_on_keyboard_interrupt:
+    except KeyboardInterrupt as exc:
+        if task_cfg.runtime.restore_initial_on_keyboard_interrupt and not skip_error_restore(movement, exc):
             restore_initial_if_possible(
                 backend,
                 verbose=task_cfg.runtime.verbose,
             )
         raise
 
-    except Exception:
-        if task_cfg.runtime.restore_initial_on_error:
+    except Exception as exc:
+        if task_cfg.runtime.restore_initial_on_error and not skip_error_restore(movement, exc):
             restore_initial_if_possible(
                 backend,
                 verbose=task_cfg.runtime.verbose,

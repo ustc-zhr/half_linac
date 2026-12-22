@@ -47,6 +47,27 @@ class _FailingOptimizer:
         raise RuntimeError("optimizer failed")
 
 
+def test_worker_emits_visit_order_and_returns_candidate_order(tmp_path):
+    from gotacc.interfaces.factory import CallableObjectiveBackend
+
+    task = _offline_task(tmp_path)
+    backend = CallableObjectiveBackend(
+        lambda x: (x, x - 2), [0], {"order": "distance", "axes": {"x0": {}}},
+        tmp_path / "steps.jsonl",
+    )
+    worker = EngineWorker(task)
+    worker._variable_names = ["x0"]
+    worker._movement = backend.movement
+    live = []
+    worker.sig_evaluation.connect(live.append)
+    wrapped = worker._make_objective_wrapper(backend.evaluate_with_constraints)
+    objectives, constraints = wrapped(np.array([[3.0], [1.0], [2.0]]))
+    assert [record["movement"]["row"] for record in live] == [1, 2, 0]
+    assert [record["x_values"]["x0"] for record in live] == [1, 2, 3]
+    np.testing.assert_array_equal(objectives[:, 0], [3, 1, 2])
+    np.testing.assert_array_equal(constraints[:, 0], [1, -1, 0])
+
+
 def test_best_history_starts_at_first_feasible_evaluation():
     run = SimpleNamespace(best_value=None)
     state = SimpleNamespace(
@@ -291,3 +312,87 @@ def test_engine_worker_reports_abort_restore_outcome(
     assert any(payload.get("state") == "Restoring" for payload in statuses)
     if fail_restore:
         assert warnings == ["Restore initial failed after abort: restore failed"]
+
+
+@pytest.mark.parametrize("entry,case", [
+    (entry, case) for entry in ("gui", "script")
+    for case in ("success", "reject", "later_reject", "measurement_error")
+] + [("gui", "stop"), ("gui", "abort")])
+def test_dispatch_and_restore_for_single_point_backend(tmp_path, monkeypatch, entry, case):
+    """Both entry points must handle a backend that cannot accept a matrix."""
+    import json
+    from gotacc.gui.services.task_service import TaskService
+    from gotacc.interfaces.movement import MovementError, MovementSession
+    from gotacc.interfaces.movement_planning import build_movement_policy
+    from gotacc.runners import task_runner
+
+    task = _offline_task(tmp_path)
+    task.update(algorithm="NSGA-II", objective_type="Multi Objective", test_function="tradeoff")
+    task["objectives"].append({**task["objectives"][0], "Name": "Second"})
+    config = {"order": "fixed_distance", "axes": {"x0": {"max_step": 1}}}
+    task["machine"] = {"movement_policy": config}
+    cfg = TaskService.build_task_config(task)
+    worker = EngineWorker(task)
+    writes, restores, live, finished = [], [], [], []
+    worker.sig_evaluation.connect(live.append)
+    worker.sig_finished.connect(finished.append)
+    position = np.zeros(1)
+    session = MovementSession(build_movement_policy(["x0"], config), lambda: position,
+                              np.asarray, tmp_path / "steps.jsonl")
+
+    def evaluate(x):
+        assert x.shape == (1,)
+        with session.move(x, "evaluate"):
+            position[:] = x
+            writes.append(x.item())
+            if case == "measurement_error":
+                raise MovementError("measurement failed")
+        if case == "stop":
+            worker.request_stop()
+        if case == "abort":
+            worker.request_abort_restore()
+        return np.r_[x, -x]
+
+    device = SimpleNamespace(movement=session, init_knob_value=lambda: np.zeros(1),
+                             evaluate=evaluate, restore_initial=lambda: restores.append(0))
+    monkeypatch.setattr(task_runner, "build_backend", lambda _: device)
+    monkeypatch.setattr("gotacc.interfaces.factory.build_backend", lambda _: device)
+
+    def optimize(evaluate_candidates):
+        if case == "reject":
+            return evaluate_candidates([[-.9], [.9]])
+        if case == "later_reject":
+            np.testing.assert_array_equal(evaluate_candidates([.3]), [.3, -.3])
+            return evaluate_candidates([[-.9], [.9]])
+        return evaluate_candidates([[.8], [.2], [.95]])
+
+    monkeypatch.setattr(task_runner, "build_optimizer", lambda **kw: SimpleNamespace(
+        optimize=lambda: optimize(kw["objective_callable"])))
+    if entry == "gui":
+        errors, _ = _run_worker_and_capture(worker)
+        if case in ("reject", "later_reject", "measurement_error"):
+            assert len(errors) == 1 and not finished
+            assert ("measurement failed" if case == "measurement_error" else "max_step") in errors[0]
+        else:
+            assert not errors and len(finished) == 1
+            assert finished[0]["state"] == {"stop": "Stopped", "abort": "Aborted"}.get(case, "Finished")
+            if case == "success":
+                result = finished[0]["optimize_result"]
+                assert [e["movement"]["row"] for e in live] == [1, 0, 2]
+                assert [e["movement"]["move_id"] for e in live] == [1, 2, 3]
+    elif case in ("reject", "later_reject", "measurement_error"):
+        with pytest.raises(MovementError, match="measurement failed" if case == "measurement_error" else "max_step"):
+            task_runner.run_task(cfg)
+    else:
+        result = task_runner.run_task(cfg).optimize_result
+    if case == "success":
+        np.testing.assert_array_equal(result, [[.8, -.8], [.2, -.2], [.95, -.95]])
+    assert not session.visit
+    assert session.batch_id == 1
+    events = [json.loads(line) for line in session.log_path.read_text().splitlines()]
+    if case == "success":
+        assert sum(e["event"] == "plan" for e in events) == 1
+    else:
+        assert events[-1]["event"] == "batch_failed"
+    assert writes == {"success": [.2, .8, .95], "reject": [], "later_reject": [.3]}.get(case, [.2])
+    assert len(restores) == int(case in ("later_reject", "measurement_error", "abort"))

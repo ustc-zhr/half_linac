@@ -4,7 +4,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from gotacc.configs.loader import load_task_config
+from gotacc.configs.validators import validate_task_config_strict
 from gotacc.gui.services.task_service import SUPPORTED_GUI_OPTIMIZERS, TaskService
+from gotacc.interfaces.factory import build_backend
 from gotacc.runners.task_runner import build_optimizer
 
 
@@ -72,6 +75,68 @@ def _offline_multi_task(tmp_path: Path, test_function: str, *, n_objectives: int
         for index in range(n_objectives)
     ]
     return task
+
+
+@pytest.mark.parametrize("name,count", [
+    ("sphere", 1), ("rosenbrock", 1), ("ackley", 1), ("tradeoff", 2),
+    ("zdt1", 2), ("zdt2", 2), ("dtlz2", 3),
+])
+@pytest.mark.parametrize("enabled", [False, True])
+def test_offline_export_and_archive_reload(tmp_path, name, count, enabled):
+    pytest.importorskip("yaml")
+    task = (_offline_task(tmp_path) if count == 1 else
+            _offline_multi_task(tmp_path, name, n_objectives=count))
+    task["test_function"] = name
+    task["objectives"][0]["Direction"] = "minimize"
+    task["variables"][0]["Name"] = "custom"
+    if enabled:
+        axes = {row["Name"]: dict(direction="up") for row in task["variables"]}
+        order = "monitor" if count == 1 else "fixed_direction"
+        task["machine"] = dict(movement_policy=dict(order=order, axes=axes))
+    points = np.linspace(.1, .9, 3 * len(task["variables"])).reshape(3, -1)
+    expected = TaskService.build_task_config(task).backend.kwargs["func"](points)
+    path = tmp_path / "export.yaml"
+    TaskService.export_task_config(task, path)
+    assert path.read_text() == TaskService.to_preview_text(task)
+    archive = TaskService.create_run_archive(task)
+    for source in (path, Path(archive["run_archive_dir"]) / "task_config.yaml"):
+        cfg = load_task_config(source)
+        backend = build_backend(cfg)
+        assert (backend.movement is not None) == enabled
+        np.testing.assert_allclose(backend.evaluate(points), expected)
+
+
+def test_benchmark_identity_tracks_function_and_direction(tmp_path):
+    task = _offline_task(tmp_path)
+    original = TaskService.normalized_task_identity(task)
+    assert original != TaskService.normalized_task_identity(dict(task, test_function="ackley"))
+    task["objectives"][0]["Direction"] = "minimize"
+    assert original != TaskService.normalized_task_identity(task)
+
+
+def test_exported_torch_dtype_builds_optimizer(tmp_path):
+    pytest.importorskip("yaml")
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("botorch")
+    task = _offline_task(tmp_path)
+    task["algorithm_params"] = [dict(Parameter="dtype", Value="float64")]
+    path = tmp_path / "task.yaml"
+    TaskService.export_task_config(task, path)
+    cfg = load_task_config(path)
+    optimizer = build_optimizer(cfg, build_backend(cfg).evaluate, np.asarray(cfg.backend.bounds))
+    assert optimizer.dtype is torch.float64
+
+
+def test_callable_kwargs_require_path_and_mapping(tmp_path):
+    cfg = TaskService.build_task_config(_offline_task(tmp_path))
+    kwargs = cfg.backend.kwargs
+    kwargs["callable_kwargs"] = {}
+    with pytest.raises(ValueError, match="callable_kwargs"):
+        validate_task_config_strict(cfg)
+    del kwargs["func"]
+    kwargs.update(callable_path="numpy:sum", callable_kwargs=[])
+    with pytest.raises(TypeError, match="callable_kwargs"):
+        validate_task_config_strict(cfg)
 
 
 def test_gui_task_config_build_has_no_filesystem_side_effect(tmp_path):
@@ -894,7 +959,9 @@ def test_gui_main_window_offscreen_smoke(monkeypatch, tmp_path):
         assert [
             window.machine_ui.tabWidget_machineAdvanced.tabText(index)
             for index in range(window.machine_ui.tabWidget_machineAdvanced.count())
-        ] == ["Write Policy", "Template Catalog"]
+        ] == ["Write Policy", "Movement Policy", "Template Catalog"]
+        assert window.machine_ui.tabWidget_machineAdvanced.widget(1) is window.machine_ui.movement_editor
+        assert not hasattr(window.machine_ui, "pushButton_movement")
         assert window.machine_ui.tableWidget_policyPresets.rowCount() == 3
         assert {
             window.machine_ui.tableWidget_policyPresets.item(row, 1).text()

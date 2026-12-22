@@ -1,0 +1,81 @@
+{
+  "initial": [
+    3.88939,
+    -2.046863,
+    0.4677693
+  ],
+  "limits": [
+    0.8902511322832033,
+    0.17239211103325378
+  ],
+  "runs": [
+    {
+      "mode": "off",
+      "check": false,
+      "checks": 0,
+      "feasible": 10,
+      "reordered": 0
+    },
+    {
+      "mode": "off",
+      "check": true,
+      "checks": 16,
+      "feasible": 10,
+      "reordered": 0
+    },
+    {
+      "mode": "monitor",
+      "check": false,
+      "checks": 0,
+      "feasible": 10,
+      "reordered": 0,
+      "travel": 12.034497758718187,
+      "reversals": 23
+    },
+    {
+      "mode": "monitor",
+      "check": true,
+      "checks": 16,
+      "feasible": 10,
+      "reordered": 0,
+      "travel": 12.034497758718187,
+      "reversals": 23
+    },
+    {
+      "mode": "fixed_distance",
+      "check": false,
+      "checks": 0,
+      "feasible": 10,
+      "reordered": 11,
+      "travel": 8.986176111011476,
+      "reversals": 23
+    },
+    {
+      "mode": "fixed_distance",
+      "check": true,
+      "checks": 16,
+      "feasible": 10,
+      "reordered": 11,
+      "travel": 8.986176111011476,
+      "reversals": 23
+    },
+    {
+      "mode": "fixed_direction",
+      "check": false,
+      "checks": 0,
+      "feasible": 10,
+      "reordered": 9,
+      "travel": 9.032205516206922,
+      "reversals": 20
+    },
+    {
+      "mode": "fixed_direction",
+      "check": true,
+      "checks": 16,
+      "feasible": 10,
+      "reordered": 9,
+      "travel": 9.032205516206922,
+      "reversals": 20
+    }
+  ]
+}

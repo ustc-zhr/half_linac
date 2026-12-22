@@ -597,6 +597,11 @@ class MainWindow(QMainWindow):
         label.setParent(self.offline_ui.groupBox_benchmark)
         combo.setParent(self.offline_ui.groupBox_benchmark)
         offline_form.addRow(label, combo)
+        movement = QPushButton("Off · Configure…", self.offline_ui.groupBox_benchmark)
+        movement.setObjectName("pushButton_offlineMovement")
+        movement.clicked.connect(lambda: self.machine_controller.edit_movement())
+        offline_form.addRow("Movement policy", movement)
+        self.offline_ui.pushButton_movement = movement
         self.offline_ui.frame_offlineHero.setVisible(False)
         self.offline_ui.frame_offlinePlaceholder.setVisible(False)
         self.offline_ui.groupBox_benchmark.setTitle("Benchmark")

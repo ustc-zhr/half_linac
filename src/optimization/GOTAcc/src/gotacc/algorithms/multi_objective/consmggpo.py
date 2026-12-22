@@ -678,6 +678,11 @@ class MultiObjectiveMGGPO:
     
     def _select_by_nondom_crowding(self, X_pool: np.ndarray, Y_pool: np.ndarray, k: int, C_pool: Optional[np.ndarray] = None):
         C_pool = self._empty_constraints(len(X_pool)) if C_pool is None else C_pool
+        chosen = self._select_indices(Y_pool, C_pool, k)
+        return X_pool[chosen], Y_pool[chosen], C_pool[chosen]
+
+    def _select_indices(self, Y_pool: np.ndarray, C_pool: np.ndarray, k: int) -> np.ndarray:
+        """Keep the same row indices for all fields, including repeated candidates."""
         if self.n_constraints > 0:
             feasible_mask = self._get_feasible_mask(C_pool)
             selected_idx: List[int] = []
@@ -712,7 +717,7 @@ class MultiObjectiveMGGPO:
                     chosen.extend(sorted_front[: k - len(chosen)])
                     break
             chosen = np.array(chosen[:k], dtype=int)
-        return X_pool[chosen], Y_pool[chosen], C_pool[chosen]
+        return chosen
 
     def _beta_schedule(self, it: int, beta0: Optional[float] = None) -> float:
         beta0 = self.ucb_beta if beta0 is None else float(beta0)
@@ -1078,9 +1083,14 @@ class MultiObjectiveMGGPO:
             pool_X = np.vstack([self.population_X, x_eval])
             pool_Y = np.vstack([self.population_Y, y_eval])
             pool_C = np.vstack([self.population_C, c_eval]) if self.n_constraints > 0 else self._empty_constraints(len(pool_X))
-            self.population_X, self.population_Y, self.population_C = self._select_by_nondom_crowding(pool_X, pool_Y, self.pop_size, pool_C)
-            if self.n_constraints > 0:
-                self.population_feasible = self._get_feasible_mask(self.population_C)
+            pool_status = self.population_status + eval_details["status"]
+            pool_feasible = np.concatenate([self.population_feasible, eval_details["feasible"]])
+            chosen = self._select_indices(pool_Y, pool_C, self.pop_size)
+            self.population_X = pool_X[chosen]
+            self.population_Y = pool_Y[chosen]
+            self.population_C = pool_C[chosen]
+            self.population_status = [pool_status[i] for i in chosen]
+            self.population_feasible = pool_feasible[chosen]
 
             # update history
             self.history_X = np.vstack([self.history_X, x_eval])

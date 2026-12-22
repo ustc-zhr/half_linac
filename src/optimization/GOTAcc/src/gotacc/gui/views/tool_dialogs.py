@@ -108,6 +108,8 @@ class MachineWriteConfirmationDialog(QDialog):
         machine = task.get("machine", {}) or {}
         restore_text = "Always enabled"
         readback_text = "Enabled" if bool(machine.get("readback_check", False)) else "Disabled"
+        if mode == self.EXACT_VALUES:
+            readback_text = "No post-write check for this action"
         summary_rows = [
             ("Task", self.task_cfg.meta.name),
             ("Machine", self.task_cfg.meta.machine or "epics-machine"),
@@ -121,6 +123,14 @@ class MachineWriteConfirmationDialog(QDialog):
                 f"{float(machine.get('sample_interval', 0.2)):g}s",
             ),
         ]
+        movement = machine.get("movement_policy")
+        if mode == self.ONLINE_START and movement is not None:
+            label = {"monitor": "Monitor (original order)", "fixed_distance": "Distance",
+                     "fixed_direction": "Direction"}[movement["order"]]
+            summary_rows.append(("Movement policy", label))
+            if movement["order"] != "monitor":
+                self.label_warning.setText(self.label_warning.text() +
+                                           " The movement policy may reorder candidate visits within each batch.")
         for label, value in summary_rows:
             value_label = QLabel(str(value), summary_box)
             value_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
@@ -150,6 +160,9 @@ class MachineWriteConfirmationDialog(QDialog):
                 "The read-only EPICS preflight passed. "
                 "The values shown above will be written once after confirmation."
             )
+            if movement is not None:
+                self.label_notice.setText(self.label_notice.text() +
+                                          " Movement step limits apply only to optimizer evaluations.")
         root.addWidget(self.label_notice)
 
         self.button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, self)
@@ -184,7 +197,17 @@ class MachineWriteConfirmationDialog(QDialog):
         setpoint_pvs = list(kwargs.get("knobs_pvnames", []))
         readback_pvs = list(kwargs.get("knob_readback_pvnames", []))
         bounds = list(self.task_cfg.backend.bounds)
-        variables = TaskService._enabled_rows(self.task.get("variables", []))
+        variables = TaskService.optimizer_variables(self.task)
+        movement = kwargs.get("movement_policy") if self.mode == self.ONLINE_START else None
+        links = kwargs.get("write_policy_kwargs", {})
+        equal = kwargs.get("write_policy") == "equal"
+        if equal:
+            linked_values = [
+                {"source_index": index, "target_pv": target, "target_readback_pv": "--"}
+                for index, target in links["pvlinks"]
+            ]
+        elif self.mode == self.ONLINE_START:
+            linked_values = links.get("links", [])
 
         count = len(variable_names)
         if len(setpoint_pvs) != count or len(bounds) != count:
@@ -194,6 +217,8 @@ class MachineWriteConfirmationDialog(QDialog):
 
         if self.mode == self.ONLINE_START:
             headers = ["Variable", "Setpoint PV", "Readback PV", "Lower", "Upper", "Initial"]
+            if movement is not None:
+                headers.append("Alert step" if movement["order"] == "monitor" else "Max step")
         else:
             headers = ["Variable", "Setpoint PV", "Readback PV", "Value"]
             missing = [name for name in variable_names if name not in values]
@@ -202,9 +227,9 @@ class MachineWriteConfirmationDialog(QDialog):
 
         self.table.setColumnCount(len(headers))
         self.table.setHorizontalHeaderLabels(headers)
-        self.table.setRowCount(count + (len(linked_values) if self.mode == self.EXACT_VALUES else 0))
+        self.table.setRowCount(count + len(linked_values))
         self.table.setMinimumHeight(100)
-        self.table.setMaximumHeight(min(330, 72 + 30 * max(1, count)))
+        self.table.setMaximumHeight(min(330, 72 + 30 * max(1, self.table.rowCount())))
         for row, name in enumerate(variable_names):
             readback = readback_pvs[row] if readback_pvs else "--"
             if self.mode == self.ONLINE_START:
@@ -217,6 +242,8 @@ class MachineWriteConfirmationDialog(QDialog):
                     bounds[row][1],
                     initial,
                 ]
+                if movement is not None:
+                    row_values.append(movement["axes"][setpoint_pvs[row]].get("max_step", "--"))
             else:
                 row_values = [name, setpoint_pvs[row], readback, values[name]]
             for column, value in enumerate(row_values):
@@ -225,7 +252,7 @@ class MachineWriteConfirmationDialog(QDialog):
                     item.setTextAlignment(Qt.AlignCenter)
                 self.table.setItem(row, column, item)
 
-        if self.mode == self.EXACT_VALUES:
+        if linked_values:
             for offset, link in enumerate(linked_values, start=count):
                 source_index = int(link["source_index"])
                 source_name = (
@@ -234,11 +261,22 @@ class MachineWriteConfirmationDialog(QDialog):
                     else f"x[{source_index}]"
                 )
                 row_values = [
-                    f"delta_link ← {source_name}",
+                    f"{'equal' if equal else 'delta_link'} ← {source_name}",
                     link["target_pv"],
                     link["target_readback_pv"],
-                    link["value"],
                 ]
+                if equal:
+                    if self.mode == self.EXACT_VALUES:
+                        row_values.append(values[source_name])
+                    else:
+                        row_values.extend([*bounds[source_index], "Follows source"])
+                elif self.mode == self.EXACT_VALUES:
+                    row_values.append(link["value"])
+                else:
+                    row_values[0] += f" (Δ × {link['scale']:g})"
+                    row_values.extend(["--", "--", "Snapshot"])
+                    if movement is not None:
+                        row_values.append(movement["axes"][link["target_pv"]].get("max_step", "--"))
                 for column, value in enumerate(row_values):
                     item = QTableWidgetItem(str(value))
                     if column == 0 or column >= 3:

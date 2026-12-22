@@ -1,4 +1,7 @@
 import copy
+import os
+from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -84,6 +87,288 @@ def window(monkeypatch):
     yield instance
     instance.close()
     app.processEvents()
+
+
+@pytest.mark.parametrize("policy", [
+    {"order": "monitor", "axes": None},
+    {"order": [], "axes": {}},
+    {"order": "monitor", "axes": {"TEST:Q1:SET": []}},
+])
+def test_malformed_movement_settings_can_be_cleared(tmp_path, window, monkeypatch, policy):
+    from gotacc.gui.views.movement_dialog import MovementDialog
+
+    task = _online_task(tmp_path)
+    task["machine"]["movement_policy"] = policy
+    window._apply_task_payload(task, goto_builder=False)
+    dialog = MovementDialog(task, window)
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+    dialog.accept()
+    assert warnings and dialog.result() != QDialog.Accepted
+    dialog.mode.setCurrentIndex(0)
+    dialog.accept()
+    assert dialog.result() == QDialog.Accepted and dialog.policy is None
+
+
+@pytest.mark.parametrize("mode,follower", [("fixed_distance", False), ("fixed_direction", True)])
+def test_movement_renamed_setpoint_requires_review(tmp_path, window, mode, follower):
+    from gotacc.gui.views.movement_dialog import MovementDialog
+
+    task = _online_task(tmp_path)
+    task["algorithm"] = "ConsMGGPO-SO"
+    task["constraints"] = [dict(Enable="Y", Name="Limit", Upper="1", Math="mean")]
+    machine = task["machine"]
+    machine["mapping"].append({"Role": "constraint", "Name": "Limit", "PV Name": "TEST:LIMIT"})
+    if follower:
+        machine.update(write_policy="delta_link", readback_check=False, write_links=[
+            {"Enabled": "Y", "Source Knob": "Q1", "Target Knob": "Q2", "Scale": "-2"}
+        ])
+    unchanged = dict(scale=2., max_step=.1, direction="up", deadband=.01)
+    previous = dict(scale=3., max_step=.02, direction="down", deadband=.005)
+    policy = {"order": mode, "axes": {"TEST:Q1:SET": unchanged, "TEST:Q2:SET": previous}}
+    machine["movement_policy"] = copy.deepcopy(policy)
+    assert TaskService.validate_task_data(task)[0]
+    machine["mapping"][0]["PV Name"] = "TEST:NEW:SET"
+    assert not TaskService.validate_task_data(task)[0]
+
+    dialog = MovementDialog(task, window)
+    changes = dialog.mapping_changes.toPlainText()
+    assert "Added: TEST:NEW:SET" in changes and "Removed: TEST:Q2:SET" in changes
+    assert "Max step = 0.02" in changes and "Direction = down" in changes
+    assert "Scale = 3" in changes and "Deadband = 0.005" in changes
+    assert "TEST:Q1:SET" not in changes
+    assert dialog.table.item(1, 3).text() == ""
+    assert dialog.table.cellWidget(1, 4).currentText() == "either"
+    assert not dialog.save_button.isEnabled()
+    dialog.accept()
+    assert dialog.result() != QDialog.Accepted and dialog.policy == policy
+
+    dialog.mapping_review.click()
+    assert dialog.save_button.isEnabled()
+    dialog.table.item(1, 3).setText("0.03")
+    assert not dialog.save_button.isEnabled()
+    dialog.mapping_review.click()
+    dialog.table.cellWidget(1, 4).setCurrentText("up")
+    assert not dialog.mapping_review.isChecked()
+    dialog.mapping_review.click()
+    dialog.save_button.click()
+    assert dialog.result() == QDialog.Accepted
+    assert machine["movement_policy"] == policy
+    assert dialog.policy["axes"] == {
+        "TEST:Q1:SET": unchanged,
+        "TEST:NEW:SET": dict(scale=1., max_step=.03, direction="up", deadband=0.),
+    }
+    machine["movement_policy"] = dialog.policy
+    assert TaskService.validate_task_data(task)[0]
+    assert MovementDialog(task, window).mapping_review is None
+
+
+@pytest.mark.parametrize("change", ["added", "removed"])
+def test_movement_review_cancellation_and_off(tmp_path, window, change):
+    from gotacc.gui.views.movement_dialog import MovementDialog
+
+    task = _online_task(tmp_path)
+    axes = {"TEST:Q1:SET": {"max_step": .1}}
+    if change == "removed":
+        axes.update({"TEST:Q2:SET": {}, "TEST:OLD:SET": {"max_step": .2}})
+    task["machine"]["movement_policy"] = dict(order="monitor", axes=axes)
+    original = copy.deepcopy(task)
+    dialog = MovementDialog(task, window)
+    assert not dialog.save_button.isEnabled()
+    changes = dialog.mapping_changes.toPlainText()
+    if change == "added":
+        assert "Added: TEST:Q2:SET" in changes
+    else:
+        assert "Removed: TEST:OLD:SET" in changes and "Alert step = 0.2" in changes
+    dialog.reject()
+    assert task == original
+
+    dialog = MovementDialog(task, window)
+    dialog.mapping_review.click()
+    dialog.mode.setCurrentIndex(0)
+    assert dialog.save_button.isEnabled() and dialog.mapping_review.isHidden()
+    dialog.mode.setCurrentIndex(1)
+    assert not dialog.save_button.isEnabled()
+    dialog.mode.setCurrentIndex(0)
+    dialog.save_button.click()
+    assert dialog.result() == QDialog.Accepted and dialog.policy is None
+
+
+def test_movement_review_allows_explicit_blank_threshold(tmp_path, window, monkeypatch):
+    from gotacc.gui.views.movement_dialog import MovementDialog
+
+    task = _online_task(tmp_path)
+    task["machine"]["movement_policy"] = {
+        "order": "monitor",
+        "axes": {"TEST:Q1:SET": {}, "TEST:OLD:SET": {"max_step": .02}},
+    }
+    dialog = MovementDialog(task, window)
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+    dialog.table.item(1, 3).setText("invalid")
+    dialog.mapping_review.click()
+    dialog.save_button.click()
+    assert warnings and dialog.result() != QDialog.Accepted
+    dialog.table.item(1, 3).setText("")
+    assert not dialog.save_button.isEnabled()
+    dialog.mapping_review.click()
+    dialog.save_button.click()
+    assert dialog.result() == QDialog.Accepted
+    assert "max_step" not in dialog.policy["axes"]["TEST:Q2:SET"]
+
+
+def test_movement_reordering_rows_preserves_settings_without_review(tmp_path, window):
+    from gotacc.gui.views.movement_dialog import MovementDialog
+
+    task = _online_task(tmp_path)
+    axes = {"TEST:Q1:SET": {"max_step": .1}, "TEST:Q2:SET": {"max_step": .2}}
+    task["machine"]["movement_policy"] = dict(order="monitor", axes=axes)
+    task["variables"].reverse()
+    dialog = MovementDialog(task, window)
+    assert dialog.mapping_review is None and dialog.save_button.isEnabled()
+    assert dialog.names == ["TEST:Q2:SET", "TEST:Q1:SET"]
+    dialog.save_button.click()
+    assert dialog.result() == QDialog.Accepted
+    assert [dialog.policy["axes"][name]["max_step"] for name in dialog.names] == [.2, .1]
+
+
+def test_movement_dialog_from_standalone_gui_entry():
+    # Start with a fresh import path, as when running src/gotacc/gui/main.py directly.
+    src = Path(__file__).resolve().parents[1] / "src"
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+    env["PYTHONPATH"] = os.pathsep.join([str(src), env.get("PYTHONPATH", "")])
+    subprocess.run(
+        [sys.executable, "-c", """
+from main import MainWindow
+from PyQt5.QtCore import QTimer
+from PyQt5.QtWidgets import QApplication
+
+app = QApplication([])
+window = MainWindow()
+opened = []
+
+def close_dialog():
+    dialog = app.activeModalWidget()
+    opened.append(dialog.windowTitle())
+    dialog.reject()
+
+builder = window.task_builder_controller
+builder.create_new_offline_task()
+QTimer.singleShot(0, close_dialog)
+window.offline_ui.pushButton_movement.click()
+assert opened == ["Movement policy"]
+builder.create_new_online_task()
+window.machine_controller.edit_movement()
+ui = window.machine_ui
+assert ui.tabWidget_machine.currentWidget() is ui.tab_advancedMachine
+assert ui.tabWidget_machineAdvanced.currentWidget() is ui.movement_editor
+assert ui.movement_editor.mode.currentText() == "Off"
+window.close()
+"""],
+        cwd=src / "gotacc" / "gui",
+        env=env,
+        check=True,
+        timeout=30,
+    )
+
+
+def test_movement_editor_round_trip_and_frozen_identity(tmp_path, window, monkeypatch):
+    task = _online_task(tmp_path)
+    window._apply_task_payload(task, goto_builder=False)
+    original = window.view_adapter.current_task()
+    assert "movement_policy" not in original["machine"]
+
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: pytest.fail(a[-1]))
+    window.machine_controller.edit_movement()
+    ui = window.machine_ui
+    editor = ui.movement_editor
+    assert ui.tabWidget_machineAdvanced.currentWidget() is editor
+    assert editor.table.item(0, 0).text() == "TEST:Q1:SET"
+    assert editor.table.item(1, 1).text() == "TEST:Q2:RB"
+    editor.mode.setCurrentText("Monitor")
+    editor.table.item(0, 3).setText("0.4")
+    editor.table.cellWidget(1, 4).setCurrentText("down")
+    assert "unapplied" in ui.label_machineSummary.text()
+    assert not window.validate_task_silent()
+    editor.save_button.click()
+    assert "movement Monitor" in ui.label_machineSummary.text()
+    assert not editor.dirty
+    edited = window.view_adapter.current_task()
+    cfg = TaskService.build_task_config(edited)
+    policy = cfg.backend.kwargs["movement_policy"]
+    valid, errors = TaskService.validate_task_data(edited)
+    assert valid, errors
+    assert policy["axes"]["TEST:Q1:SET"]["max_step"] == 0.4
+    assert policy["axes"]["TEST:Q2:SET"]["direction"] == "down"
+    assert TaskService.normalized_task_identity(edited) != TaskService.normalized_task_identity(original)
+    window._apply_task_payload(edited, goto_builder=False)
+    assert window.view_adapter.current_task()["machine"]["movement_policy"] == policy
+    stale = copy.deepcopy(edited)
+    stale["machine"]["movement_policy"]["axes"].pop("TEST:Q2:SET")
+    assert not TaskService.validate_task_data(stale)[0]
+    with pytest.raises(ValueError, match="must match"):
+        TaskService.build_task_config(stale)
+    window._apply_task_payload(original, goto_builder=False)
+    assert "movement_policy" not in window.view_adapter.current_task()["machine"]
+    assert editor.mode.currentText() == "Off"
+
+
+def test_movement_editor_review_persists_across_mapping_and_readback_edits(tmp_path, window):
+    task = _online_task(tmp_path)
+    task["machine"]["movement_policy"] = {
+        "order": "monitor", "axes": {"TEST:Q1:SET": {}, "TEST:Q2:SET": {"max_step": .02}},
+    }
+    window._apply_task_payload(task, goto_builder=False)
+    ui = window.machine_ui
+    editor = ui.movement_editor
+    editor.table.item(0, 3).setText("0.5")
+    ui.tableWidget_mapping.item(0, 2).setText("TEST:NEW:SET")
+    assert "Alert step = 0.02" in editor.mapping_changes.toPlainText()
+    assert editor.table.item(1, 3).text() == ""
+    assert not editor.save_button.isEnabled()
+    editor.mapping_review.click()
+    ui.checkBox_readbackCheck.setChecked(False)
+    assert editor.table.isColumnHidden(1)
+    assert editor.table.item(0, 3).text() == "0.5"
+    assert not editor.save_button.isEnabled()
+    editor.mapping_review.click()
+    editor.table.item(1, 3).setText("0.04")
+    assert not editor.save_button.isEnabled()
+    editor.save_button.click()
+    assert ui.movement_policy == task["machine"]["movement_policy"]
+    editor.mapping_review.click()
+    editor.save_button.click()
+    assert editor.mapping_review is None
+    assert ui.movement_policy["axes"]["TEST:Q1:SET"]["max_step"] == .5
+    assert ui.movement_policy["axes"]["TEST:NEW:SET"]["max_step"] == .04
+    assert window.validate_task_silent()
+
+
+def test_movement_editor_revert_invalid_and_block_unapplied_exports(tmp_path, window, monkeypatch):
+    task = _online_task(tmp_path)
+    window._apply_task_payload(task, goto_builder=False)
+    editor = window.machine_ui.movement_editor
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[-1]))
+    editor.mode.setCurrentText("Distance")
+    editor.save_button.click()
+    assert "ConsMGGPO" in warnings[-1]
+    editor.mode.setCurrentText("Monitor")
+    editor.table.item(0, 3).setText("invalid")
+    editor.save_button.click()
+    assert "numeric" in warnings[-1]
+    window.task_builder_controller.save_project()
+    window.task_builder_controller.export_config()
+    assert all("Apply or revert" in text for text in warnings[-2:])
+    editor.cancel_button.click()
+    assert not editor.dirty and editor.mode.currentText() == "Off"
+    assert editor.table.item(0, 3).text() == ""
+    assert window.validate_task_silent()
+    editor.mode.setCurrentText("Monitor")
+    editor.save_button.click()
+    editor.mode.setCurrentText("Off")
+    editor.save_button.click()
+    assert "movement_policy" not in window.view_adapter.current_task()["machine"]
 
 
 def test_mapping_master_detail_displays_library_signal_as_read_only(tmp_path, window):
@@ -1022,3 +1307,124 @@ def test_delta_link_gui_rows_build_declarative_policy_kwargs(tmp_path):
             }
         ]
     }
+
+
+@pytest.mark.parametrize("policy", ["equal", "delta_link"])
+def test_movement_checks_follower_readbacks_and_rejects_equal(tmp_path, policy):
+    task = _online_task(tmp_path)
+    machine = task["machine"]
+    machine["write_policy"] = policy
+    axes = {"TEST:Q1:SET": {}, "TEST:Q2:SET": {}}
+    if policy == "equal":
+        machine["write_links"] = [
+            {"Enabled": "Y", "Source Knob": "Q1", "Target PV": "TEST:Q3:SET",
+             "Target Readback": "TEST:Q3:RB"}
+        ]
+        axes["TEST:Q3:SET"] = {}
+    else:
+        machine["write_links"] = [
+            {"Enabled": "Y", "Source Knob": "Q1", "Target Knob": "Q2", "Scale": "-2"}
+        ]
+    machine["movement_policy"] = {"order": "monitor", "axes": axes}
+    names, reads, _ = TaskService.movement_channels(task)
+    assert names == list(axes)
+    assert reads == [name.replace(":SET", ":RB") for name in names]
+    if policy == "equal":
+        with pytest.raises(ValueError, match="independent knobs and delta_link"):
+            TaskService.movement_config(task)
+        return
+    assert TaskService.movement_config(task)["axes"] == axes
+    machine["mapping"][0]["Readback"] = "TEST:Q1:RB"
+    with pytest.raises(ValueError, match="independent readback"):
+        TaskService.movement_config(task)
+
+
+@pytest.mark.parametrize("mode", ["monitor", "fixed_distance", "fixed_direction"])
+def test_movement_dialog_accepts_online_without_readback(tmp_path, window, monkeypatch, mode):
+    from gotacc.gui.views.movement_dialog import MovementDialog
+    from gotacc.gui.views.tool_dialogs import MachineWriteConfirmationDialog
+
+    task = _online_task(tmp_path)
+    task["algorithm"] = "ConsMGGPO"
+    task["constraints"] = [dict(Enable="Y", Name="Limit", Upper="1", Math="mean")]
+    task["objective_type"] = "Multi Objective"
+    task["objectives"].append({**task["objectives"][0], "Name": "Second"})
+    machine = task["machine"]
+    machine["mapping"].append({"Name": "Second", "Role": "objective", "PV Name": "TEST:SECOND"})
+    machine["mapping"].append({"Name": "Limit", "Role": "constraint", "PV Name": "TEST:LIMIT"})
+    machine.update(readback_check=False, readback_tol=None)
+    for row in machine["mapping"]:
+        row["Readback"] = ""
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: pytest.fail(a[-1]))
+    dialog = MovementDialog(task, window)
+    assert dialog.table.isColumnHidden(1)
+    dialog.mode.setCurrentIndex(dialog.mode.findData(mode))
+    dialog.table.cellWidget(0, 4).setCurrentText("down")
+    dialog.accept()
+    machine["movement_policy"] = dialog.policy
+    assert TaskService.movement_config(task)["order"] == mode
+    valid, errors = TaskService.validate_task_data(task)
+    assert valid, errors
+    cfg = TaskService.make_backend_build_ready_config(TaskService.build_task_config(task))
+    assert cfg.backend.kwargs["readback_check"] is False
+    assert cfg.runtime.set_best is False
+    assert cfg.backend.kwargs["movement_log"].endswith("machine_sync_test.movement.jsonl")
+    confirmation = MachineWriteConfirmationDialog(
+        task, mode=MachineWriteConfirmationDialog.ONLINE_START, action_title="Confirm")
+    assert ("reorder" in confirmation.label_warning.text()) == (mode != "monitor")
+    machine.update(readback_check=True, readback_tol=.01)
+    with pytest.raises(ValueError, match="independent readback"):
+        TaskService.movement_config(task)
+
+
+def test_offline_movement_button_runs_named_variables_in_worker(tmp_path, window, monkeypatch):
+    import json
+    from gotacc.gui.views.movement_dialog import MovementDialog
+    from gotacc.gui.workers.engine_worker import EngineWorker
+
+    task = _online_task(tmp_path)
+    task.update(mode="Offline", algorithm="NSGA-II", objective_type="Multi Objective",
+                max_evaluations=16, test_function="tradeoff")
+    task["objectives"].append({**task["objectives"][0], "Name": "Second"})
+    task["machine"]["mapping"] = []
+    window._apply_task_payload(task, goto_builder=False)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a: pytest.fail(a[-1]))
+
+    def configure(dialog):
+        assert dialog.table.isColumnHidden(1)
+        assert dialog.names == ["Q1", "Q2"]
+        assert [dialog.mode.itemText(i) for i in range(4)] == ["Off", "Monitor", "Distance", "Direction"]
+        dialog.mode.setCurrentIndex(3)
+        dialog.table.cellWidget(0, 4).setCurrentText("up")
+        dialog.accept()
+        return dialog.result()
+
+    monkeypatch.setattr(MovementDialog, "exec_", configure)
+    window.offline_ui.pushButton_movement.click()
+    edited = window.view_adapter.current_task()
+    assert edited["machine"]["movement_policy"]["order"] == "fixed_direction"
+    assert "Direction" in window.offline_ui.pushButton_movement.text()
+    valid, errors = TaskService.validate_task_data(edited)
+    assert valid, errors
+    edited["run_archive_dir"] = str(tmp_path)
+    cfg = TaskService.build_task_config(edited)
+    assert cfg.backend.kwargs["movement_log"] == str(tmp_path / "movement.jsonl")
+    signals, failures, finished = [], [], []
+    worker = EngineWorker(edited)
+    worker.sig_error.connect(failures.append)
+    worker.sig_finished.connect(finished.append)
+    worker.sig_evaluation.connect(signals.append)
+    worker.run()
+    assert not failures, failures
+    assert finished[0]["state"] == "Finished"
+    assert finished[0]["movement"]["completed"] == len(signals)
+    assert finished[0]["movement"]["mode"] == "fixed_direction"
+    records = [json.loads(s) for s in (tmp_path / "movement.jsonl").read_text().splitlines()]
+    arrivals = [e for e in records if e["event"] == "arrived"]
+    assert len(signals) == len(arrivals) > 0
+    assert any(e["event"] == "plan" and e["mode"] == "fixed_direction" for e in records)
+    for payload, event in zip(signals, arrivals):
+        assert event["axes"] == ["Q1", "Q2"]
+        assert payload["movement"]["row"] == event["row"]
+        assert payload["movement"]["visit"] == event["visit"]
+        assert list(payload["x_values"].values()) == event["target"]

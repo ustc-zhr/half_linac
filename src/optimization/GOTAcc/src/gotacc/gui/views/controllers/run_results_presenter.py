@@ -90,8 +90,10 @@ class RunResultsPresenter:
         x_dict = payload.get("x_values", {}) or {}
         x_list = list(x_dict.values())
 
-        if payload.get("objective_value") is not None:
-            y_val: Any = float(payload["objective_value"])
+        if state.objective_dim > 1 and payload.get("objective_values"):
+            y_val: Any = list(payload["objective_values"])
+        elif payload.get("objective_value") is not None:
+            y_val = float(payload["objective_value"])
         elif payload.get("objective_values"):
             y_val = payload["objective_values"]
         else:

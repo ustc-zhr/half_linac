@@ -533,6 +533,12 @@ def _validate_offline_backend(cfg: TaskConfig) -> None:
     if has_callable_path and not isinstance(kwargs["callable_path"], str):
         raise TypeError("backend.kwargs['callable_path'] must be a string")
 
+    if "callable_kwargs" in kwargs:
+        if not has_callable_path:
+            raise ValueError("callable_kwargs requires callable_path")
+        if not isinstance(kwargs["callable_kwargs"], dict):
+            raise TypeError("callable_kwargs must be a dictionary")
+
     # 若 relative bounds，则建议/要求提供 x0
     if cfg.backend.bounds_mode == "relative":
         if "x0" not in kwargs and "initial_point" not in kwargs:

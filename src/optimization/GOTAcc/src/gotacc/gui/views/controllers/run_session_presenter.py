@@ -53,10 +53,15 @@ class RunSessionPresenter:
         if isinstance(policy_state, dict) and policy_state:
             self.window.state.latest_write_policy_state = dict(policy_state)
 
-        if state in {"Running", "Abort Requested", "Restoring"}:
+        # A queued evaluation can still carry "Running" after a local stop request.
+        if state in {"Abort Requested", "Restoring"} or (
+            state == "Running" and run.phase not in {"Stopping", "Abort Requested", "Restoring"}
+        ):
             run.phase = state
         self.view.update_runtime_labels()
-        self.view.set_run_phase(run.phase)
+        # A paused run remains active for Stop, Abort and manual-write guards.
+        paused = state == "Paused" and run.phase == "Running"
+        self.view.set_run_phase("Paused" if paused else run.phase)
 
     def apply_evaluation_payload(self, payload: dict, *, max_evaluations: int) -> None:
         run = self.window.state.run

@@ -1,0 +1,17 @@
+device,entry,fault,attempts,completed,restores
+memory,script,reject,0,0,0
+memory,script,frozen,1,0,1
+memory,script,timeout,2,1,1
+memory,gui,reject,0,0,0
+memory,gui,frozen,1,0,1
+memory,gui,timeout,2,1,1
+memory,gui,stop,1,1,0
+memory,gui,abort,1,1,1
+half_vm,script,reject,0,0,0
+half_vm,script,frozen,1,0,1
+half_vm,script,timeout,2,1,1
+half_vm,gui,reject,0,0,0
+half_vm,gui,frozen,1,0,1
+half_vm,gui,timeout,2,1,1
+half_vm,gui,stop,1,1,0
+half_vm,gui,abort,1,1,1

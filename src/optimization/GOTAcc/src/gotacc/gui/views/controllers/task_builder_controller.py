@@ -1957,6 +1957,7 @@ class TaskBuilderController:
             self.view.go_to_page(self.window.PAGE_TASK_BUILDER)
 
     def apply_machine_payload(self, machine: dict, *, refresh: bool = True) -> None:
+        self.window.machine_ui.movement_policy = copy.deepcopy(machine.get("movement_policy"))
         self.window.machine_ui.lineEdit_caAddress.setText(str(machine.get("ca_address", "")))
         self.window.machine_ui.checkBox_readbackCheck.setChecked(
             bool(machine.get("readback_check", False))
@@ -1998,6 +1999,7 @@ class TaskBuilderController:
         )
         self.window._load_policy_presets(machine)
         self.window._load_policy_bindings(machine)
+        self.window.machine_ui.movement_editor.sync(self.view.current_task(), reset=True)
         if refresh:
             self.refresh_task_preview()
 
@@ -2146,6 +2148,9 @@ class TaskBuilderController:
         if not self.window.state.latest_task_snapshot:
             self.window.runtime_status_controller.update_evaluation_label()
         self.window.machine_controller.update_pv_library_summary()
+        editor = getattr(self.window.machine_ui, "movement_editor", None)
+        if editor is not None and not self.window._suppress_autofill:
+            editor.sync(task)
         self.window.machine_controller.refresh_machine_summary()
         self.view.refresh_overview_readiness()
         if self.window.state.run.phase in {"Idle", "Finished", "Error", "Aborted"}:
@@ -2349,7 +2354,21 @@ class TaskBuilderController:
         self.view.append_overview_activity("Dashboard", status="Applied current task snapshot.")
         self.view.go_to_page(self.window.PAGE_DASHBOARD)
 
+    _movement_notice = "Apply or revert changes in Machine Setup → Policies → Movement Policy first."
+
+    def _pending_movement(self, task: dict) -> bool:
+        return task.get("mode") == "Online EPICS" and self.window.machine_ui.movement_editor.dirty
+
+    def _require_applied_movement(self, task: dict) -> bool:
+        if not self._pending_movement(task):
+            return True
+        self.window.machine_controller.edit_movement()
+        QMessageBox.warning(self.window, "Movement Policy", self._movement_notice)
+        return False
+
     def validate_task_build(self, task: dict) -> tuple[bool, list[str]]:
+        if self._pending_movement(task):
+            return False, [self._movement_notice]
         try:
             TaskService.build_task_config(task)
         except Exception as exc:
@@ -2406,6 +2425,14 @@ class TaskBuilderController:
 
     def export_config(self) -> None:
         task = self.view.current_task()
+        if not self._require_applied_movement(task):
+            return
+        if task["machine"].get("movement_policy") is not None:
+            try:
+                TaskService.movement_config(task)
+            except (KeyError, TypeError, ValueError) as exc:
+                QMessageBox.warning(self.window, "Movement Policy", str(exc))
+                return
         TASK_CONFIG_YAML_DIR.mkdir(parents=True, exist_ok=True)
         default_name = f"{task.get('task_name', 'task')}_task_config.yaml"
         path, _ = QFileDialog.getSaveFileName(
@@ -2439,6 +2466,8 @@ class TaskBuilderController:
 
     def save_project(self) -> None:
         task = self.view.current_task()
+        if not self._require_applied_movement(task):
+            return
         GUI_PROJECT_DIR.mkdir(parents=True, exist_ok=True)
         default_path = GUI_PROJECT_DIR / f"{task['task_name']}_project.json"
         path, _ = QFileDialog.getSaveFileName(

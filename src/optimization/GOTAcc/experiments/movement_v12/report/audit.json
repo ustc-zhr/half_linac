@@ -1,0 +1,15 @@
+{
+  "ranges_A": {
+    "(-70, 70)": 23,
+    "(-20, 20)": 14,
+    "(0, 140)": 13,
+    "(0, 260)": 18
+  },
+  "initial": 33,
+  "cycle_commands": 100,
+  "cycle_peak_A": 140.0,
+  "cycle_end": "error",
+  "k1_changes": 12,
+  "k1_max_change": 1.9998074432550637,
+  "timing_initial_batch_equal_unit": true
+}

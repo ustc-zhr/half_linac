@@ -16,18 +16,25 @@ Backend factory for GOTAcc.
 """
 
 import importlib
+from functools import partial
+from pathlib import Path
 from typing import Any, Callable, Sequence
 
 import numpy as np
 
 from gotacc.configs.schema import TaskConfig
 from gotacc.interfaces.base import ObjectiveBackend
+from gotacc.interfaces.movement import MovementSession, check_batch_support
+from gotacc.interfaces.movement_outputs import check_movement_log
+from gotacc.interfaces.movement_planning import build_movement_policy
+from gotacc.interfaces.epics_movement import MovementEpicsObjective, online_policy
 from gotacc.interfaces.epics import (
     BaseConstraintPolicy,
     BaseObjectivePolicy,
     BaseWritePolicy,
     CompositeConstraintPolicy,
     CompositeObjectivePolicy,
+    DeltaLinkWritePolicy,
     EpicsObjective,
 )
 from gotacc.interfaces.policies import POLICY_REGISTRY
@@ -73,9 +80,19 @@ class CallableObjectiveBackend(ObjectiveBackend):
         self,
         func: Callable[[np.ndarray], Any],
         x0: np.ndarray | Sequence[float] | None = None,
+        movement_policy: dict | None = None,
+        movement_log: str = "offline.movement.jsonl",
+        variable_names: Sequence[str] | None = None,
     ) -> None:
         self.func = func
         self._x0 = None if x0 is None else np.asarray(x0, dtype=float)
+        self.movement = None
+        if movement_policy is not None:
+            start = self.init_knob_value()
+            names = [f"x{i}" for i in range(start.size)] if variable_names is None else variable_names
+            policy = build_movement_policy(names, movement_policy)
+            self._position = policy.point(start)
+            self.movement = MovementSession(policy, lambda: self._position, np.asarray, movement_log)
 
     def init_knob_value(self) -> np.ndarray:
         """
@@ -92,9 +109,34 @@ class CallableObjectiveBackend(ObjectiveBackend):
             )
         return self._x0.copy()
 
+    def _evaluate_one(self, x: np.ndarray) -> Any:
+        if self.movement is not None:
+            with self.movement.move(x, "evaluate"):
+                self._position = x.copy()
+        return self.func(x)
+
     def evaluate(self, x: np.ndarray | Sequence[float]) -> Any:
         x = np.asarray(x, dtype=float)
-        return self.func(x)
+        if self.movement is None:
+            return self.func(x)
+        if x.ndim == 2:
+            return self.movement.evaluate_batch(x, self.evaluate)
+        result = self._evaluate_one(x)
+        # An unconstrained tuple/list represents a single objective vector.
+        return np.asarray(result, dtype=float) if isinstance(result, (tuple, list)) else result
+
+    def evaluate_with_constraints(self, x: np.ndarray | Sequence[float]) -> Any:
+        x = np.asarray(x, dtype=float)
+        if self.movement is None:
+            return self.func(x)
+        if x.ndim == 2:
+            return self.movement.evaluate_batch(x, self.evaluate_with_constraints)
+        result = self._evaluate_one(x)
+        if isinstance(result, dict):
+            return result
+        if not isinstance(result, (tuple, list)) or len(result) != 2:
+            raise ValueError("Expected (objectives, constraints) or a structured result")
+        return tuple(result)
 
     def evaluate_func(self, x: np.ndarray | Sequence[float]) -> Any:
         """
@@ -305,6 +347,9 @@ def build_backend(task_cfg: TaskConfig) -> ObjectiveBackend:
         backend.type == "offline"
     """
     backend_type = str(task_cfg.backend.type).lower()
+    movement = task_cfg.backend.kwargs.get("movement_policy")
+    if movement is not None and backend_type == "offline":
+        check_batch_support(task_cfg.optimizer.name, movement)
 
     if backend_type == "epics":
         return _build_epics_backend(task_cfg)
@@ -404,7 +449,28 @@ def _build_epics_backend(task_cfg: TaskConfig) -> ObjectiveBackend:
     combine_mode = kwargs.pop("combine_mode", "weighted_sum")
     best_selector_mode = kwargs.pop("best_selector_mode", None)
 
-    backend = EpicsObjective(
+    backend_class = EpicsObjective
+    extra = {}
+    movement = kwargs.pop("movement_policy", None)
+    if movement is not None:
+        if task_cfg.runtime.set_best:
+            raise ValueError("Online movement requires runtime.set_best=False.")
+        links = write_policy.rules if isinstance(write_policy, DeltaLinkWritePolicy) else []
+        if any(not 0 <= link.source_index < len(knobs_pvnames) for link in links):
+            raise ValueError("Invalid delta_link source index for movement.")
+        reads = knobs_pvnames if knob_readback_pvnames is None else knob_readback_pvnames
+        policy = online_policy(
+            task_cfg.optimizer.name, movement, write_policy=write_policy_name,
+            setpoints=[*knobs_pvnames, *(link.target_pv for link in links)],
+            readbacks=[*reads, *(link.target_readback_pv for link in links)],
+            knob_count=len(knobs_pvnames), readback_check=readback_check, readback_tol=readback_tol,
+        )
+        movement_log = Path(kwargs.pop("movement_log", Path(log_path).with_suffix(".movement.jsonl")))
+        check_movement_log(task_cfg, movement_log, sample_log=log_path)
+        backend_class = MovementEpicsObjective
+        extra = dict(movement_policy=policy, movement_log=movement_log)
+
+    backend = backend_class(
         knobs_pvnames=knobs_pvnames,
         knob_readback_pvnames=knob_readback_pvnames,
         obj_pvnames=obj_pvnames,
@@ -426,6 +492,7 @@ def _build_epics_backend(task_cfg: TaskConfig) -> ObjectiveBackend:
         objective_policy=objective_policy,
         constraint_policy=constraint_policy,
         best_selector_mode=best_selector_mode,
+        **extra,
     )
 
     # 若还有未消费字段，直接报错，避免“悄悄写错字段名但没人发现”
@@ -451,45 +518,35 @@ def _build_offline_backend(task_cfg: TaskConfig) -> ObjectiveBackend:
     可选字段：
         x0
         initial_point   （与 x0 等价，二选一）
+        callable_kwargs 绑定到 callable_path 指向的函数
     """
     kwargs = dict(task_cfg.backend.kwargs)
 
-    # 1) 直接给 callable
+    movement = kwargs.pop("movement_policy", None)
+    movement_log = kwargs.pop("movement_log", "offline.movement.jsonl")
+    if movement is not None:
+        check_movement_log(task_cfg, Path(movement_log))
+    names = kwargs.pop("variable_names", None) if movement is not None else None
+    # The runner validates this field for both online and offline vector tasks.
+    kwargs.pop("combine_mode", None)
+
     if "func" in kwargs:
         func = kwargs.pop("func")
         if not callable(func):
             raise TypeError("backend.kwargs['func'] must be callable")
-
-        x0 = kwargs.pop("x0", kwargs.pop("initial_point", None))
-
-        if len(kwargs) > 0:
-            raise ValueError(
-                f"Unused offline backend kwargs: {list(kwargs.keys())}"
-            )
-
-        return CallableObjectiveBackend(func=func, x0=x0)
-
-    # 2) 给 callable_path
-    if "callable_path" in kwargs:
+    elif "callable_path" in kwargs:
         callable_path = kwargs.pop("callable_path")
         func = import_string(callable_path)
-
         if not callable(func):
             raise TypeError(
                 f"Imported object from {callable_path!r} is not callable"
             )
+        if "callable_kwargs" in kwargs:
+            func = partial(func, **kwargs.pop("callable_kwargs"))
+    else:
+        raise ValueError("Offline backend requires either 'func' or 'callable_path'")
 
-        x0 = kwargs.pop("x0", kwargs.pop("initial_point", None))
-
-        if len(kwargs) > 0:
-            raise ValueError(
-                f"Unused offline backend kwargs: {list(kwargs.keys())}"
-            )
-
-        return CallableObjectiveBackend(func=func, x0=x0)
-
-    raise ValueError(
-        "Offline backend requires either:\n"
-        "  - backend.kwargs['func']\n"
-        "  - backend.kwargs['callable_path']"
-    )
+    x0 = kwargs.pop("x0", kwargs.pop("initial_point", None))
+    if kwargs:
+        raise ValueError(f"Unused offline backend kwargs: {list(kwargs.keys())}")
+    return CallableObjectiveBackend(func, x0, movement, movement_log, names)

@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.5.0 - 2026-12-22
+
+- Centralized movement compatibility checks and enabled online Distance
+  and Direction for ConsMGGPO-SO. Both constrained MG-GPO variants use
+  the same fixed-endpoint planner.
+- When feasible scores tie after reordering, Studio selects the earliest
+  candidate in optimizer order. With no feasible point, Studio leaves the
+  best point unset.
+- Moved online movement settings to Machine Setup → Policies → Movement Policy.
+  Apply or revert edits before running, saving or exporting. Studio requires
+  review when setpoint PVs change and keeps settings for unchanged PVs.
+- Fixed opening the movement editor when starting Studio directly as a script.
+  Both backends now reject movement logs that conflict with other task outputs
+  before optimization starts.
+
+## 1.4.0 - 2026-12-21
+
+- Added opt-in Monitor, Distance and Direction modes for offline and Online
+  EPICS tasks in Studio and the runner. Online reordering supports ConsMGGPO
+  with independent knobs or Delta Link. Existing tasks default to Off.
+  Review saved movement previews before starting an online run.
+- Preserved candidate indices across reordered visits and kept ConsMGGPO
+  population status and feasibility aligned with the selected rows.
+  Direction history now respects each axis's deadband across batches.
+- Recorded visit order and per-axis statistics in movement logs. Improved
+  linked-channel previews, stop and abort handling at batch boundaries,
+  multi-objective live history and cumulative feasibility reporting.
+- Fixed Studio YAML export and run archives for built-in offline benchmarks,
+  optimizer dtypes and online backend settings. Offline `callable_path`
+  accepts optional `callable_kwargs`.
+- Documented supported modes, optional readback checks and recovery limits.
+  The online evaluation path was tested with simulated devices only.
+
 ## 1.3.0 - 2026-08-27
 
 - Corrected HALF XCA23/YCA23 setpoint and readback PV aliases to XC23A/YC23A.

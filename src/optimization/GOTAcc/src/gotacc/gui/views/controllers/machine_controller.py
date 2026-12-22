@@ -11,6 +11,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QDialog,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -31,6 +32,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from gotacc.gui.views.movement_dialog import MovementDialog, MovementEditor
 from gotacc.interfaces.policies import POLICY_REGISTRY
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -506,6 +508,10 @@ class MachineController:
         ui.groupBox_guard.show()
 
         advanced_tabs.addTab(ui.tab_writePolicy, "Write Policy")
+        ui.movement_editor = MovementEditor(advanced_tabs)
+        ui.movement_editor.changed.connect(self.view.refresh_task_preview)
+        ui.movement_editor.applied.connect(self._apply_movement)
+        advanced_tabs.addTab(ui.movement_editor, "Movement Policy")
         preset_page = QWidget(advanced_tabs)
         preset_layout = QVBoxLayout(preset_page)
         preset_layout.setContentsMargins(12, 12, 12, 12)
@@ -1545,7 +1551,38 @@ class MachineController:
         self.refresh_machine_summary()
         self.view.refresh_overview_readiness()
 
+    def edit_movement(self):
+        task = self.view.current_task()
+        if task["mode"] == "Online EPICS":
+            ui = self.window.machine_ui
+            self.view.go_to_page(self.window.PAGE_MACHINE)
+            ui.tabWidget_machine.setCurrentWidget(ui.tab_advancedMachine)
+            ui.tabWidget_machineAdvanced.setCurrentWidget(ui.movement_editor)
+            return
+        dialog = MovementDialog(task, self.window)
+        if dialog.exec_() == QDialog.Accepted:
+            self._apply_movement(dialog.policy)
+
+    def _apply_movement(self, policy):
+        ui = self.window.machine_ui
+        ui.movement_policy = policy
+        ui.movement_editor.sync(self.view.current_task(), reset=True)
+        self.view.refresh_task_preview()
+
     def refresh_machine_summary(self) -> None:
+        ui = self.window.machine_ui
+        policy = getattr(ui, "movement_policy", None)
+        mode = "off" if policy is None else "invalid"
+        if isinstance(policy, dict) and isinstance(policy.get("order", "original"), str):
+            mode = policy.get("order", "original")
+        label = {"fixed_distance": "Distance", "fixed_direction": "Direction"}.get(
+            mode, str(mode).capitalize())
+        self.window.offline_ui.pushButton_movement.setText(f"{label} · Configure…")
+        if hasattr(ui, "movement_editor"):
+            if ui.movement_editor.dirty:
+                label += " (unapplied edits)"
+            elif ui.movement_editor.mapping_review is not None:
+                label += " (review PVs)"
         if not hasattr(self.window.machine_ui, "label_machineSummary"):
             return
         write_policy = self.window.machine_ui.comboBox_policy.currentText().strip()
@@ -1585,7 +1622,7 @@ class MachineController:
             or "Automatic EPICS preflight runs before online starts and setpoint writes."
         )
         self.window.machine_ui.label_machineSummary.setText(
-            f"write policy {write_policy} · objective policies {objective_policy_summary} · "
+            f"write policy {write_policy} · movement {label} · objective policies {objective_policy_summary} · "
             f"constraint policies {constraint_policy_summary} · "
             f"{restore} · {readback} · {set_interval} · {sample_interval}"
         )
@@ -1765,8 +1802,7 @@ class MachineController:
 
     def log_machine_policy_change(self, text: str) -> None:
         self.view.log_console(f"Write policy changed to: {text}")
-        self.window.task_builder_controller.refresh_write_link_editors()
-        self.refresh_machine_summary()
+        self.view.refresh_task_preview()
 
     def log_objective_policy_change(self, text: str) -> None:
         self.view.log_console(f"Objective policy changed to: {text}")

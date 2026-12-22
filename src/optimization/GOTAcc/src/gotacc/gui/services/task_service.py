@@ -4,127 +4,23 @@ import copy
 import json
 import re
 from datetime import datetime
+from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Tuple
+from typing import Any, Dict, List, Mapping, Tuple
 
 import numpy as np
 
+from gotacc.configs.schema import coerce_torch_dtype
+from gotacc.interfaces.benchmarks import (
+    MULTI_OBJECTIVE_FUNCTIONS,
+    SINGLE_OBJECTIVE_FUNCTIONS,
+    evaluate_benchmark,
+)
+from gotacc.interfaces.movement import check_batch_support
+from gotacc.interfaces.epics_movement import online_policy
+from gotacc.interfaces.movement_planning import build_movement_policy
 from gotacc.interfaces.policies import POLICY_REGISTRY
 
-
-# -----------------------------------------------------------------------------
-# Small offline objective helpers used by the GUI.
-# These are in-memory callables for the GUI-driven offline workflow.
-# -----------------------------------------------------------------------------
-
-def _sphere_vectorized(X: np.ndarray) -> np.ndarray:
-    X = np.atleast_2d(np.asarray(X, dtype=float))
-    return -np.sum(X**2, axis=1).reshape(-1, 1)
-
-
-def _rosenbrock_vectorized(X: np.ndarray) -> np.ndarray:
-    X = np.asarray(X, dtype=float)
-    is_1d = X.ndim == 1
-    X = np.atleast_2d(X)
-    result = -np.sum(
-        100.0 * (X[:, 1:] - X[:, :-1] ** 2.0) ** 2.0 + (1 - X[:, :-1]) ** 2.0,
-        axis=1,
-    )
-    if is_1d:
-        return result[0]
-    return result.reshape(-1, 1)
-
-
-def _ackley_vectorized(X: np.ndarray) -> np.ndarray:
-    X = np.atleast_2d(np.asarray(X, dtype=float))
-    dim = X.shape[1]
-    sum_sq = np.sum(X**2, axis=1)
-    cos_sum = np.sum(np.cos(2 * np.pi * X), axis=1)
-    val = -(
-        -20 * np.exp(-0.2 * np.sqrt(sum_sq / dim))
-        - np.exp(cos_sum / dim)
-        + 20
-        + np.e
-    )
-    return val.reshape(-1, 1)
-
-
-def _two_objective_tradeoff(X: np.ndarray, n_objectives: int = 2) -> np.ndarray:
-    """Simple smooth multi-objective test function for GUI use.
-
-    The optimizer will maximize both outputs when `maximize=True` is passed in
-    optimizer kwargs. The two objectives prefer different regions in parameter
-    space, producing a non-trivial Pareto front.
-    """
-    X = np.atleast_2d(np.asarray(X, dtype=float))
-    dim = X.shape[1]
-    centers = np.linspace(0.2, 0.8, max(2, int(n_objectives)))
-    values = [-np.sum((X - center) ** 2, axis=1) for center in centers]
-    return np.column_stack(values)
-
-
-def _zdt1_vectorized(X: np.ndarray, n_objectives: int = 2) -> np.ndarray:
-    """ZDT1 on the unit hypercube, returned in GOTAcc maximize convention."""
-    if int(n_objectives) != 2:
-        raise ValueError("ZDT1 requires exactly two objectives.")
-    X = np.atleast_2d(np.asarray(X, dtype=float))
-    if X.shape[1] < 2:
-        raise ValueError("ZDT1 requires at least two variables.")
-    f1 = X[:, 0]
-    g = 1.0 + 9.0 * np.mean(X[:, 1:], axis=1)
-    f2 = g * (1.0 - np.sqrt(np.clip(f1 / g, 0.0, None)))
-    return -np.column_stack([f1, f2])
-
-
-def _zdt2_vectorized(X: np.ndarray, n_objectives: int = 2) -> np.ndarray:
-    """ZDT2 on the unit hypercube, returned in GOTAcc maximize convention."""
-    if int(n_objectives) != 2:
-        raise ValueError("ZDT2 requires exactly two objectives.")
-    X = np.atleast_2d(np.asarray(X, dtype=float))
-    if X.shape[1] < 2:
-        raise ValueError("ZDT2 requires at least two variables.")
-    f1 = X[:, 0]
-    g = 1.0 + 9.0 * np.mean(X[:, 1:], axis=1)
-    f2 = g * (1.0 - (f1 / g) ** 2)
-    return -np.column_stack([f1, f2])
-
-
-def _dtlz2_vectorized(X: np.ndarray, n_objectives: int = 2) -> np.ndarray:
-    """DTLZ2 on the unit hypercube, returned in GOTAcc maximize convention."""
-    X = np.atleast_2d(np.asarray(X, dtype=float))
-    n_objectives = max(2, int(n_objectives))
-    if X.shape[1] < n_objectives:
-        raise ValueError("DTLZ2 requires at least as many variables as objectives.")
-    g = np.sum((X[:, n_objectives - 1 :] - 0.5) ** 2, axis=1)
-    values: list[np.ndarray] = []
-    for objective_index in range(n_objectives):
-        value = 1.0 + g
-        n_cos = n_objectives - objective_index - 1
-        if n_cos:
-            value = value * np.prod(
-                np.cos(0.5 * np.pi * X[:, :n_cos]),
-                axis=1,
-            )
-        if objective_index:
-            value = value * np.sin(
-                0.5 * np.pi * X[:, n_objectives - objective_index - 1]
-            )
-        values.append(-value)
-    return np.column_stack(values)
-
-
-SINGLE_OBJECTIVE_FUNCTIONS: dict[str, Callable[[np.ndarray], Any]] = {
-    "sphere": _sphere_vectorized,
-    "rosenbrock": _rosenbrock_vectorized,
-    "ackley": _ackley_vectorized,
-}
-
-MULTI_OBJECTIVE_FUNCTIONS: dict[str, Callable[[np.ndarray, int], np.ndarray]] = {
-    "tradeoff": _two_objective_tradeoff,
-    "zdt1": _zdt1_vectorized,
-    "zdt2": _zdt2_vectorized,
-    "dtlz2": _dtlz2_vectorized,
-}
 
 OBJECTIVE_DIRECTIONS = ("maximize", "minimize")
 
@@ -229,17 +125,8 @@ DEPRECATED_DYNAMIC_PARAM_KEYS = {
 class TaskService:
     """Collect, validate and translate GUI task data.
 
-    Design notes
-    ------------
-    1. GUI task -> TaskConfig should support both offline test functions and
-       future online EPICS tasks.
-    2. GOTAcc runner currently validates optimizer/backend consistency from
-       ``backend.kwargs['combine_mode']`` before backend construction. However,
-       the current offline backend builder only consumes ``func`` / ``callable_path``
-       and ``x0``. To bridge that inconsistency cleanly, this service provides:
-
-       - build_task_config(...): full config for validation / optimizer logic
-       - make_backend_build_ready_config(...): sanitized copy for build_backend()
+    build_task_config retains validation and display metadata. Use
+    make_backend_build_ready_config for the copy passed to build_backend.
     """
 
     # ------------------------------------------------------------------
@@ -345,29 +232,6 @@ class TaskService:
         return found
 
     @staticmethod
-    def _coerce_torch_dtype(value: Any) -> Any:
-        if value in {None, "", "none", "null"}:
-            return None
-        if not isinstance(value, str):
-            return value
-        try:
-            import torch
-        except Exception:
-            return value
-
-        name = value.strip().lower().replace("torch.", "")
-        mapping = {
-            "float16": torch.float16,
-            "half": torch.float16,
-            "float32": torch.float32,
-            "float": torch.float32,
-            "float64": torch.float64,
-            "double": torch.float64,
-            "bfloat16": torch.bfloat16,
-        }
-        return mapping.get(name, value)
-
-    @staticmethod
     def _plain_data(value: Any) -> Any:
         if callable(value):
             module = getattr(value, "__module__", "")
@@ -388,8 +252,24 @@ class TaskService:
         return value
 
     @staticmethod
-    def _dump_serialized_payload(payload: Mapping[str, Any]) -> str:
-        plain = TaskService._plain_data(dict(payload))
+    def _config_payload(task_cfg) -> dict:
+        """Preserve benchmark identity and bound arguments without serializing a closure."""
+        payload = task_cfg.to_dict()
+        optimizer_kwargs = payload["optimizer"]["kwargs"]
+        if optimizer_kwargs.get("dtype") is not None:
+            optimizer_kwargs["dtype"] = str(optimizer_kwargs["dtype"])
+        kwargs = payload["backend"]["kwargs"]
+        func = kwargs.get("func")
+        if isinstance(func, partial) and func.func is evaluate_benchmark:
+            del kwargs["func"]
+            kwargs["callable_path"] = f"{evaluate_benchmark.__module__}:{evaluate_benchmark.__name__}"
+            kwargs["callable_kwargs"] = func.keywords
+        return TaskService._plain_data(payload)
+
+    @staticmethod
+    def _serialize_task_config(task_cfg) -> str:
+        ready = TaskService.make_backend_build_ready_config(task_cfg)
+        plain = TaskService._config_payload(ready)
         try:
             import yaml
         except ImportError:
@@ -487,32 +367,6 @@ class TaskService:
             for row in objectives
         ]
         return np.asarray(multipliers, dtype=float)
-
-    @staticmethod
-    def _apply_direction_multipliers(value: Any, multipliers: np.ndarray) -> Any:
-        arr = np.asarray(value, dtype=float)
-        multipliers = np.asarray(multipliers, dtype=float).reshape(-1)
-        if multipliers.size == 0:
-            multipliers = np.asarray([1.0], dtype=float)
-
-        if arr.ndim == 0:
-            return float(arr) * float(multipliers[0])
-        if arr.ndim == 1:
-            if arr.shape[0] == multipliers.size:
-                return arr * multipliers
-            return arr * float(multipliers[0])
-        if arr.ndim == 2:
-            if arr.shape[1] == multipliers.size:
-                return arr * multipliers.reshape(1, -1)
-            return arr * float(multipliers[0])
-        return arr
-
-    @staticmethod
-    def _wrap_objective_with_directions(func: Callable[[np.ndarray], Any], multipliers: np.ndarray) -> Callable[[np.ndarray], Any]:
-        def wrapped(X: np.ndarray) -> Any:
-            return TaskService._apply_direction_multipliers(func(X), multipliers)
-
-        return wrapped
 
     @staticmethod
     def _optimizer_name_from_gui(name: str) -> str:
@@ -630,7 +484,7 @@ class TaskService:
         if "gp_restarts" in dyn:
             kwargs["gp_restarts"] = int(dyn["gp_restarts"])
         if "dtype" in dyn:
-            dtype_value = TaskService._coerce_torch_dtype(dyn["dtype"])
+            dtype_value = coerce_torch_dtype(dyn["dtype"])
             if dtype_value is not None:
                 kwargs["dtype"] = dtype_value
         if "acq" in dyn:
@@ -860,6 +714,9 @@ class TaskService:
                 "write_links": TaskService.table_to_records(machine_ui.tableWidget_writeLinks),
             },
         }
+        movement = getattr(machine_ui, "movement_policy", None)
+        if movement is not None:
+            task["machine"]["movement_policy"] = copy.deepcopy(movement)
         return task
 
     @staticmethod
@@ -1096,6 +953,51 @@ class TaskService:
         if policy_name == "delta_link" and not delta_links:
             raise ValueError("delta_link requires at least one enabled write link.")
         return {"links": delta_links} if policy_name == "delta_link" else {"pvlinks": pvlinks}
+
+    @staticmethod
+    def movement_channels(task):
+        """Return the actual write order, including followers excluded from optimization."""
+        variables = TaskService.optimizer_variables(task)
+        if task.get("mode") == "Offline":
+            names = [str(row.get("Name", "")).strip() or f"x{i}" for i, row in enumerate(variables)]
+            return names, [""] * len(names), {}
+        pvs = TaskService._resolve_online_knob_pvs(task, variables)
+        reads = TaskService._resolve_online_knob_readback_pvs(task, variables)
+        machine = task.get("machine", {})
+        policy = str(machine.get("write_policy", "none")).strip().lower()
+        equal = {}
+        if policy in {"equal", "delta_link"}:
+            links = TaskService._build_write_policy_kwargs(
+                task, [str(row["Name"]).strip() for row in variables]
+            )
+            for link in links.get("links", []):
+                pvs.append(link["target_pv"])
+                reads.append(link["target_readback_pv"])
+            for _, target in links.get("pvlinks", []):
+                channel = next((row for row in machine.get("write_links", [])
+                                if str(row.get("Target PV", "")).strip() == target
+                                and (not row.get("Enabled") or TaskService._is_enabled(row["Enabled"]))), {})
+                equal[target] = str(channel.get("Target Readback", "")).strip()
+                pvs.append(target)
+                reads.append(equal[target])
+        return pvs, reads, equal
+
+    @staticmethod
+    def movement_config(task):
+        machine = task["machine"]
+        config = copy.deepcopy(machine["movement_policy"])
+        pvs, reads, _ = TaskService.movement_channels(task)
+        optimizer = TaskService._optimizer_name_from_gui(task["algorithm"])
+        if task.get("mode") == "Offline":
+            check_batch_support(optimizer, config)
+            build_movement_policy(pvs, config)
+        else:
+            online_policy(
+                optimizer, config, write_policy=machine.get("write_policy"),
+                setpoints=pvs, readbacks=reads, knob_count=len(TaskService.optimizer_variables(task)),
+                readback_check=machine.get("readback_check", False), readback_tol=machine.get("readback_tol"),
+            )
+        return config
 
     @staticmethod
     def _build_objective_policy_specs(task: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1576,6 +1478,11 @@ class TaskService:
                     errors.append(str(exc))
 
             machine = task.get("machine", {}) or {}
+            if machine.get("movement_policy") is not None:
+                try:
+                    TaskService.movement_config(task)
+                except (ValueError, TypeError, KeyError) as exc:
+                    errors.append(f"Movement policy: {exc}")
             if "policy_bindings" in machine:
                 errors.extend(
                     issue["message"]
@@ -1656,6 +1563,11 @@ class TaskService:
                         f"{test_function.upper()} requires every variable to use bounds [0, 1]."
                     )
 
+        if mode == "Offline" and (task.get("machine") or {}).get("movement_policy") is not None:
+            try:
+                TaskService.movement_config(task)
+            except (ValueError, TypeError, KeyError) as exc:
+                errors.append(f"Movement policy: {exc}")
         return len(errors) == 0, errors
 
     @staticmethod
@@ -1665,7 +1577,7 @@ class TaskService:
         except Exception as exc:
             raw = json.dumps(task, indent=2, ensure_ascii=False)
             return f"# TaskConfig build error\n# {exc}\n\n{raw}"
-        return TaskService._dump_serialized_payload(task_cfg.to_dict())
+        return TaskService._serialize_task_config(task_cfg)
 
     @staticmethod
     def export_task_json(task: Dict[str, Any], filepath: str | Path) -> None:
@@ -1680,7 +1592,7 @@ class TaskService:
         TaskService.ensure_runtime_directories(task_cfg)
         path = Path(filepath)
         path.parent.mkdir(parents=True, exist_ok=True)
-        serialized = TaskService._dump_serialized_payload(task_cfg.to_dict())
+        serialized = TaskService._serialize_task_config(task_cfg)
         with open(path, "w", encoding="utf-8") as f:
             f.write(serialized)
 
@@ -1720,7 +1632,7 @@ class TaskService:
         TaskService.ensure_runtime_directories(task_cfg)
         config_path = run_dir / "task_config.yaml"
         config_path.write_text(
-            TaskService._dump_serialized_payload(task_cfg.to_dict()),
+            TaskService._serialize_task_config(task_cfg),
             encoding="utf-8",
         )
 
@@ -1801,23 +1713,13 @@ class TaskService:
             func_name = str(task.get("test_function", "")).strip().lower() or "tradeoff"
             if func_name not in MULTI_OBJECTIVE_FUNCTIONS:
                 raise ValueError(f"Unknown offline multi-objective test function: {func_name!r}.")
-            benchmark = MULTI_OBJECTIVE_FUNCTIONS[func_name]
-
-            def selected_benchmark(X, _benchmark=benchmark, _n_objectives=n_objectives):
-                return _benchmark(X, _n_objectives)
-
-            func = TaskService._wrap_objective_with_directions(
-                selected_benchmark,
-                direction_multipliers,
-            )
         else:
             func_name = TaskService._guess_offline_test_function(task)
-            func = TaskService._wrap_objective_with_directions(
-                SINGLE_OBJECTIVE_FUNCTIONS[func_name],
-                direction_multipliers[:1],
-            )
+            direction_multipliers = direction_multipliers[:1]
             n_objectives = 1
 
+        func = partial(evaluate_benchmark, name=func_name, n_objectives=n_objectives,
+                       multipliers=direction_multipliers.tolist())
         combine_mode = TaskService._infer_combine_mode(task, algorithm, n_objectives)
         kwargs = {
             "func": func,
@@ -2037,6 +1939,10 @@ class TaskService:
         workdir = Path(task.get("workdir", Path.cwd()))
         is_run_archive = bool(task.get("run_archive_dir"))
         save_dir = workdir if is_run_archive else workdir / "save"
+        if (task.get("machine") or {}).get("movement_policy") is not None:
+            backend_kwargs["movement_policy"] = TaskService.movement_config(task)
+            filename = "movement.jsonl" if is_run_archive else f"{task.get('task_name', 'task')}.movement.jsonl"
+            backend_kwargs["movement_log"] = str(save_dir / filename)
 
         runtime = RuntimeConfig(
             save_history=True,
@@ -2081,7 +1987,7 @@ class TaskService:
         for key in ("project_workdir", "run_archive_dir", "run_id"):
             task_copy.pop(key, None)
         task_cfg = TaskService.build_task_config(task_copy)
-        plain = TaskService._plain_data(task_cfg.to_dict())
+        plain = TaskService._config_payload(task_cfg)
         if not isinstance(plain, dict):  # pragma: no cover - TaskConfig always serializes to dict
             raise TypeError("Normalized task identity must be a dictionary.")
         variables = TaskService.optimizer_variables(task_copy)
@@ -2108,20 +2014,14 @@ class TaskService:
     def make_backend_build_ready_config(task_cfg):
         """Return a sanitized copy that can be passed to build_backend().
 
-        Why this helper exists
-        ----------------------
-        GOTAcc currently validates optimizer/backend consistency using
-        ``backend.kwargs['combine_mode']`` before backend construction, while the
-        current offline backend builder rejects any kwargs other than
-        ``func``/``callable_path`` and ``x0``/``initial_point``. This helper keeps
-        validation happy on the original config, then strips GUI/helper-only
-        fields on a copy before strict backend creation.
+        Offline movement policies use the ordered variable names to match
+        per-axis settings and label trajectory logs.
         """
         cfg = copy.deepcopy(task_cfg)
         kwargs = dict(cfg.backend.kwargs)
         if str(cfg.backend.type).lower() == "offline":
-            kwargs.pop("combine_mode", None)
-            kwargs.pop("variable_names", None)
+            if kwargs.get("movement_policy") is None:
+                kwargs.pop("variable_names", None)
             kwargs.pop("objective_names", None)
         elif str(cfg.backend.type).lower() == "epics":
             # Variable names are GUI-only. Objective/constraint names are consumed

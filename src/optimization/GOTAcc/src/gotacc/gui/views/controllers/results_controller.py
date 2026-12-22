@@ -1534,6 +1534,8 @@ class ResultsController:
             "best_changed": payload.get("best_changed", False),
             "hypervolume_updates": payload.get("hypervolume_updates", []),
         }
+        if "movement" in payload:
+            record["movement"] = payload["movement"]
         with path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(record, ensure_ascii=False) + "\n")
 
