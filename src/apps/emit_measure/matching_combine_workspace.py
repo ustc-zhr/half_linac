@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QHeaderView,
+from PyQt5.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFrame, QGridLayout, QHeaderView,
     QHBoxLayout, QLabel, QLayout, QMenu, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget)
 
@@ -42,6 +42,25 @@ class CombineWorkspace(QScrollArea):
         header.addWidget(self.next)
         layout.addLayout(header)
         layout.addWidget(self.round_label)
+        target = QGridLayout()
+        target.setVerticalSpacing(2)
+        self.target_label = QLabel("Target Twiss")
+        self.target_label.setWordWrap(True)
+        target.addWidget(self.target_label, 0, 0, 2, 1)
+        self.target_values = {}
+        for row, plane in enumerate("xy"):
+            for column, key in enumerate(("beta", "alpha"), 1):
+                label = QLabel()
+                self.target_values[plane, key] = label
+                target.addWidget(label, row, column)
+        self.edit_target = QPushButton("Edit…")
+        self.edit_target.setToolTip("Edit the matching target in Measurement.")
+        self.edit_target.clicked.connect(workspace.open_target_settings)
+        target.addWidget(self.edit_target, 0, 3, 2, 1)
+        target.setColumnStretch(0, 4)
+        target.setColumnStretch(1, 3)
+        target.setColumnStretch(2, 2)
+        layout.addLayout(target)
         working = QHBoxLayout()
         self.working_label = QLabel()
         self.working_label.setWordWrap(True)
@@ -95,6 +114,7 @@ class CombineWorkspace(QScrollArea):
             row.addWidget(extra)
             self.supplement[p] = extra
         card = workspace._card(layout, "Optics & K1 [m⁻²]")
+        card.setSpacing(6)
         self.path_options = QWidget()
         options = QVBoxLayout(self.path_options)
         options.setContentsMargins(0, 0, 0, 0)
@@ -114,14 +134,18 @@ class CombineWorkspace(QScrollArea):
         row.addWidget(self.output, 1)
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["Quad", "A · K1", "B · K1", "Status", "Role", "Match · K1"])
+        self.table.setWordWrap(False)
+        self.table.horizontalHeader().setMinimumSectionSize(42)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.horizontalHeader().moveSection(5, 3)
         for col in (0, 3, 4):
             self.table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeToContents)
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setMinimumSectionSize(23)
-        self.table.verticalHeader().setDefaultSectionSize(25)
-        self.table.setStyleSheet("QTableWidget { font-size: 13px; }")
+        self.table.verticalHeader().setDefaultSectionSize(23)
+        self.table.horizontalHeader().setFixedHeight(24)
+        self.table.setStyleSheet("QTableWidget { font-size: 12px; } QTableWidget::item { padding: 1px 2px; } "
+                                 "QHeaderView::section { padding: 1px 2px; }")
         self.table.setMinimumHeight(112)
         self.table.setMaximumHeight(180)
         card.addWidget(self.table)
@@ -294,6 +318,16 @@ class CombineWorkspace(QScrollArea):
         point["k1"] = values
         return point
 
+    def update_target(self, values):
+        w = self.workspace
+        self.target_label.setText(f"Target Twiss · {w.target_mode.currentText()}\n"
+                                  f"{w.target.currentText()} {w.target_edge.currentText()}")
+        for (plane, key), label in self.target_values.items():
+            value = values[plane, key]
+            text = "—" if value is None else f"{value:.7g}" + (" m" if key == "beta" else "")
+            label.setText(f"{plane.upper()}   β {text}" if key == "beta" else f"α {text}")
+            label.setToolTip("Target unavailable or invalid" if value is None else str(value))
+
     def update_working(self):
         if not self.round:
             return
@@ -302,7 +336,9 @@ class CombineWorkspace(QScrollArea):
         label = {"applied": f"Round {point.get('round')} execution", "captured": "Captured",
                  "manual": "Manual edits", "snapshot": "Current snapshot", "readback": "Preflight readbacks",
                  "scan_a": "A pre-scan fallback" if not self.workspace.previous else "No verified execution"}[point["source"]]
-        self.working_label.setText("Working point · " + label)
+        qt02 = values.get(dual.SOURCE.element)
+        strength = "—" if qt02 is None else f"{qt02:.8g} m⁻²"
+        self.working_label.setText(f"Working point · {label}\nQT02 K1   {strength}")
         self.working_label.setToolTip("\n".join(f"{q}   {v}" for q, v in values.items()))
         if self.result:
             scan = self.result.overrides["QT02"]["K1"]
@@ -562,8 +598,11 @@ class CombineWorkspace(QScrollArea):
             self.row_status(row)
         self.table.blockSignals(False)
         self.update_working()
-        self.table.setMaximumHeight(222 if self.round else 180)
-        self.table.setMinimumHeight(216 if self.round and names else 112)
+        if self.round and names:
+            self.table.setFixedHeight(self.table.verticalHeader().length() + self.table.horizontalHeader().height() + 4)
+        else:
+            self.table.setMinimumHeight(112)
+            self.table.setMaximumHeight(180)
 
     def row_status(self, row):
         cells = [self.table.item(row, col) for col in (1, 2)]

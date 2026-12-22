@@ -34,7 +34,9 @@ B · 备选光学     QT02 入口 Y 实测                         │
 
 在 **Measurement** 选择包含 QL27、QT01～QT06 和 PRF09 的完整线路。首次操作选择 **New match**，进入 **Combine X/Y**，勾选 **Dual-state · QT02 / PRF09**。确认页面显示 **QT01 → QT06 exit** 和 **Output · A**。首轮默认采用 **Design** 目标。
 
-开启双状态后，在右侧结果页核对 **QT06 exit** 的目标 β、α。需要指定现场目标时，点击 **Target settings…**，选择 **Custom** 并填写双平面参数，再回到 **Combine X/Y**。复测对比中的 **Reconstructed** 是按匹配工作点推算的 QT06 出口结果。详见[确认目标 Twiss](../emittance_twiss_matching.md#确认目标-twiss)。
+在 **Combine X/Y** 顶部的 **Target Twiss** 核对目标位置、Design / Custom 模式和两平面的 β、α。点击 **Edit…** 可跳到 **Measurement → Matching target**，选择 **Custom** 并填写参数。回到 **Combine X/Y** 即可看到新目标。左侧显示下一次计算使用的设置，右侧 **Previous result** 保留上一轮的目标。双状态匹配要求目标位置为 **QT06 exit**。
+
+双状态下，**Working point** 显示匹配起点的来源和 QT02 K₁，与表格 **Match · K1** 一致。显示 **—** 时还没有有效值。复测对比中的 **Reconstructed** 是按复测基准推算的 QT06 出口结果。详见[确认目标 Twiss](../emittance_twiss_matching.md#确认目标-twiss)。
 
 **先开启模式，再启动扫描。** 两侧都采集 QL27 至 PRF09 的 K₁。A 还会尝试记录 QT05、QT06，缺值时可稍后补齐。勾选本身不会启动扫描或切换磁铁。
 

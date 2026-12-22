@@ -678,11 +678,6 @@ class MatchingWorkspace(QWidget):
         self.measurement_scroll.ensureWidgetVisible(self.target_mode, 0, 90)
 
     def preview_target(self):
-        # Never relabel an existing prediction with a newly edited target.
-        if self.result:
-            return
-        self.target_heading.setText(
-            f"Target Twiss · {self.target.currentText()} {self.target_edge.currentText()} · {self.line.currentText()}")
         values = {}
         for field, edit in self.target_edits.items():
             try:
@@ -690,6 +685,12 @@ class MatchingWorkspace(QWidget):
                 values[field] = value if math.isfinite(value) and (field[1] != "beta" or value > 0) else None
             except ValueError:
                 values[field] = None
+        # Combine shows the pending settings even while the previous result is displayed.
+        self.combine.update_target(values)
+        if self.result:
+            return
+        self.target_heading.setText(
+            f"Target Twiss · {self.target.currentText()} {self.target_edge.currentText()} · {self.line.currentText()}")
         self.target_table.preview(self.target_mode.currentText(), values)
 
     def set_result_heading(self):
