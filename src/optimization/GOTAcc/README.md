@@ -272,6 +272,12 @@ link.
 The saved baseline state is rule-specific: post-run and archived-result writes
 are rejected when it is missing or does not match the current link rules.
 
+In Machine Setup -> PV Mapping, use `Load Library…` to open a JSON or YAML file.
+The button changes to `Change Library…` so you can switch files at any time.
+Switching libraries keeps the current mapping until you confirm `Select PVs`
+with `OK`. The selector preselects only exact PV names in the same role.
+Check all three tabs before confirming, since an empty tab clears that role.
+
 Machine Setup -> PV Mapping is the primary assignment point for objective and
 constraint policies. The page uses a compact machine-signal list with a selected
 signal detail panel. Role, name, PV, readback, group, and note are read-only

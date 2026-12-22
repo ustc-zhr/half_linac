@@ -507,7 +507,7 @@ class PVMappingSelectorDialog(QDialog):
             values = [entry.name, entry.pv_name, entry.readback, entry.group, entry.note]
             for col, value in enumerate(values):
                 table.setItem(row, col, QTableWidgetItem(str(value)))
-            if self._entry_matches_current(entry, current_keys):
+            if entry.pv_name in current_keys:
                 table.setRangeSelected(
                     QTableWidgetSelectionRange(row, 0, row, table.columnCount() - 1),
                     True,
@@ -572,13 +572,6 @@ class PVMappingSelectorDialog(QDialog):
             QItemSelectionModel.Toggle | QItemSelectionModel.Rows,
         )
         self._update_status(role)
-
-    @staticmethod
-    def _entry_matches_current(entry: PVLibraryItem, current_keys: set[str]) -> bool:
-        return (
-            str(entry.name).strip().lower() in current_keys
-            or str(entry.pv_name).strip().lower() in current_keys
-        )
 
     def selected_entries(self, role: str) -> list[PVLibraryItem]:
         table = self._tables.get(role)

@@ -154,7 +154,10 @@ class MachineController:
         ui.horizontalLayout_pvLibraryControls.insertWidget(0, select_button)
         ui.pushButton_selectPvs = select_button
 
-        ui.pushButton_loadPvLibrary.setVisible(False)
+        ui.pushButton_loadPvLibrary.setText("Load Library…")
+        ui.pushButton_loadPvLibrary.setToolTip(
+            "Open a JSON or YAML PV library. Use Select PVs to update the mapping."
+        )
         ui.pushButton_applySelectedPvLibrary.setText("Sync To Task")
         ui.pushButton_applySelectedPvLibrary.setToolTip(
             "Merge PV Mapping into Task Builder by role and name. Existing task parameters are preserved."
@@ -194,6 +197,7 @@ class MachineController:
         ui.frame_pvPresetLibrary.setMaximumHeight(40)
         for button in (
             ui.pushButton_selectPvs,
+            ui.pushButton_loadPvLibrary,
             ui.pushButton_applySelectedPvLibrary,
             ui.pushButton_undoMappingSync,
             ui.pushButton_reviewMappingIssues,
@@ -987,6 +991,7 @@ class MachineController:
             return False
 
         self._loaded_pv_library = document
+        self.window.machine_ui.pushButton_loadPvLibrary.setText("Change Library…")
         self.refresh_selected_library_tables()
         self.view.log_console(f"Loaded machine PV library from {path}.")
         self.view.append_overview_activity("Machine", status=f"Loaded PV library {Path(path).name}.")
@@ -1037,10 +1042,10 @@ class MachineController:
             role = self._normalize_mapping_role(self._mapping_row_value(row, "Role"))
             if role not in keys:
                 continue
-            for field in ("Name", "PV Name"):
-                value = self._mapping_row_value(row, field).lower()
-                if value:
-                    keys[role].add(value)
+            # Different libraries can reuse a display name for unrelated channels.
+            pv_name = self._mapping_row_value(row, "PV Name")
+            if pv_name:
+                keys[role].add(pv_name)
         return keys
 
     def _open_library_dialog(

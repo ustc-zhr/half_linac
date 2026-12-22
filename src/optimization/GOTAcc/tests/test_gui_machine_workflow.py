@@ -8,12 +8,12 @@ import pytest
 
 pytest.importorskip("PyQt5")
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QApplication, QDialog, QMessageBox
+from PyQt5.QtCore import QEvent, Qt
+from PyQt5.QtWidgets import QApplication, QDialog, QFileDialog, QMessageBox
 
 from gotacc.gui.services.task_service import TaskService
 from gotacc.gui.views.main_window import MainWindow
-from gotacc.gui.views.tool_dialogs import BoundsToolsDialog
+from gotacc.gui.views.tool_dialogs import BoundsToolsDialog, PVMappingSelectorDialog
 from gotacc.interfaces.policies import POLICY_REGISTRY
 
 
@@ -86,6 +86,8 @@ def window(monkeypatch):
     instance = MainWindow()
     yield instance
     instance.close()
+    instance.deleteLater()
+    app.sendPostedEvents(instance, QEvent.DeferredDelete)
     app.processEvents()
 
 
@@ -369,6 +371,54 @@ def test_movement_editor_revert_invalid_and_block_unapplied_exports(tmp_path, wi
     editor.mode.setCurrentText("Off")
     editor.save_button.click()
     assert "movement_policy" not in window.view_adapter.current_task()["machine"]
+
+
+def test_switch_pv_library_preserves_mapping_until_selection_confirmed(tmp_path, window, monkeypatch):
+    window.task_builder_controller.create_new_online_task()
+    ui = window.machine_ui
+    first = tmp_path / "first.json"
+    second = tmp_path / "second.json"
+    first.write_text('{"knobs": [{"name": "Q1", "pv_name": "A:Q1"}]}')
+    second.write_text('{"knobs": [{"name": "Q1", "pv_name": "B:Q1"}]}')
+    paths = iter([str(first), "", str(tmp_path / "missing.json"), str(second)])
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_: (next(paths), ""))
+    errors = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args: errors.append(args[-1]))
+    selections = []
+    answers = iter([QDialog.Accepted, QDialog.Rejected, QDialog.Accepted, QDialog.Rejected])
+
+    def handle_selector(dialog):
+        selections.append([entry.pv_name for entry in dialog.selected_entries("knob")])
+        answer = next(answers)
+        if answer == QDialog.Accepted:
+            dialog._tables["knob"].selectRow(0)
+        return answer
+
+    monkeypatch.setattr(PVMappingSelectorDialog, "exec_", handle_selector)
+    ui.pushButton_selectPvs.click()
+    original = TaskService.table_to_records(ui.tableWidget_mapping)
+    assert original[0]["PV Name"] == "A:Q1"
+    assert not ui.pushButton_loadPvLibrary.isHidden()
+    assert ui.pushButton_loadPvLibrary.text() == "Change Library…"
+
+    ui.pushButton_loadPvLibrary.click()  # Cancel the file chooser.
+    assert not errors
+    assert first.name in ui.label_pvLibrarySummary.toolTip()
+    ui.pushButton_loadPvLibrary.click()  # Failed load.
+    assert len(errors) == 1
+    assert first.name in ui.label_pvLibrarySummary.toolTip()
+    ui.pushButton_loadPvLibrary.click()
+    assert second.name in ui.label_pvLibrarySummary.toolTip()
+    assert TaskService.table_to_records(ui.tableWidget_mapping) == original
+
+    ui.pushButton_selectPvs.click()
+    assert selections[-1] == []  # Same display name, different PV.
+    assert TaskService.table_to_records(ui.tableWidget_mapping) == original
+    ui.pushButton_selectPvs.click()
+    assert TaskService.table_to_records(ui.tableWidget_mapping)[0]["PV Name"] == "B:Q1"
+    assert window.task_ui.tableWidget_variables.rowCount() == 0
+    ui.pushButton_selectPvs.click()
+    assert selections[-1] == ["B:Q1"]
 
 
 def test_mapping_master_detail_displays_library_signal_as_read_only(tmp_path, window):

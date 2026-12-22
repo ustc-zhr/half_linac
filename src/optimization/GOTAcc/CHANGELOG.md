@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.1 - 2026-12-22
+
+- Restored PV library switching in Studio's PV Mapping tab. Changing files
+  keeps the current mapping until you confirm the new selection. Only exact
+  PV names in the same role are preselected across libraries.
+
 ## 1.5.0 - 2026-12-22
 
 - Centralized movement compatibility checks and enabled online Distance
