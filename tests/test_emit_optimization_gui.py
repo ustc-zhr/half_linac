@@ -13,7 +13,7 @@ os.environ.setdefault('MPLCONFIGDIR', '/tmp/emit-optimization-test-mpl')
 from repo_bootstrap import ensure_repo_import_path
 ensure_repo_import_path(__file__)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/apps/emit_measure'))
-from PyQt5.QtGui import QFont, QFontMetrics, QWheelEvent
+from PyQt5.QtGui import QFont, QFontMetrics, QPalette, QWheelEvent
 from PyQt5.QtCore import QPoint, QPointF, Qt, QThread, pyqtSignal, QTimer
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QLabel, QPushButton, QTableWidget, QTableWidgetItem
@@ -23,7 +23,7 @@ from half_linac.src.apps.emit_measure.optimization_gui import (
     OptimizationDialog, OptimizationWorker, OptimizationRunReviewDialog,
 )
 from half_linac.src.apps.emit_measure.optimization import ChargeConstraint, OptimizationConfig, OptimizationSession
-from half_linac.src.shared.machine_profile import load_app_context
+from half_linac.src.shared.machine_profile import RuntimeContextWidget, load_app_context
 from test_emit_optimization import Device, charged_result, result, single_config
 
 
@@ -98,6 +98,22 @@ class DialogTests(unittest.TestCase):
         self.dialog.close()
         self.assertEqual(self.host.comboBox_4.currentText(), selected)
         main.epics.caput.assert_not_called()
+
+    def test_runtime_labels_match_measurement_header_in_both_themes(self):
+        d = self.dialog
+        d.resize(800, 720)
+        source = self.host.optimization_button.parentWidget().findChild(RuntimeContextWidget)
+        target = d.findChild(RuntimeContextWidget)
+        for _ in range(2):
+            self.app.processEvents()
+            for original, label in ((source.machine_label, target.machine_label),
+                                    (source.backend_label, target.backend_label)):
+                self.assertEqual(label.text(), original.text())
+                self.assertEqual(label.toolTip(), original.toolTip())
+                self.assertEqual(label.palette().color(QPalette.WindowText),
+                                 original.palette().color(QPalette.WindowText))
+                self.assertGreaterEqual(label.width(), label.sizeHint().width())
+            d.theme_button.click()
 
     def test_default_size_and_compact_command_buttons(self):
         d = self.dialog
@@ -267,6 +283,8 @@ class DialogTests(unittest.TestCase):
         self.dialog = OptimizationDialog(self.host)
         self.dialog.show()
         self.app.processEvents()
+        runtime = self.dialog.findChild(RuntimeContextWidget)
+        self.assertEqual(runtime.backend_label.text(), 'Backend: Real Machine')
         self.assertEqual(len(self.dialog.selected_names()), 1)
         self.assertNotIn('QL09', self.dialog.variable_rows)
         table = self.dialog.variables

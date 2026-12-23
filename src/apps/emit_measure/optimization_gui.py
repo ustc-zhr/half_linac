@@ -19,7 +19,7 @@ from matplotlib.figure import Figure
 from matplotlib.backends.backend_qt5agg import FigureCanvasQTAgg
 
 from half_linac.src.shared.machine_profile import (
-    LimitRange, load_app_context, resolve_channel, resolve_app_runtime_paths,
+    LimitRange, RuntimeContextWidget, load_app_context, resolve_channel, resolve_app_runtime_paths,
     resolve_ct_monitor_workflow,
 )
 from .run_archives import CONVENTIONAL, history_dir, new_run
@@ -536,37 +536,45 @@ class OptimizationDialog(QDialog):
 
         header = QFrame(self)
         header.setObjectName('summaryPanel')
-        header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(14, 9, 12, 9)
-        identity = QVBoxLayout()
-        identity.setSpacing(2)
+        header_layout = QVBoxLayout(header)
+        header_layout.setContentsMargins(12, 8, 12, 8)
+        header_layout.setSpacing(4)
+        identity = QHBoxLayout()
+        identity.setSpacing(12)
         title = QLabel('Emittance Optimization', header)
         title.setObjectName('optTitle')
-        identity.addWidget(title)
+        identity.addWidget(title, 1)
+        machine = host.machine_profile.machine
+        identity.addWidget(RuntimeContextWidget(
+            machine_id=machine.id,
+            machine_display_name=machine.display_name,
+            control_backend=host.machine_type,
+            parent=header,
+        ))
+        self.theme_button = QToolButton(header)
+        self.theme_button.setObjectName('themeToggleButton')
+        self.theme_button.setFixedSize(host.theme_toggle_button.size())
+        self.theme_button.clicked.connect(host._toggle_theme)
+        identity.addWidget(self.theme_button)
+        header_layout.addLayout(identity)
+
+        controls = QHBoxLayout()
         self.context_label = QLabel(header)
         self.context_label.setProperty('role', 'caption')
         self.context_label.setWordWrap(True)
-        identity.addWidget(self.context_label)
-        header_layout.addLayout(identity, 1)
+        controls.addWidget(self.context_label, 1)
         self.energy = QLabel(header)
         self.energy.setToolTip('Energy from the main measurement window.')
-        header_layout.addWidget(self.energy)
-        header_layout.addWidget(QLabel('MeV', header))
-        header_layout.addSpacing(10)
-        backend = QLabel(f'HALF  ·  {host.machine_type.upper()}', header)
-        backend.setObjectName('optBackend')
-        header_layout.addWidget(backend)
-        header_layout.addSpacing(12)
+        controls.addWidget(self.energy)
+        controls.addWidget(QLabel('MeV', header))
+        controls.addSpacing(12)
         self.setup_button = QPushButton('Hide setup', header)
         self.setup_button.setCheckable(True)
         self.setup_button.setToolTip('Expand the results area or bring back the search controls.')
-        header_layout.addWidget(self.setup_button)
+        controls.addWidget(self.setup_button)
         self.open_run_button = QPushButton('Open Run…', header)
-        header_layout.addWidget(self.open_run_button)
-        self.theme_button = QToolButton(header)
-        self.theme_button.setObjectName('themeToggleButton')
-        self.theme_button.clicked.connect(host._toggle_theme)
-        header_layout.addWidget(self.theme_button)
+        controls.addWidget(self.open_run_button)
+        header_layout.addLayout(controls)
         outer_layout.addWidget(header)
         self.apply_theme()
 
@@ -1075,7 +1083,6 @@ class OptimizationDialog(QDialog):
         icons = (Path(__file__).resolve().parent / 'icons').as_posix()
         accent = palette['metric_active_fg']
         warning = palette['metric_warning_fg']
-        backend = warning if self.host.machine_type == 'real' else accent
         self.setStyleSheet(f"""
             QDialog#emitOptimization, QDialog#emitOptimization QDialog {{
                 background: {palette['window_bg']}; color: {palette['window_fg']};
@@ -1086,10 +1093,12 @@ class OptimizationDialog(QDialog):
             QDialog#emitOptimization QLabel[role="caption"] {{ color: {palette['muted_fg']}; }}
             QDialog#emitOptimization QLabel#optViolations {{ color: {warning}; font-weight: bold; }}
             QDialog#emitOptimization QLabel#optTitle {{ font-size: 21px; font-weight: bold; }}
-            QDialog#emitOptimization QLabel#optBackend, QDialog#emitOptimization QLabel#optStatus {{
-                border-left: 4px solid {backend}; padding-left: 9px; font-weight: 600;
+            QDialog#emitOptimization QWidget#runtimeContext QLabel[role="field"] {{
+                color: {palette['muted_fg']}; font-weight: 600;
             }}
-            QDialog#emitOptimization QLabel#optStatus {{ border-color: {palette['status_item_idle_bar']}; }}
+            QDialog#emitOptimization QLabel#optStatus {{
+                border-left: 4px solid {palette['status_item_idle_bar']}; padding-left: 9px; font-weight: 600;
+            }}
             QDialog#emitOptimization QLabel[role="metric"] {{
                 color: {palette['metric_idle_fg']}; font-size: 14px; font-weight: bold;
             }}
