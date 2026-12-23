@@ -321,6 +321,7 @@ class WidthMethodTests(unittest.TestCase):
         self.assertTrue(self.window.full_line_checkbox.isChecked())
         self.assertFalse(self.window.full_line_checkbox.isEnabled())
         with (patch.dict(os.environ, HALF_LINAC_MACHINE_ID='half', HALF_LINAC_CONTROL_BACKEND='real'),
+              patch.object(main.epics.ca, 'use_initial_context') as attach,
               patch.object(main.epics, 'caget_many') as batch,
               patch.object(main.epics, 'PV'),
               patch.object(main, 'require_workflow_write_allowed'),
@@ -352,8 +353,10 @@ class WidthMethodTests(unittest.TestCase):
             local_pvs = {f["source_pv"] for f in local["fields"]}
             self.assertEqual({f["element_id"] for f in local["fields"]}, {"QT02", "QT03", "QT04"})
             batch.assert_not_called()
+            attach.assert_not_called()
 
             def extra(pvs, **kwargs):
+                attach.assert_called_once_with()
                 self.assertFalse(local_pvs.intersection(pvs))
                 self.assertEqual(len(pvs), 60)
                 return [None] + [-.5812314] * (len(pvs)-1)

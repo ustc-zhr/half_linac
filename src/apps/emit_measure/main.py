@@ -241,6 +241,12 @@ def _read_flag_image_fit(*args, **kwargs):
     return read_flag_image_fit(*args, get=epics.caget, **kwargs)
 
 
+def _read_full_line_k1(pvs, *, connection_timeout, timeout):
+    # Each scan starts a new QThread. Attach before caget_many caches its first channel.
+    epics.ca.use_initial_context()
+    return epics.caget_many(pvs, connection_timeout=connection_timeout, timeout=timeout)
+
+
 def _read_optional_scalar_pv(pv_name, *, use_monitor=True):
     if not pv_name:
         return None
@@ -7484,7 +7490,7 @@ class scanThread(QThread):
                 if self.capture_line:
                     snapshot = twiss_snapshot.capture_baseline(
                         self.app_context, self.model_snapshot_metadata, (self.quad_name, self.flag_name),
-                        self.capture_line, read_many=epics.caget_many)
+                        self.capture_line, read_many=_read_full_line_k1)
                     self.scan_metadata["full_line_snapshot"] = snapshot
                     self.trigger.emit({"full_line_snapshot": snapshot})
                     if not self.is_running:
