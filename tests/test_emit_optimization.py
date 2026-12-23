@@ -2,6 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+import json
 import unittest
 from unittest.mock import patch
 
@@ -94,6 +95,59 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(scores[0], 2)
         self.assertLess(scores[1], 1)
         self.assertEqual(s.best['currents']['SS01'], 4)
+
+    def test_selected_override_is_explicit_archived_and_preserves_best(self):
+        self.config = single_config('SS01', 1, 9, 'x', 3, algorithm='bo',
+                                    charge_constraint=ChargeConstraint(retention=.95),
+                                    additional_charge_constraints=(ChargeConstraint('ICT02', minimum_nc=.7),))
+        def measure(*_):
+            low = self.device.value == 3
+            return charged_result((self.device.value - 3)**2 + 1, y=4 if low else 2,
+                                  charge=.8 if low else 1, additional_charge_summaries={
+                                      'ICT02': {'status': 'valid', 'value': .6 if low else 1}})
+
+        s = self.session(optimizer=lambda fn, *a, **kw: (fn(3), fn(4)), measure=measure)
+        self.assertEqual(s.run()['status'], 'complete')
+        with self.assertRaisesRegex(ValueError, 'Acknowledge'):
+            s.manual_move(selected_index=2)
+        self.assertEqual(self.device.value, 5)
+        s.manual_move(selected_index=2, acknowledge_limits=True)
+        self.assertEqual(self.device.value, 3)
+        payload = json.loads((s.run_dir / 'optimization.json').read_text())
+        action = payload['actions'][-1]
+        self.assertEqual(action['selected_index'], 2)
+        self.assertTrue(action['limits_acknowledged'])
+        self.assertEqual(action['constraint_failures'], ['other_plane_limit', 'charge_limit', 'charge_limit:ICT02'])
+        self.assertEqual(payload['status'], 'selected_applied')
+        self.assertFalse(payload['restored'])
+        self.assertTrue(s.confirmed)
+        s.manual_move(selected_index=1)
+        self.assertEqual(self.device.value, 5)
+        s.manual_move(best=True)
+        self.assertEqual(self.device.value, 4)
+        s.manual_move()
+        self.assertEqual(self.device.value, 5)
+        self.assertEqual(len(s.records), 4)
+
+    def test_selected_after_stop_requires_successful_restore_and_valid_scan(self):
+        def optimizer(fn, *_):
+            fn(8)
+            raise Stopped('Stop')
+
+        s = self.session(optimizer=optimizer, measure=lambda path, *_: (
+            result(-1) if path.name == 'measurement_003' else result(self.device.value)))
+        self.assertEqual(s.run()['status'], 'stopped')
+        self.assertFalse(s.confirmed)
+        for invalid in (0, 3, 5):
+            with self.assertRaises(ValueError):
+                s.manual_move(selected_index=invalid, acknowledge_limits=True)
+        s.manual_move(selected_index=4)
+        self.assertEqual(self.device.value, 8)
+        self.device.fail_restore = True
+        with self.assertRaises(RestoreFailure):
+            s.manual_move()
+        with self.assertRaises(ValueError):
+            s.manual_move(selected_index=4, acknowledge_limits=True)
 
     def test_disabled_other_plane_constraint_accepts_missing_measurement(self):
         self.config = single_config('SS01', 1, 9, 'x', None, settle_time=0)

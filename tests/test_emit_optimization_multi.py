@@ -71,6 +71,24 @@ class MultiTests(unittest.TestCase):
         self.assertTrue(all(v['restored'] for v in archive['device_restoration'].values()))
         self.assertNotIn('SM01', [name for name, _ in self.writes])
 
+    def test_selected_point_checks_all_supplies_and_rolls_back_partial_write(self):
+        s = self.session()
+        self.assertEqual(s.run()['status'], 'complete')
+        self.writes.clear()
+        self.get_error.add('SS01')
+        with self.assertRaisesRegex(RuntimeError, 'Cannot read'):
+            s.manual_move(selected_index=3)
+        self.assertEqual(self.writes, [])
+        self.get_error.clear()
+        self.fail_put = lambda name, value: name == 'SS01' and value == 3
+        with self.assertRaisesRegex(RuntimeError, 'write failed'):
+            s.manual_move(selected_index=3)
+        self.assertEqual(self.writes, [('SS02', 4.), ('SS01', 3.), ('SS02', 6.), ('SS01', 5.)])
+        self.assertTrue(s.summary['restored'])
+        self.assertFalse(s.selection_available)
+        self.assertFalse(s.confirmed)
+        self.assertEqual(s.summary['actions'][-1]['status'], 'failed')
+
     def test_later_write_failure_restores_every_selected_supply(self):
         self.fail_put = lambda name, value: name == 'SS01' and value == 3
         s = self.session()

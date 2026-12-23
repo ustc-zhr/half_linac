@@ -16,15 +16,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src/apps/emit_meas
 from PyQt5.QtGui import QFont, QFontMetrics, QWheelEvent
 from PyQt5.QtCore import QPoint, QPointF, Qt, QThread, pyqtSignal, QTimer
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QTableWidget, QTableWidgetItem
+from PyQt5.QtWidgets import QApplication, QLabel, QPushButton, QTableWidget, QTableWidgetItem
 from half_linac.src.apps.emit_measure import main
 from half_linac.src.apps.emit_measure.measurement_service import ScanChargeMonitor
 from half_linac.src.apps.emit_measure.optimization_gui import (
     OptimizationDialog, OptimizationWorker, OptimizationRunReviewDialog,
 )
-from half_linac.src.apps.emit_measure.optimization import OptimizationConfig, OptimizationSession
+from half_linac.src.apps.emit_measure.optimization import ChargeConstraint, OptimizationConfig, OptimizationSession
 from half_linac.src.shared.machine_profile import load_app_context
-from test_emit_optimization import Device, result, single_config
+from test_emit_optimization import Device, charged_result, result, single_config
 
 
 class FakeScan(QThread):
@@ -107,7 +107,7 @@ class DialogTests(unittest.TestCase):
         self.assertTrue(d.other_limit_enabled.isChecked())
         self.assertTrue(d.other_limit.isEnabled())
         for button in (d.read_button, d.start_button, d.stop_button, d.apply_button,
-                       d.restore_button, d.open_run_button):
+                       d.apply_selected_button, d.restore_button, d.open_run_button):
             self.assertTrue(28 <= button.height() <= 38)
             self.assertFalse(button.autoDefault())
         self.assertEqual(d.advanced_button.height(), 26)
@@ -127,6 +127,7 @@ class DialogTests(unittest.TestCase):
                     d.tabs.setCurrentIndex(index)
                     self.app.processEvents()
                     self.assertEqual((d.width(), d.height()), size)
+                    self.assertEqual(d.apply_selected_button.isVisible(), index == 0)
                     self.assertTrue(settings.isVisible())
                     self.assertTrue(d.scroll_content.isAncestorOf(settings))
                     self.assertLessEqual(d.scroll_content.width(), d.scroll_area.viewport().width())
@@ -147,7 +148,7 @@ class DialogTests(unittest.TestCase):
                     self.app.processEvents()
                     self.assertEqual(before, [rect(w) for w in (table, d.status, d.start_button)])
                     for button in (d.start_button, d.stop_button, d.pause_button,
-                                   d.apply_button, d.restore_button):
+                                   d.apply_button, d.apply_selected_button, d.restore_button):
                         if button.isVisible():
                             self.assertGreaterEqual(button.width(), button.sizeHint().width())
         d.tabs.setCurrentIndex(0)
@@ -715,6 +716,75 @@ class DialogTests(unittest.TestCase):
         self.assertIn('X', self.dialog.verification_value.text())
         self.assertTrue(session.summary['restored'])
         self.assertEqual(sentinel.read_text(), 'ordinary measurement')
+
+    def test_apply_selected_confirmation_and_override(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        d = self.dialog
+        device = Device()
+        config = single_config('SS01', 1, 9, 'x', 3, algorithm='bo',
+                               charge_constraint=ChargeConstraint(retention=.95))
+        def measure(*_):
+            return charged_result(device.value, 4, .8) if device.value == 3 else charged_result(device.value)
+
+        session = OptimizationSession(config, device, measure, Path(temp.name) / 'run',
+                                      optimizer=lambda fn, *a, **kw: (fn(3), fn(4)))
+        self.assertEqual(session.run()['status'], 'complete')
+        device.context = self.host.app_context
+        self.host.machine_type = 'real'
+        d.session = session
+        d.show_progress(dict(stage='complete', count=len(session.records), records=session.records))
+        d.update_buttons()
+        self.assertFalse(d.apply_selected_button.isEnabled())
+
+        def confirm(row, override=False, cancel=False):
+            d.table.selectRow(row)
+            self.assertTrue(d.apply_selected_button.isEnabled())
+            observed = {}
+            def respond():
+                box = self.app.activeModalWidget()
+                buttons = {b.text(): b for b in box.findChildren(QPushButton)}
+                observed['default'] = buttons['Cancel'].isDefault()
+                observed['title'] = box.windowTitle()
+                observed['warning'] = box.acknowledge is not None
+                if box.acknowledge is not None:
+                    observed['text'] = box.findChild(QLabel, 'optViolations').text()
+                    observed['disabled'] = not buttons['Apply Anyway'].isEnabled()
+                    box.acknowledge.click()
+                if cancel:
+                    QTest.keyClick(box, Qt.Key_Return)
+                else:
+                    buttons['Apply Anyway' if box.acknowledge is not None else 'Apply Selected'].click()
+                if box.isVisible():
+                    box.reject()
+            QTimer.singleShot(0, respond)
+            d.apply_selected_button.click()
+            self.assertTrue(observed['default'])
+            self.assertIn(f'Scan #{row + 1}', observed['title'])
+            self.assertEqual(observed['warning'], override)
+            if override:
+                self.assertTrue(observed['disabled'])
+                self.assertIn('εny    4 > 3', observed['text'])
+                self.assertIn('ICT01    0.8 < 0.95', observed['text'])
+            self.pump(lambda: not d.busy())
+
+        confirm(1, override=True, cancel=True)
+        self.assertNotIn('actions', session.summary)
+        d.theme_button.click()
+        confirm(1, override=True)
+        self.assertEqual(device.value, 3)
+        self.assertIn('Applied selected scan #2', d.status.text())
+        self.assertTrue(d.apply_button.isEnabled())
+        confirm(2)
+        self.assertEqual(device.value, 4)
+        self.assertIn('Applied selected scan #3', d.status.text())
+        d.restore_button.click()
+        self.pump(lambda: not d.busy())
+        self.assertEqual(device.value, 5)
+        d.other_limit.setText('9')
+        self.assertFalse(d.apply_selected_button.isEnabled())
+        self.assertTrue(d.restore_button.isEnabled())
+        main.epics.caput.assert_not_called()
 
     def test_settings_change_invalidates_apply_without_losing_initial(self):
         temp = TemporaryDirectory()

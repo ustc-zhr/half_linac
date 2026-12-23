@@ -43,9 +43,10 @@ class OptimizationWorker(QThread):
     progress = pyqtSignal(dict)
     failed = pyqtSignal(str)
 
-    def __init__(self, session, parent=None, *, action=None):
+    def __init__(self, session, parent=None, *, action=None, selected_index=None, acknowledge_limits=False):
         super().__init__(parent)
         self.session, self.action = session, action
+        self.selected_index, self.acknowledge_limits = selected_index, acknowledge_limits
         self.session.measure = self.measure
         self.session.progress = self.progress.emit
         self.paras = getattr(parent, "paras", None)
@@ -76,8 +77,13 @@ class OptimizationWorker(QThread):
         try:
             if self.action is None:
                 self.session.run()
-            else:
+            elif self.action == 'selected' and self.selected_index is not None:
+                self.session.manual_move(selected_index=self.selected_index,
+                                         acknowledge_limits=self.acknowledge_limits)
+            elif self.action in ('best', 'initial'):
                 self.session.manual_move(best=self.action == 'best')
+            else:
+                raise ValueError('Missing or invalid manual action.')
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -174,6 +180,8 @@ def _populate_record_table(table, records):
     for row, record in enumerate(records):
         for column, value in enumerate(_record_cells(record, charge_channels)):
             item = QTableWidgetItem(value)
+            if column == 0:
+                item.setData(Qt.UserRole, record.get('index'))
             if column == len(headers) - 1:
                 item.setToolTip(str(record.get('archive', '')))
             elif column == len(headers) - 2 and record.get('finished_at'):
@@ -447,6 +455,59 @@ class OptimizationRunReviewDialog(QDialog):
         if not record.get('finished_at'):
             return
         MeasurementDiagnosticsDialog(record, run_dir=self.run_dir, parent=self).exec_()
+
+
+class ApplySelectedDialog(QDialog):
+    def __init__(self, session, record, parent):
+        super().__init__(parent)
+        self.setWindowTitle(f"Apply Selected — Scan #{record['index']}")
+        layout = QVBoxLayout(self)
+        layout.setSpacing(12)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.addWidget(QLabel(f"Scan #{record['index']} · {record['stage']}", self))
+        currents = session.config.named(record['point'])
+        layout.addWidget(QLabel('Target currents\n' + '\n'.join(
+            f'{name}    {value:.10g} A' for name, value in currents.items()), self))
+        readings = [f'εn{plane}    {value:.6g} mm·mrad' for plane, value in record['values'].items()]
+        charges = _record_charges(record)
+        readings.extend(f'{_charge_label(name)}    {value:.6g} nC' for name, value in charges.items())
+        layout.addWidget(QLabel('Measured values\n' + '\n'.join(readings), self))
+        verification = 'No completed verification for this point'
+        if ('verification_mean' in session.summary and session.best['point'] == record['point']):
+            verification = 'Verified improvement' if session.confirmed else 'Retested without verified improvement'
+        layout.addWidget(QLabel(verification, self))
+
+        failures = record['constraint_failures']
+        self.acknowledge = None
+        if failures:
+            violations = []
+            if 'other_plane_limit' in failures:
+                other = 'y' if session.config.plane == 'x' else 'x'
+                violations.append(f"εn{other}    {record['values'][other]:.8g} > {session.config.other_limit:.8g} mm·mrad")
+            for name, limit in session.charge_limits.items():
+                if charges[name] < limit['minimum']:
+                    violations.append(f"{_charge_label(name)}    {charges[name]:.8g} < {limit['minimum']:.8g} nC")
+            warning = QLabel('Constraint violations\n' + '\n'.join(violations), self)
+            warning.setObjectName('optViolations')
+            layout.addWidget(warning)
+            self.acknowledge = QCheckBox('I acknowledge the constraint violations.', self)
+            layout.addWidget(self.acknowledge)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        cancel = QPushButton('Cancel', self)
+        cancel.clicked.connect(self.reject)
+        cancel.setDefault(True)
+        cancel.setFocus()
+        buttons.addWidget(cancel)
+        apply = QPushButton('Apply Anyway' if failures else 'Apply Selected', self)
+        apply.setAutoDefault(False)
+        apply.setEnabled(not failures)
+        if self.acknowledge is not None:
+            self.acknowledge.toggled.connect(apply.setEnabled)
+        apply.clicked.connect(self.accept)
+        buttons.addWidget(apply)
+        layout.addLayout(buttons)
 
 
 class OptimizationDialog(QDialog):
@@ -817,6 +878,8 @@ class OptimizationDialog(QDialog):
         self.start_button.setObjectName('optStart')
         self.stop_button = QPushButton('Stop and Restore', self)
         self.apply_button = QPushButton('Apply Best', self)
+        self.apply_selected_button = QPushButton('Apply Selected', self)
+        self.apply_selected_button.setToolTip('Apply the currents from a completed, valid scan in this run.')
         self.restore_button = QPushButton('Restore Initial', self)
         self.pause_button = QPushButton('Pause and Restore', self)
         self.pause_button.hide()
@@ -824,7 +887,7 @@ class OptimizationDialog(QDialog):
         for button in (self.start_button, self.stop_button, self.pause_button):
             buttons.addWidget(button)
         buttons.addStretch()
-        for button in (self.apply_button, self.restore_button):
+        for button in (self.apply_button, self.apply_selected_button, self.restore_button):
             buttons.addWidget(button)
         self.status = QLabel('Ready. The run restores initial currents. Apply Best requires a verified improvement.', self)
         self.status.setWordWrap(True)
@@ -898,6 +961,7 @@ class OptimizationDialog(QDialog):
         self.table.setHorizontalHeaderLabels(['Scan / Stage', 'Currents (A)', 'εnx', 'εny', 'Status', 'Archive'])
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setAlternatingRowColors(True)
         self.table.setWordWrap(False)
         self.table.verticalHeader().hide()
@@ -907,7 +971,7 @@ class OptimizationDialog(QDialog):
         self.table.horizontalHeader().setStretchLastSection(True)
         for column, width in enumerate((110, 164, 64, 64, 112)):
             self.table.setColumnWidth(column, width)
-        self.table.setToolTip('Double-click a completed row to inspect fit diagnostics.')
+        self.table.setToolTip('Select a row to apply its currents. Double-click for fit diagnostics.')
         history = QWidget()
         history_layout = QVBoxLayout(history)
         history_layout.setContentsMargins(0, 4, 0, 0)
@@ -929,6 +993,8 @@ class OptimizationDialog(QDialog):
         self.start_button.clicked.connect(self.start)
         self.stop_button.clicked.connect(self.stop)
         self.apply_button.clicked.connect(lambda: self.manual('best'))
+        self.apply_selected_button.clicked.connect(lambda: self.manual('selected'))
+        self.table.itemSelectionChanged.connect(self.update_selection_button)
         self.restore_button.clicked.connect(lambda: self.manual('initial'))
         self.open_run_button.clicked.connect(self.open_run_archive)
         self.table.cellDoubleClicked.connect(self.open_current_diagnostics)
@@ -1018,6 +1084,7 @@ class OptimizationDialog(QDialog):
                 background: transparent; color: {palette['window_fg']}; font-weight: normal;
             }}
             QDialog#emitOptimization QLabel[role="caption"] {{ color: {palette['muted_fg']}; }}
+            QDialog#emitOptimization QLabel#optViolations {{ color: {warning}; font-weight: bold; }}
             QDialog#emitOptimization QLabel#optTitle {{ font-size: 21px; font-weight: bold; }}
             QDialog#emitOptimization QLabel#optBackend, QDialog#emitOptimization QLabel#optStatus {{
                 border-left: 4px solid {backend}; padding-left: 9px; font-weight: 600;
@@ -1201,6 +1268,7 @@ class OptimizationDialog(QDialog):
             self.tabs.blockSignals(blocked)
             return
         self._active_tab = index
+        self.apply_selected_button.setVisible(index == 0)
         self.setup_button.setChecked(False)
         self.scroll_area.verticalScrollBar().setValue(0)
         self.update_search_options()
@@ -1231,7 +1299,7 @@ class OptimizationDialog(QDialog):
             self.progress_bar.setFormat("%v / %m scans")
             if self.session:
                 self.show_results()
-                self.status.setText(f"Conventional optimization · {self.session.summary.get('status','ready')}")
+                self.status.setText(self.session_status())
             else:
                 self.status.setText("Ready. Start a conventional optimization run.")
         self.update_buttons()
@@ -1254,9 +1322,10 @@ class OptimizationDialog(QDialog):
         self.update_buttons()
 
     def invalidate_conventional_result(self):
-        if self.session and self.session.confirmed and not self.busy():
+        if self.session and (self.session.confirmed or self.session.selection_available) and not self.busy():
             self.session.confirmed = False
-            self.status.setText('Settings changed. Run optimization again before applying a best point. Restore Initial remains available.')
+            self.session.selection_available = False
+            self.status.setText('Settings changed. Run optimization again before applying a point. Restore Initial remains available.')
 
     def charge_settings_changed(self, *_args):
         self.update_bo_acquisition_settings()
@@ -1379,8 +1448,7 @@ class OptimizationDialog(QDialog):
         names = self.selected_names()
         if not names:
             return
-        if self.session and self.session.confirmed:
-            self.session.confirmed = False
+        self.invalidate_conventional_result()
         self.reader = CurrentReadWorker(self.host.app_context, names, self)
         self.reader.completed.connect(self.currents_read)
         self.reader.failed.connect(self.status.setText)
@@ -1435,8 +1503,25 @@ class OptimizationDialog(QDialog):
         self.axes.set_xticks([])
         self.axes.set_yticks([])
 
+    def selected_index(self):
+        rows = self.table.selectionModel().selectedRows()
+        return rows[0].data(Qt.UserRole) if len(rows) == 1 else None
+
+    def update_selection_button(self):
+        enabled = False
+        if (self.session and self.tabs.currentIndex() == 0 and not self.busy() and not self.fault
+                and self.host.machine_type == 'real' and self.session.selection_available
+                and getattr(self.session.device, 'context', None) is self.host.app_context):
+            try:
+                self.session.selected_record(self.selected_index())
+                enabled = True
+            except ValueError:
+                pass
+        self.apply_selected_button.setEnabled(enabled)
+
     def update_buttons(self):
         busy = self.busy()
+        self.update_selection_button()
         if hasattr(self, "tabs"):
             self.tabs.tabBar().setEnabled(not busy and not self.fault)
         if self.multipoint_active():
@@ -1633,10 +1718,10 @@ class OptimizationDialog(QDialog):
         except Exception as exc:
             self.error(exc)
 
-    def launch(self, action=None):
+    def launch(self, action=None, **selection):
         self.lock_host()
         self.worker_error = None
-        self.worker = OptimizationWorker(self.session, self, action=action)
+        self.worker = OptimizationWorker(self.session, self, action=action, **selection)
         self.worker.requested.connect(self.start_measurement)
         self.worker.cancel_scan.connect(self.cancel_measurement)
         self.worker.progress.connect(self.show_progress)
@@ -1650,6 +1735,7 @@ class OptimizationDialog(QDialog):
         self.status.setText(message)
         # File errors must not silently enable a potentially unverified application.
         self.session.confirmed = False
+        self.session.selection_available = False
 
     def start_measurement(self, request):
         self.request = request
@@ -1832,16 +1918,26 @@ class OptimizationDialog(QDialog):
         self.results.setText('  ·  '.join(details))
         self.results.setVisible(bool(details))
 
+    def session_status(self):
+        summary = self.session.summary
+        status = summary['status']
+        if status == 'selected_applied':
+            return f"Applied selected scan #{summary['applied_index']}"
+        if status == 'best_applied':
+            return f"Applied verified best · Scan #{summary['applied_index']}"
+        if status == 'initial_restored':
+            return 'Initial currents restored'
+        state = 'Initial currents restored' if summary.get('restored') and not self.fault else 'Check device state'
+        best = 'Verified improvement available' if self.session.confirmed else 'No verified improvement'
+        return f'{status} · {state} · {best}'
+
     def finished(self):
         self.worker.wait()
         summary = self.session.summary
         self.show_results()
         self.fault = summary.get('status') == 'restore_failed' or bool(summary.get('quad_restore_error'))
         detail = self.worker_error or summary.get('restore_error') or summary.get('quad_restore_error') or summary.get('error', '')
-        self.status.setText(
-            f"{summary['status']} · {'Initial currents restored' if summary.get('restored') and not self.fault else 'Check device state'}"
-            f" · {'Improvement verified; Apply Best is available' if self.session.confirmed else 'No verified improvement to apply'}"
-            f" {detail}")
+        self.status.setText(f'{self.session_status()} {detail}'.strip())
         self.status.setToolTip(f'Run archive: {self.session.run_dir}')
         if not self.fault:
             self.unlock_host()
@@ -1852,6 +1948,8 @@ class OptimizationDialog(QDialog):
     def manual(self, action):
         if self.busy():
             return
+        if action == 'selected' and (self.fault or self.tabs.currentIndex() != 0 or self.host.machine_type != 'real'):
+            return
         if self.multipoint_active():
             return self.multipoint_page.manual(action)
         if self.info_active():
@@ -1860,7 +1958,26 @@ class OptimizationDialog(QDialog):
             self.check_idle()
             if self.session.device.context is not self.host.app_context:
                 raise ValueError('Runtime context changed; the previous result cannot be applied.')
-            self.launch(action)
+            if action == 'selected':
+                session = self.session
+                index = self.selected_index()
+                record = session.selected_record(index)
+                dialog = ApplySelectedDialog(session, record, self)
+                try:
+                    if dialog.exec_() != QDialog.Accepted:
+                        return
+                    acknowledged = dialog.acknowledge is not None and dialog.acknowledge.isChecked()
+                finally:
+                    dialog.deleteLater()
+                self.check_idle()
+                if (self.busy() or self.fault or self.session is not session or
+                        session.device.context is not self.host.app_context or self.tabs.currentIndex() != 0
+                        or self.host.machine_type != 'real' or not session.selection_available):
+                    raise ValueError('Run or device state changed. Select the point again.')
+                self.status.setText(f'Applying selected scan #{index}…')
+                self.launch(action, selected_index=index, acknowledge_limits=acknowledged)
+            else:
+                self.launch(action)
         except Exception as exc:
             self.error(exc)
 

@@ -327,6 +327,7 @@ class OptimizationSession:
         self.initial = None
         self.best = None
         self.confirmed = False
+        self.selection_available = False
         self.baseline = None
         self.charge_baseline = None
         self.charge_minimum = None
@@ -614,40 +615,70 @@ class OptimizationSession:
                     self.confirmed = False
                 self.summary['device_restoration'] = getattr(self.device, 'last_restore', {})
             self.save()
+            # Only this in-memory run can supply manual targets, after a safe return.
+            self.selection_available = (
+                self.summary['status'] in ('complete', 'stopped', 'budget_exhausted')
+                and self.summary['restored']
+                and len(self.charge_limits) == len(self.config.charge_constraints)
+            )
             self.emit(self.summary['status'], summary=dict(self.summary), confirmed=self.confirmed)
         return self.summary
 
-    def manual_move(self, *, best=False):
+    def selected_record(self, index):
+        if (not self.selection_available or self.initial is None or
+                self.summary.get('quad_restore_error') or self.summary.get('restore_error') or
+                type(index) is not int or not 1 <= index <= len(self.records)):
+            raise ValueError('No applicable scan in the current run.')
+        record = self.records[index - 1]
+        if record['index'] != index or not record.get('valid') or not record.get('finished_at'):
+            raise ValueError('Select a completed, valid measurement.')
+        return record
+
+    def manual_move(self, *, best=False, selected_index=None, acknowledge_limits=False):
         from contextlib import nullcontext
         from .control import emittance_lock
         context = getattr(self.device, 'context', None)
         lease = (nullcontext() if context is None else
                  emittance_lock(context.profile.machine.id, context.control_backend.name))
         with lease:
-            return self._manual_move_locked(best=best)
+            return self._manual_move_locked(best, selected_index, acknowledge_limits)
 
-    def _manual_move_locked(self, *, best=False):
+    def _manual_move_locked(self, best, selected_index, acknowledge_limits):
         if self.initial is None or (best and not self.confirmed):
             raise ValueError('No verified value available.')
-        # During restore, a disconnected member must not prevent attempts on others.
-        self.device.validate(read_values=best)
+        applying = best or selected_index is not None
         value = self.best['point'] if best else self.initial
-        action = dict(time=time.time(), currents=self.config.named(value), best=best, status='pending')
+        details = {}
+        if selected_index is not None:
+            if best:
+                raise ValueError('Choose either a selected scan or the verified best.')
+            record = self.selected_record(selected_index)
+            failures = record['constraint_failures']
+            if failures and acknowledge_limits is not True:
+                raise ValueError('Acknowledge all optimization constraint violations before applying.')
+            value = self.config.point(record['point'])
+            details = dict(selected_index=selected_index, constraint_failures=list(failures),
+                           limits_acknowledged=bool(failures))
+        # During restore, a disconnected member must not prevent attempts on others.
+        self.device.validate(read_values=applying)
+        action = dict(time=time.time(), currents=self.config.named(value), best=best, status='pending', **details)
         self.summary.setdefault('actions', []).append(action)
         self.save()  # Persist intent and original values before the manual write.
+        self.summary.pop('applied_index', None)
         try:
             if self.summary.get('quad_restore_error'):
-                if best or self.recover_quad is None:
+                if applying or self.recover_quad is None:
                     raise RestoreFailure(self.summary['quad_restore_error'])
                 self.recover_quad()
                 self.summary.pop('quad_restore_error')
-            if best:
+            if applying:
                 self.device.move(value, lambda: None)
             else:
                 self.device.restore(value)
         except Exception as exc:
             action.update(status='failed', error=str(exc))
             self.confirmed = False
+            self.selection_available = False
             self.summary.update(status='manual_write_failed', error=str(exc), restored=False)
             try:
                 self.device.restore(self.initial)
@@ -658,7 +689,11 @@ class OptimizationSession:
             raise
         self.summary.pop('restore_error', None)
         self.summary.pop('error', None)
-        self.summary.update(status='best_applied' if best else 'initial_restored', restored=not best)
+        status = 'initial_restored'
+        if applying:
+            status = 'best_applied' if best else 'selected_applied'
+            self.summary['applied_index'] = self.best['index'] if best else selected_index
+        self.summary.update(status=status, restored=not applying)
         action['status'] = 'complete'
         self.save()
 
